@@ -145,6 +145,8 @@ class App:
         # otherwise end after a save and put back what it read before it, or clear the save's retries.
         self.prefs_lock = threading.Lock()
         self.session = None
+        self._restart_lock = threading.Lock()
+        self._kept_source = None  # running PktMonCapture kept across add/remove token to avoid repeat UAC prompts
         self.update = None  # a newer release: {"version", "url", "code_only", "state", "error"}
         self.update_lock = threading.Lock()  # one download at a time
         # The downloaded version the launcher could not start, so the exe's own runs: only a start changes it.
@@ -440,7 +442,7 @@ class App:
         self.log(f"已添加 Token {', '.join(mask(token) for token in new)}")
         if joined:
             self.log(joined.get("text") or "已用邀请码加入")
-        self.restart()
+        self.restart(keep_capture=True)
         return {"joined": joined.get("text") if joined else None}
 
     def removable(self, token):
@@ -488,7 +490,7 @@ class App:
             self._save_tokens()
         self.log(f"已删除 Token {mask(token)}")
         if restart:
-            self.restart()
+            self.restart(keep_capture=True)
 
     def forget_temporary(self):
         """At closing: an internet cafe's account (the server's ``computer`` kind "temp") is deleted
@@ -1178,28 +1180,67 @@ class App:
 
     # capture ------------------------------------------------------------------------
 
-    def start(self):
+    def _close_kept_source(self):
         with self.lock:
-            if self.session is not None:
+            kept, self._kept_source = self._kept_source, None
+        if kept is not None:
+            try:
+                kept.close()
+            except Exception:
+                pass
+
+    def start(self):
+        discard = None
+        no_tokens = False
+        with self.lock:
+            if self.quit.is_set():
+                discard, self._kept_source = self._kept_source, None
+                session = None
+            elif self.session is not None:
                 return
-            if not self.tokens:
+            elif not self.tokens:
+                discard, self._kept_source = self._kept_source, None
+                session = None
+                no_tokens = True
+            else:
+                method, tool, places = self.capture_method()
+                kept, self._kept_source = self._kept_source, None
+                if method == "none":
+                    discard = kept
+                    self.log("没有找到抓包组件，找过：" + "；".join(places), "error")
+                    self.capture.update(state="error", error="dumpcap not found",
+                                        hint=hint("dumpcap not found"), since=None, dumpcap=None, backend=None,
+                                        reusing=False)
+                    session = None
+                else:
+                    reused = kept if (method == "pktmon" and kept is not None and kept.alive()) else None
+                    if kept is not None and kept is not reused:
+                        discard = kept
+                    stop = threading.Event()
+                    session = self.session = {
+                        "stop": stop, "uploader": None, "tokens": list(self.tokens), "exits": [],
+                        "keep_capture": False,
+                    }
+                    dumpcap = tool if method == "dumpcap" else None
+                    self.capture.update(state="starting", error=None, hint=None, since=time.time(),
+                                        dumpcap=dumpcap, backend=method, reusing=reused is not None)
+                    self.hints.clear()
+                    session["thread"] = threading.Thread(
+                        target=self._capture, args=(session, dumpcap, method, reused), name="capture", daemon=True
+                    )
+                    session["thread"].start()
+        if discard is not None:
+            try:
+                discard.close()
+            except Exception:
+                pass
+        if self.quit.is_set():
+            return
+        if session is None:
+            if no_tokens:
                 raise ValueError("先到“账号”添加 Token")
-            method, tool, places = self.capture_method()
-            if method == "none":
-                self.log("没有找到抓包组件，找过：" + "；".join(places), "error")
-                self.capture.update(state="error", error="dumpcap not found",
-                                    hint=hint("dumpcap not found"), since=None, dumpcap=None, backend=None)
-                self.touch()
-                return
-            stop = threading.Event()
-            session = self.session = {"stop": stop, "uploader": None, "tokens": list(self.tokens), "exits": []}
-            dumpcap = tool if method == "dumpcap" else None
-            self.capture.update(state="starting", error=None, hint=None, since=time.time(),
-                                dumpcap=dumpcap, backend=method)
-            self.hints.clear()
-            session["thread"] = threading.Thread(target=self._capture, args=(session, dumpcap, method), name="capture",
-                                                 daemon=True)
-            session["thread"].start()
+            self.touch()
+            return
         notify.start(self.server, session["tokens"], self.state_dir, stop, prompt_for=self.prompt_for,
                      ready_for=self.notify_ready, roles_for=self.notify_roles, show_for=self.notice_for,
                      on_relogin=lambda states: self.on_relogin(session, states),
@@ -1208,7 +1249,7 @@ class App:
             self._start_exits(session)  # the phone's connections are reported by this capture
         self.touch()
 
-    def _capture(self, session, dumpcap, backend="dumpcap"):
+    def _capture(self, session, dumpcap, backend="dumpcap", reused_source=None):
         def started(uploader):
             uploader.on_role = self.poke.set  # check_accounts now, not at the next minute
             uploader.on_clock = self.on_clock
@@ -1217,11 +1258,29 @@ class App:
                 session["uploader"] = uploader
                 if session is self.session:
                     self.capture["state"] = "running"
+                    self.capture["reusing"] = False
             self.log("开始上报")
+
+        def keep_source(src):
+            with self.lock:
+                if not session.get("keep_capture") or self.quit.is_set():
+                    return False
+                old, self._kept_source = self._kept_source, src
+            if old is not None and old is not src:
+                try:
+                    old.close()
+                except Exception:
+                    pass
+            return True
 
         error = None
         try:
-            extra = {"backend": backend} if backend == "pktmon" else {}
+            extra = {}
+            if backend == "pktmon":
+                extra["backend"] = backend
+                extra["keep_source"] = keep_source
+                if reused_source is not None:
+                    extra["source"] = reused_source
             run_capture(self.server, session["tokens"], self.state_dir, session["stop"], dumpcap=dumpcap,
                         started=started, **extra)
         except Exception as exc:
@@ -1233,7 +1292,7 @@ class App:
             if session is self.session:
                 self.session = None
                 self.capture.update(state="error" if error else "stopped", error=error,
-                                    hint=hint(error) if error else None, since=None)
+                                    hint=hint(error) if error else None, since=None, reusing=False)
         if error:
             self.log("上报停止：" + error, "error")
             if "401" in error:
@@ -1242,26 +1301,45 @@ class App:
             self.log("已停止上报")
         self.touch()
 
-    def stop(self, wait=False, timeout=40):
+    def stop(self, wait=False, timeout=40, keep_capture=False):
+        discard = None
         with self.lock:
             session = self.session
             if session is None:
-                return
-            session["stop"].set()
-            self.capture["state"] = "stopping"
+                if not keep_capture:
+                    discard, self._kept_source = self._kept_source, None
+            else:
+                session["keep_capture"] = bool(keep_capture)
+                session["stop"].set()
+                self.capture["state"] = "stopping"
+        if discard is not None:
+            try:
+                discard.close()
+            except Exception:
+                pass
+        if session is None:
+            return
         self.touch()
         if wait:
             session["thread"].join(timeout=timeout)
 
-    def restart(self):
-        self.stop(wait=True)
-        self.poke.set()
-        if self.tokens:
-            try:
-                self.start()
-            except ValueError:
-                pass
-        self.touch()
+    def restart(self, keep_capture=False):
+        with self._restart_lock:
+            with self.lock:
+                has_tokens = bool(self.tokens)
+            reuse = bool(keep_capture and has_tokens and not self.quit.is_set())
+            self.stop(wait=True, keep_capture=reuse)
+            self.poke.set()
+            with self.lock:
+                should_start = bool(self.tokens) and not self.quit.is_set()
+            if should_start:
+                try:
+                    self.start()
+                except ValueError:
+                    self._close_kept_source()
+            else:
+                self._close_kept_source()
+            self.touch()
 
     # release check, diagnostics -----------------------------------------------------
 
@@ -1467,8 +1545,9 @@ class App:
 
     def shutdown(self):
         # dumpcap is gone within a second; an upload still under way is kept in the queue for next time.
-        self.stop(wait=True, timeout=5)
-        self.forget_temporary()
         self.quit.set()
+        self.stop(wait=True, timeout=5)
+        self._close_kept_source()
+        self.forget_temporary()
         self.poke.set()
         self.touch()

@@ -482,6 +482,15 @@ class PktMonSession:
         self._active = False
         self.stats = {"events": 0, "types": {}, "tcp": 0, "dedup": 0, "truncated": 0, "dropped": 0}
         self._stats_lock = threading.Lock()
+        self._cb_lock = threading.Lock()
+
+    def set_callback(self, on_packet):
+        with self._cb_lock:
+            self.on_packet = on_packet
+
+    def alive(self):
+        return (self._active and not self._stop.is_set() and self.error is None
+                and (self._proc is None or self._proc.poll() is None))
 
     def _new_props(self, independent=True):
         api = self._api
@@ -649,7 +658,10 @@ class PktMonSession:
                 return
             with self._stats_lock:
                 self.stats["tcp"] += 1
-            self.on_packet(filetime_to_unix(header.TimeStamp), linktype, payload)
+            with self._cb_lock:
+                cb = self.on_packet
+                if cb is not None:
+                    cb(filetime_to_unix(header.TimeStamp), linktype, payload)
         except Exception as exc:
             if self.error is None:
                 self.error = exc
@@ -862,8 +874,24 @@ class PktMonCapture:
         self._config_path = None
         self._thread = None
         self._stop = threading.Event()
+        self._cb_lock = threading.Lock()
         self.error = None
         self.stats = {}
+
+    def set_callback(self, on_packet):
+        with self._cb_lock:
+            self.on_packet = on_packet
+        if self._direct is not None:
+            self._direct.set_callback(on_packet)
+
+    def alive(self):
+        if self._stop.is_set() or self.error is not None:
+            return False
+        if self._direct is not None:
+            return self._direct.alive()
+        return (self._conn is not None
+                and self._thread is not None and self._thread.is_alive()
+                and not _process_exited(self._helper_handle))
 
     def snapshot_stats(self):
         if self._direct is not None:
@@ -954,7 +982,10 @@ class PktMonCapture:
                         pass
                     continue
                 if kind < 0xFF00:
-                    self.on_packet(captured_at, kind, payload)
+                    with self._cb_lock:
+                        cb = self.on_packet
+                        if cb is not None:
+                            cb(captured_at, kind, payload)
         except Exception as exc:
             if not self._stop.is_set():
                 self.error = exc

@@ -318,7 +318,7 @@ function captureView(d) {
       if (c.lost) return { cls: 'wait', icon: 'alert', title: '换网络后没抓到游戏数据', desc: '电脑刚换了网络，之后没再抓到游戏数据，通知和战报都会中断。还在玩的话点“重新抓包”；没在玩可以不管，这条提示过几分钟会消失。', dot: 'wait', side: '没抓到数据' };
       return { cls: '', icon: 'wave', title: '正在上报', desc: `已运行 ${duration(Date.now() / 1000 - c.since)}。正常玩游戏就行，窗口可以直接最小化。`, dot: 'run', side: '上报中' };
     case 'starting': return { cls: 'wait', icon: 'clock', title: '正在启动…',
-      desc: c.backend === 'pktmon' ? '正在启动 Windows 内置抓包… 如果系统弹出权限提示，请点“是”。' : '正在启动网络组件。',
+      desc: c.backend === 'pktmon' && !c.reusing ? '正在启动 Windows 内置抓包… 如果系统弹出权限提示，请点“是”。' : '正在启动网络组件。',
       dot: 'wait', side: '启动中' };
     case 'stopping': return { cls: 'wait', icon: 'clock', title: '正在停止…', desc: '正在把没上传完的数据保存好。', dot: 'wait', side: '停止中' };
     case 'error': return { cls: 'err', icon: 'alert', title: '上报已停止', desc: c.hint || c.error || '', dot: 'err', side: '出错' };
@@ -392,8 +392,9 @@ function renderBanners(d) {
   const isNeedLogin = (a) => a.state === 'no_role' || (a.state === 'pending' && a.pending?.label === '还没登录游戏');
   const waiting = d.tokens.filter((a) => ['pending', 'no_role', 'problem'].includes(a.state));
   const needLoginOnly = waiting.length > 0 && waiting.every(isNeedLogin);
+  const captureBlocked = d.capture.state === 'error' || d.capture.state === 'starting';
   if (needLoginOnly) {
-    if (S.page !== 'notices' || S.notices.some((n) => n.seq > S.hiddenBefore && !n.hidden)) {
+    if (!captureBlocked && (S.page !== 'notices' || S.notices.some((n) => n.seq > S.hiddenBefore && !n.hidden))) {
       parts.push(banner('info', 'play',
         '<b>账号已就绪</b>：直接登录一次游戏就能开始用（已在游戏里请重登一次）。',
         '<button class="btn primary" data-goto="accounts">查看状态</button>'));
@@ -658,11 +659,15 @@ function noticesEmpty() {
   }
   const tokens = S.data.tokens || [];
   if (!tokens.length) {
+    const pktmon = S.data.settings?.capture_mode === 'pktmon';
+    const step1 = pktmon
+      ? '点下方<b>「一键生成账号」</b>（免邀请码；随后系统弹出权限提示时点<b>「是」</b>即可开始上报）。'
+      : '点下方<b>「一键生成账号」</b>（免邀请码）。';
     return `<div class="card guide-card">
       <h3>两步开始使用</h3>
       <ol class="guide-steps">
-        <li>点下方<b>「一键生成账号」</b>（免邀请码）。</li>
-        <li>登录《率土之滨》（已经在游戏里的，退出重登一次）。</li>
+        <li>${step1}</li>
+        <li>登录《率土之滨》（已经在游戏里的，彻底退出重登一次）。</li>
       </ol>
       <p>之后在游戏里点开地块或收到敌袭，这里就会自动显示敌军阵容和推荐队伍。</p>
       <div class="row-actions">
@@ -670,6 +675,32 @@ function noticesEmpty() {
         <button class="btn ghost" type="button" data-goto="accounts">有邀请码或 Token</button>
       </div>
     </div>`;
+  }
+  const cap = S.data.capture || {};
+  if (cap.state === 'starting') {
+    const waitDesc = cap.backend === 'pktmon' && !cap.reusing
+      ? '请在弹出的 Windows 权限确认框中点<b>「是」</b>（只在本次启动时需要确认，之后增删账号不会再弹）。'
+      : '正在准备网络组件，请稍候…';
+    return `<div class="card guide-card"><h3>正在启动上报…</h3><p>${waitDesc}</p></div>`;
+  }
+  const allInvalid = tokens.every((a) => a.state === 'invalid');
+  if (cap.state === 'error' && !allInvalid) {
+    const errText = cap.error || '';
+    const isUac = errText.includes('pktmon uac cancelled');
+    const needWireshark = errText.includes('dumpcap not found');
+    const title = isUac ? '需要允许一次系统权限才能开始上报' : '上报还没启动';
+    const desc = isUac
+      ? '刚才未授予管理员权限，程序还不能读取游戏数据。点下方「重试（允许权限）」，在弹出的系统窗口中点「是」即可；不想每次确认也可以安装 Wireshark。'
+      : esc(cap.hint || errText || '网络组件启动失败，请重试。');
+    const btns = needWireshark
+      ? '<button class="btn primary" type="button" data-action="open_installer">安装 Wireshark</button><button class="btn ghost" type="button" data-goto="settings">手动选择</button>'
+      : errText.includes('pktmon')
+      ? '<button class="btn primary" type="button" data-action="start">重试（允许权限）</button><button class="btn ghost" type="button" data-action="open_installer">或安装 Wireshark</button>'
+      : '<button class="btn primary" type="button" data-action="start">重试</button><button class="btn ghost" type="button" data-goto="diagnostics">查看诊断</button>';
+    return `<div class="card guide-card"><h3>${title}</h3><p>${desc}</p><div class="row-actions">${btns}</div></div>`;
+  }
+  if (tokens.every((a) => a.state === 'checking')) {
+    return '<div class="card guide-card"><h3>正在准备账号…</h3><p>正在连接服务器确认账号状态，请稍候。</p></div>';
   }
   const isNeedLogin = (a) => a.state === 'no_role' || (a.state === 'pending' && a.pending?.label === '还没登录游戏');
   if (tokens.every(isNeedLogin)) {
@@ -773,7 +804,7 @@ function renderAccounts(d) {
         <div class="who"><b>${esc(title)}<span class="state ${cls}">${label}</span></b><small>${facts}</small></div>${localNotify}</div>
       ${problem}${temporary}${computers}
       <div class="account-actions">${site}${a.removable ? `<button class="btn ghost small danger-text" data-action="remove_token" data-index="${index}" data-confirm="${
-        a.computer && a.computer.kind !== 'own' ? '在这台电脑上删除这个账号？这台电脑会停用，别的电脑照常。' : '删除这个 Token？'}">删除账号</button>` : ''}</div></div>`;
+        a.computer && a.computer.kind !== 'own' ? '在这台电脑上删除这个账号？这台电脑会停用，别的电脑照常。' : '删除这个账号？'}">删除账号</button>` : ''}</div></div>`;
   }).join('') || '<div class="card empty">还没有账号。直接点下面的“一键生成账号”即可使用，无需邀请码。</div>';
 }
 
@@ -783,8 +814,14 @@ function renderPrefs(d) {
   const key = JSON.stringify([p, d.tokens.length]);
   if (key === S.prefsKey) return;
   S.prefsKey = key;
+  if (!d.tokens.length) {
+    $('prefs').innerHTML = `<div class="card guide-card"><h3>先生成账号，再设置提醒</h3>
+      <p>点下方「一键生成账号」，就能自定义要收哪些通知和手机推送。</p>
+      <div class="row-actions"><button class="btn primary" type="button" data-action="join_public">一键生成账号</button></div></div>`;
+    return;
+  }
   if (!p.groups) {
-    $('prefs').innerHTML = `<div class="card empty">${esc(!d.tokens.length ? '先到“账号”添加账号，再来设置通知。' : p.error || '正在读取通知设置…')}</div>`;
+    $('prefs').innerHTML = `<div class="card empty">${esc(p.error || '正在读取通知设置…')}</div>`;
     return;
   }
   const values = p.values || {};
@@ -868,7 +905,14 @@ function renderPersonal(page) {
   if (!box || key === view.key) return;
   view.key = key;
   if (!account) {
-    box.innerHTML = `<div class="card empty">${(S.data?.tokens || []).length ? '请先在电脑上打开游戏登录一次，认出角色后就能查看。' : '先到“账号”点“一键生成账号”。'}</div>`;
+    const hasTokens = Boolean((S.data?.tokens || []).length);
+    box.innerHTML = hasTokens
+      ? `<div class="card guide-card"><h3>先登录一次游戏</h3>
+          <p>直接打开并登录《率土之滨》（已在游戏里请退出重登），认出角色后就能查看。</p>
+          <div class="row-actions"><button class="btn ghost" type="button" data-goto="accounts">查看账号状态</button></div></div>`
+      : `<div class="card guide-card"><h3>先生成账号</h3>
+          <p>点下方「一键生成账号」，登录一次游戏后就能查看。</p>
+          <div class="row-actions"><button class="btn primary" type="button" data-action="join_public">一键生成账号</button></div></div>`;
     return;
   }
   const d = view.data;
@@ -1405,8 +1449,14 @@ function renderSettings(d) {
   autostart.closest('.setting').title = s.autostart_available ? '' : '只有打包好的 Windows 程序可以设置';
   $('set-keep').checked = s.keep_running;
   const mode = s.capture_mode || (s.dumpcap ? 'dumpcap' : 'none');
+  const autostartDesc = $('autostart-desc');
+  if (autostartDesc) {
+    autostartDesc.textContent = mode === 'pktmon'
+      ? '登录 Windows 后自动在后台开始上报，不弹窗口（使用内置抓包时开机会弹一次权限确认，安装 Wireshark 可免弹窗）。'
+      : '登录 Windows 后自动在后台开始上报，不弹窗口；这样启动时，关掉窗口也不会停。';
+  }
   $('capture-mode').textContent = mode === 'pktmon'
-    ? 'Windows 内置抓包（免装 Wireshark，启动时在系统权限弹窗点“是”）'
+    ? 'Windows 内置抓包（免装 Wireshark，仅首次启动时在系统权限弹窗点“是”）'
     : mode === 'dumpcap' ? 'Wireshark（dumpcap，免权限弹窗）'
     : '没有找到可用的抓包组件，请安装 Wireshark';
   $('dumpcap-path').textContent = s.dumpcap ? `${s.dumpcap}${s.dumpcap_picked ? '（手动选择）' : '（自动找到）'}`
@@ -1426,7 +1476,7 @@ function renderChecks(d) {
     : d.settings.dumpcap || '没有找到可用的抓包组件（Wireshark）';
   const rows = [
     row(!offline && accounts.some((a) => a.state !== 'checking') ? true : offline ? false : null, '服务器', offline ? `连不上 ${d.server}` : d.server),
-    row(accounts.length ? accounts.every((a) => a.state === 'ok') : false, '账号', accounts.length ? accounts.map((a) => `${a.token} ${accountState(a)[0]}`).join('；') : '没有 Token'),
+    row(accounts.length ? accounts.every((a) => a.state === 'ok') : false, '账号', accounts.length ? accounts.map((a) => `${a.token} ${accountState(a)[0]}`).join('；') : '还没有添加账号'),
     row(mode !== 'none', '网络组件', netText),
     row(d.capture.state === 'running' ? true : d.capture.state === 'error' ? false : null, '上报', d.capture.state === 'running' ? '运行中' : d.capture.error || '未运行'),
     row(d.stats.connections > 0 ? true : null, '连接', d.stats.connections > 0 ? `${d.stats.connections} 条` : '最近 5 分钟没有看到游戏连接（没在玩游戏时正常）'),
@@ -1483,7 +1533,7 @@ const CHAT_STATES = {
   online: (c) => [c.online != null ? `在线 ${c.online} 人` : '已连接', ''],
   connecting: () => ['连接中…', ''],
   offline: (c) => [c.error || '连不上群聊，稍后自动重连', 'err'],
-  unavailable: () => ['添加 Token 后，服务器确认了就能群聊', 'err'],
+  unavailable: () => ['添加账号并登录游戏后就能群聊', 'err'],
 };
 function chatClock(seconds) {
   const date = new Date(seconds * 1000), now = new Date();
@@ -1884,7 +1934,7 @@ function show(page) {
 }
 
 const MESSAGES = {
-  bark_test: '已发送测试推送，看看手机有没有收到', ntfy_bind: '已生成安卓推送主题，请在 ntfy 里手动添加订阅', bark_unbind: '已解绑手机推送', remove_token: '已删除 Token',
+  bark_test: '已发送测试推送，看看手机有没有收到', ntfy_bind: '已生成安卓推送主题，请在 ntfy 里手动添加订阅', bark_unbind: '已解绑手机推送', remove_token: '已删除账号',
   open_installer: '正在打开 Wireshark 安装程序，或在浏览器里下载',
 };
 

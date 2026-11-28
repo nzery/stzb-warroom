@@ -205,6 +205,133 @@ class PktMonUnitTests(unittest.TestCase):
         # UAC cancellation gets a clear Chinese hint.
         self.assertIn("管理员权限", appmod.hint("pktmon uac cancelled: administrator permission was declined"))
 
+    def test_pktmon_helper_is_reused_across_add_and_remove_token(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        pktmon_file = Path(folder.name) / "pktmon.exe"
+        pktmon_file.write_bytes(b"")
+
+        elevate_count = [0]
+        closed_sessions = [0]
+        helper_threads = []
+        active_sessions = []
+
+        class FakeSession:
+            def __init__(self, on_packet, port=8001):
+                self.on_packet = on_packet
+                self.port = port
+                active_sessions.append(self)
+
+            def start(self):
+                pass
+
+            def check(self):
+                pass
+
+            def snapshot_stats(self):
+                return {"events": 0, "types": {}, "tcp": 0, "dedup": 0, "truncated": 0, "dropped": 0}
+
+            def close(self):
+                closed_sessions[0] += 1
+
+        def fake_elevate(_exe, args):
+            elevate_count[0] += 1
+            cfg_path = args[args.index("--config") + 1]
+            thread = threading.Thread(target=winpktmon.run_helper, args=(cfg_path,), daemon=True)
+            helper_threads.append(thread)
+            thread.start()
+            return None
+
+        class Offline:
+            def open(self, *_a, **_k):
+                raise OSError("offline")
+
+        class DummyServer:
+            origin = "https://example.test"
+            opener = Offline()
+
+            def connection(self):
+                return self
+
+            def json(self, *_a, **_k):
+                raise OSError("offline")
+
+        tok1 = "sta_" + "1" * 43
+        tok2 = "sta_" + "2" * 43
+
+        def wait_running(app):
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if app.capture["state"] == "running":
+                    return
+                time.sleep(0.02)
+            self.fail(f"capture did not reach running: {app.capture}")
+
+        with unittest.mock.patch.object(winsys, "WINDOWS", True), \
+             unittest.mock.patch.object(winsys, "npcap_installed", return_value=False), \
+             unittest.mock.patch.object(winpktmon, "find_pktmon", return_value=str(pktmon_file)), \
+             unittest.mock.patch.object(winpktmon, "is_admin", return_value=False), \
+             unittest.mock.patch.object(winpktmon, "_elevate", side_effect=fake_elevate), \
+             unittest.mock.patch.object(winpktmon, "PktMonSession", FakeSession), \
+             unittest.mock.patch.object(appmod.notify, "start", return_value=[]), \
+             unittest.mock.patch.object(appmod.App, "_start_exits", lambda self, session: None):
+            app = App(DummyServer(), folder.name, opener=lambda *a, **k: None)
+            app.find_dumpcap = lambda: (None, [])
+            app.tokens = []
+
+            # Fresh launch with no accounts: no UAC prompt.
+            self.assertEqual(elevate_count[0], 0)
+
+            # Adding the first account triggers UAC once.
+            app.add_token(tok1)
+            wait_running(app)
+            self.assertEqual(elevate_count[0], 1)
+            first_source = app.session["uploader"].source
+
+            # Adding a second account reuses the running elevated helper without UAC.
+            app.add_token(tok2)
+            wait_running(app)
+            self.assertEqual(elevate_count[0], 1)
+            self.assertIs(app.session["uploader"].source, first_source)
+            self.assertEqual(closed_sessions[0], 0)
+
+            # Packet forwarded through the reused helper reaches the new uploader.
+            seen_by_new = threading.Event()
+            orig_on_packet = app.session["uploader"].on_packet
+            def spy_on_packet(at, lt, pkt):
+                seen_by_new.set()
+                orig_on_packet(at, lt, pkt)
+            app.session["uploader"].source.set_callback(spy_on_packet)
+            active_sessions[-1].on_packet(1000.0, 1, b"x" * 60)
+            self.assertTrue(seen_by_new.wait(3))
+
+            # Removing one of two accounts still reuses the helper without UAC.
+            app.accounts[tok2] = {"state": "no_role", "removable": True}
+            app.remove_token(1)
+            wait_running(app)
+            self.assertEqual(elevate_count[0], 1)
+            self.assertIs(app.session["uploader"].source, first_source)
+            self.assertEqual(closed_sessions[0], 0)
+
+            # Explicit capture restart (e.g. after network change) closes and re-elevates.
+            app.restart()
+            wait_running(app)
+            self.assertEqual(elevate_count[0], 2)
+            self.assertIsNot(app.session["uploader"].source, first_source)
+            self.assertEqual(closed_sessions[0], 1)
+
+            # Removing the last remaining account stops the helper cleanly.
+            app.accounts[tok1] = {"state": "no_role", "removable": True}
+            app.remove_token(0)
+            self.assertIsNone(app.session)
+            self.assertIsNone(app._kept_source)
+            self.assertEqual(elevate_count[0], 2)
+            self.assertEqual(closed_sessions[0], 2)
+            app.shutdown()
+
+        for t in helper_threads:
+            t.join(timeout=5)
+
 
 @unittest.skipUnless(os.name == "nt", "Windows only")
 class WindowsStructAndLiveTests(unittest.TestCase):

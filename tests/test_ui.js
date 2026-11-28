@@ -190,12 +190,25 @@ async function main() {
   assert.ok(!nodes.get('ov-accounts').innerHTML.includes('没有手机经这台电脑玩'));
   vm.runInContext(`S.page = 'phone'; S.phoneOs = 'iphone'; S.phoneStep = { iphone: 4 }; S.phone.key = null; renderPhone(S.data);`, context);
   assert.ok(nodes.get('phone-box').innerHTML.includes('还没有扫码开通手机线路'));
-  // onboarding cards on notices page when empty: no tokens -> need login -> ready
+  // onboarding cards on notices page when empty: no tokens -> starting/UAC -> UAC error -> need login -> ready
   vm.runInContext(`const savedTokens = S.data.tokens; S.page = 'notices'; S.notices = []; S.filter = 'all'; S.data.tokens = []; S.data.hints = [];
-    renderBanners(S.data); renderNotices();`, context);
+    S.data.settings = { capture_mode: 'pktmon' }; S.data.capture = { state: 'stopped' };
+    renderBanners(S.data); renderNotices(); renderPrefs(S.data); renderPersonal('players');`, context);
   assert.ok(nodes.get('notice-list').innerHTML.includes('一键生成账号'));
+  assert.ok(nodes.get('notice-list').innerHTML.includes('权限提示'), 'pktmon onboarding mentions UAC upfront');
+  assert.ok(nodes.get('prefs').innerHTML.includes('data-action="join_public"'), 'prefs empty state has direct one-click button');
+  assert.ok(nodes.get('personal-players').innerHTML.includes('data-action="join_public"'), 'personal empty state has direct one-click button');
   assert.ok(!(nodes.get('banners')?.innerHTML || '').includes('还没有添加账号'), 'do not duplicate no-account banner on notices page');
   vm.runInContext(`S.data.tokens = [{ state: 'pending', name: '邀请加入', pending: { label: '还没登录游戏', title: '还没登录游戏', text: '登录' } }];
+    S.data.capture = { state: 'starting', backend: 'pktmon', reusing: false };
+    renderBanners(S.data); renderNotices();`, context);
+  assert.ok(nodes.get('notice-list').innerHTML.includes('Windows 权限确认框'), 'starting pktmon guides user to click Yes');
+  assert.ok(!(nodes.get('banners')?.innerHTML || '').includes('账号已就绪'), 'do not show ready-to-login banner while waiting for UAC');
+  vm.runInContext(`S.data.capture = { state: 'error', backend: 'pktmon', error: 'pktmon uac cancelled: administrator permission was declined', hint: '未授予管理员权限' };
+    renderBanners(S.data); renderNotices();`, context);
+  assert.ok(nodes.get('notice-list').innerHTML.includes('需要允许一次系统权限') && !nodes.get('notice-list').innerHTML.includes('最后一步：登录一次游戏'));
+  assert.ok(!(nodes.get('banners')?.innerHTML || '').includes('账号已就绪'), 'do not contradict UAC error with ready-to-login banner');
+  vm.runInContext(`S.data.capture = { state: 'running', backend: 'pktmon', since: 1 };
     renderBanners(S.data); renderNotices(); renderAccounts(S.data);`, context);
   assert.ok(nodes.get('notice-list').innerHTML.includes('最后一步：登录一次游戏'));
   assert.ok(nodes.get('account-list').innerHTML.includes('新账号（待登录游戏）'));
@@ -348,10 +361,12 @@ async function main() {
     renderChecks({ server: 'https://api.example', tokens: [{ token: 'sta_…1234', state: 'ok' }],
       settings: { dumpcap: null, pktmon: true, capture_mode: 'pktmon' }, capture: { state: 'running', backend: 'pktmon' }, stats: { connections: 1 } });`, context);
   assert.ok(nodes.get('capture-mode').textContent.includes('Windows 内置抓包'));
+  assert.ok(nodes.get('autostart-desc').textContent.includes('内置抓包'));
   assert.ok(nodes.get('dumpcap-path').textContent.includes('无需安装'));
   assert.ok(nodes.get('checks').innerHTML.includes('Windows 内置抓包'));
-  // one-click account generation is the primary action; manual invite/Token form is folded away
+  // one-click account generation is the primary action without redundant confirm; manual invite/Token form is folded away
   assert.ok(html.includes('btn primary add-public-btn') && html.includes('data-action="join_public"'));
+  assert.ok(!html.includes('add-public-btn" type="button" data-action="join_public" data-confirm='));
   assert.ok(html.includes('<details class="add-manual">') && html.indexOf('data-action="join_public"') < html.indexOf('id="add-form"'));
   // per-account local notification toggle on 账号 & muted badge on 概览; reuse push button and multi-account note on 手机
   vm.runInContext(`
