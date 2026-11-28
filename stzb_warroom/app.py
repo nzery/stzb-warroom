@@ -34,7 +34,7 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from . import __version__, chat, notify, relay, update as updates, upload, vault, winpktmon, winsys
 from .api import client_tokens, invite_code, site, tokens_in
@@ -194,10 +194,21 @@ class App:
             self.changed.wait_for(lambda: self.version != version or self.quit.is_set(), timeout)
             return self.version
 
+    def _redact_server(self, text):
+        text = str(text)
+        origin = (getattr(self.server, "origin", None) or "").rstrip("/")
+        if origin:
+            text = text.replace(origin, "服务器")
+            host = urlsplit(origin).netloc
+            if host:
+                text = text.replace(host, "服务器")
+        return text
+
     def log(self, text, level="info"):
+        clean = self._redact_server(text)
         with self.lock:
             self.seq += 1
-            self.logs.append({"seq": self.seq, "time": time.time(), "text": str(text), "level": level})
+            self.logs.append({"seq": self.seq, "time": time.time(), "text": clean, "level": level})
         self.touch()
 
     def now(self):
@@ -228,7 +239,7 @@ class App:
             if update and self.auto_restart_at is not None and self.auto_restart_version == update.get("version"):
                 update["auto_restart_at"] = self.auto_restart_at
             return {
-                "version": self.version, "app_version": __version__, "server": self.server.origin, "site": site(),
+                "version": self.version, "app_version": __version__, "site": site(),
                 "relogin": {"short": relogins[0][1] if relogins else "",
                             "messages": [msg for _, _, messages in relogins for msg in messages]},
                 "capture": dict(self.capture, lost=bool(uploader and uploader.lost_after_move())), "stats": stats,
@@ -1533,7 +1544,7 @@ class App:
             with self.server.opener.open(self.server.origin + "/health", timeout=10) as response:
                 reach = f"HTTP {response.status}"
         except OSError as exc:
-            reach = f"{type(exc).__name__}: {exc}"
+            reach = self._redact_server(f"{type(exc).__name__}: {exc}")
         mode = snapshot["capture"].get("backend") or snapshot["settings"].get("capture_mode")
         mode_text = {"pktmon": "Windows 内置（PktMon）", "dumpcap": "Wireshark（dumpcap）"}.get(mode, "无")
         pktmon_line = []
@@ -1553,8 +1564,8 @@ class App:
                  *pktmon_line,
                  f"dumpcap：{snapshot['settings']['dumpcap'] or '没有找到'}；Npcap：{ {True: '已安装', False: '未安装', None: '-'}[winsys.npcap_installed()]}",
                  *([f"更新：新版本 {self.load_failed} 没能启动，用的是自带的 {__version__}"] if self.load_failed else []),
-                 f"上报：{snapshot['capture']['state']} {snapshot['capture']['error'] or ''}".rstrip(),
-                 f"服务器：{self.server.origin}（{reach}）",
+                 f"上报：{snapshot['capture']['state']} {self._redact_server(snapshot['capture']['error'] or '')}".rstrip(),
+                 f"服务器：{reach}",
                  "电脑时间：" + (f"比游戏{'慢' if snapshot['clock']['offset'] > 0 else '快'} {abs(snapshot['clock']['offset']):.1f} 秒（倒计时按游戏时间）"
                                 if snapshot["clock"]["synced"] else "还没收到游戏的时间同步"),
                  f"统计：已上传战报 {snapshot['stats']['uploaded']} 份，待上传 {snapshot['stats']['pending']}，"

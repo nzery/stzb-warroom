@@ -294,7 +294,7 @@ def start(server, tokens, state_dir, stop, prompt_for=lambda _token: ask_termina
 def run(server, tokens, state_dir, color=None):
     color = sys.stdout.isatty() and not os.environ.get("NO_COLOR") if color is None else color
     stop = threading.Event()
-    say(f"正在接收 {server.origin} 的通知（{len(tokens)} 个 Token），Ctrl+C 退出")
+    say(f"正在接收服务器通知（{len(tokens)} 个 Token），Ctrl+C 退出")
     threads = start(server, tokens, state_dir, stop, color=color)
     try:
         while any(thread.is_alive() for thread in threads):

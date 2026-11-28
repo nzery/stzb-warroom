@@ -1474,18 +1474,18 @@ function renderSettings(d) {
   $('forget-dumpcap').classList.toggle('hidden', !s.dumpcap_picked);
   $('pick-dumpcap').disabled = !s.windows;
   $('state-dir').textContent = s.state_dir;
-  $('server-origin').textContent = d.server;
 }
 
 function renderChecks(d) {
   const row = (ok, name, text) => `<div class="check-row ${ok === null ? 'unknown' : ok ? 'ok' : 'bad'}"><i>${icon(ok === null ? 'question' : ok ? 'check' : 'cross')}</i><b>${name}</b><span>${esc(text)}</span></div>`;
   const accounts = d.tokens;
   const offline = accounts.length && accounts.every((a) => a.state === 'offline');
+  const serverOk = !offline && accounts.some((a) => a.state !== 'checking');
   const mode = d.settings.capture_mode || (d.settings.dumpcap ? 'dumpcap' : 'none');
   const netText = mode === 'pktmon' ? 'Windows 内置抓包（无需 Wireshark）'
     : d.settings.dumpcap || '没有找到可用的抓包组件（Wireshark）';
   const rows = [
-    row(!offline && accounts.some((a) => a.state !== 'checking') ? true : offline ? false : null, '服务器', offline ? `连不上 ${d.server}` : d.server),
+    row(serverOk ? true : offline ? false : null, '服务器', offline ? '连接异常' : serverOk ? '已连接' : '未检查'),
     row(accounts.length ? accounts.every((a) => a.state === 'ok') : false, '账号', accounts.length ? accounts.map((a) => `${a.token} ${accountState(a)[0]}`).join('；') : '还没有添加账号'),
     row(mode !== 'none', '网络组件', netText),
     row(d.capture.state === 'running' ? true : d.capture.state === 'error' ? false : null, '上报', d.capture.state === 'running' ? '运行中' : d.capture.error || '未运行'),

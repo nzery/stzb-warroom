@@ -334,9 +334,12 @@ class AppTests(unittest.TestCase):
         self.assertEqual([n["title"] for n in app.snapshot()["notices"]], ["t", "将过期"])
         app.notices[-1]["expires"] = time.time() - 1
         self.assertEqual([n["title"] for n in app.snapshot()["notices"]], ["t"])
+        app.log(f"请求 {self.server.origin}/v1/test 失败（example.test）")
         text = json.dumps(snapshot) + app.diagnostics()
         for token in (GOOD, BAD, NEW, TAKEN):
             self.assertNotIn(token, text)
+        self.assertNotIn("example.test", text)
+        self.assertNotIn("server", snapshot)
 
     def test_a_new_launch_numbers_notices_past_the_last_one(self):
         # 2026-10-16 user: after the program restarted no notice showed. The page keeps "cleared up

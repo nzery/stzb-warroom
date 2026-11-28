@@ -402,6 +402,25 @@ async function main() {
   const multiPhone = nodes.get('phone-box').innerHTML;
   assert.ok(multiPhone.includes('data-bark-copy="1" data-source="0"') && multiPhone.includes('直接共用「甲」的安卓推送'), multiPhone);
   assert.ok(multiPhone.includes('同一台电脑的多个账号共用一个手机节点即可'), multiPhone);
+  assert.equal(nodes.has('server-origin'), false, 'settings must not expose API server URL');
+  vm.runInContext(`
+    renderChecks({
+      tokens: [{ token: 'sta_…1111', state: 'ok', role: { id: 101, label: '甲' } }],
+      settings: { capture_mode: 'dumpcap', dumpcap: 'C:/Wireshark/dumpcap.exe' },
+      capture: { state: 'running', error: null },
+      stats: { connections: 1 },
+    });
+  `, context);
+  assert.ok(nodes.get('checks').innerHTML.includes('已连接'), nodes.get('checks').innerHTML);
+  vm.runInContext(`
+    renderChecks({
+      tokens: [{ token: 'sta_…1111', state: 'offline' }],
+      settings: { capture_mode: 'dumpcap', dumpcap: 'C:/Wireshark/dumpcap.exe' },
+      capture: { state: 'running', error: null },
+      stats: { connections: 0 },
+    });
+  `, context);
+  assert.ok(nodes.get('checks').innerHTML.includes('连接异常'), nodes.get('checks').innerHTML);
   console.log('UI startup and refresh regression checks passed');
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });
