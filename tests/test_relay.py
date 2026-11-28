@@ -450,6 +450,28 @@ class RelaysTests(unittest.TestCase):
         page["candidates"] = "x"
         self.assertEqual(relay.relays_of(Server(), ["t"], {}), [])
 
+    def test_enroll_state_is_reported_only_when_no_route_and_no_error(self):
+        pages = {"enroll": {"relays": [], "enroll": True}, "empty": {"relays": []},
+                 "route": {"relays": ["https://a.example"]}, "err": OSError("down")}
+
+        class Server:
+            def json(self, path, token, timeout):
+                value = pages[token]
+                if isinstance(value, Exception):
+                    raise value
+                return value
+
+        state = {}
+        self.assertEqual(relay.relays_of(Server(), ["enroll", "empty"], {}, [], state), [])
+        self.assertEqual(state, {"enroll": True})
+        state = {}
+        self.assertEqual(relay.relays_of(Server(), ["enroll", "route"], {}, [], state), ["https://a.example"])
+        self.assertEqual(state, {"enroll": False})
+        with self.assertRaises(ConnectionError):
+            relay.relays_of(Server(), ["enroll", "err"], {}, [], state)
+        with self.assertRaisesRegex(SystemExit, "尚未开通"):
+            relay.run(Server(), ["enroll"], threading.Event())
+
     def test_node_exits_stay_until_asking_failed_several_times_in_a_row(self):
         running = {"https://a.example": (["ka"], object()), "https://b.example": (["kb"], object())}
         answered = {"https://a.example": ["ka2"], "https://c.example": ["kc"]}  # b's token got no answer

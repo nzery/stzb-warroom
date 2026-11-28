@@ -487,7 +487,7 @@ function renderOverview(d) {
     const sub = [push, muted].filter(Boolean).join('');
     return `<div class="mini ov-account"><div class="main-text"><b>${esc(a.role ? roleName(a.role.label) : a.name || a.token)}</b>${sub ? `<div class="sub-line">${sub}</div>` : ''}</div><span class="state ${cls}">${label}</span></div>`;
   });
-  if (d.tokens.length && phone.running && !phone.waiting) {
+  if (d.tokens.length && phone.running && !phone.waiting && !phone.enroll) {
     const [text, cls] = pipes ? [`手机正在经这台电脑玩：${pipes} 条游戏连接`, 'ok'] : problems.length ? [problems[0], 'warn'] : ['没有手机经这台电脑玩', ''];
     rows.push(`<div class="mini ov-account"><div class="main-text"><b>手机</b><div class="sub-line"><span class="push ${cls}">${esc(text)}</span></div></div><button class="btn ghost small" data-goto="phone">设置</button></div>`);
   }
@@ -993,6 +993,7 @@ function phoneForwarding(exits = []) {
 
 function phoneProblems(p, problems) {
   if (!p.running) return [banner('warn', 'info', '上报没有运行，手机现在连不上游戏；到“概览”看原因。')];
+  if (p.enroll) return [banner('info', 'info', '手机线路尚未开通，按下面步骤点到扫码页即可自动开通。')];
   if (p.waiting) return [banner('info', 'info', '正在等待手机线路。')];
   return problems.map((message) => banner('warn', 'info', esc(message)));
 }

@@ -185,6 +185,10 @@ async function main() {
   assert.ok(nodes.get('ov-accounts').innerHTML.includes('另一台电脑正在用'));
   vm.runInContext(`S.data.phone = { running: false, waiting: false, exits: [] }; renderPhone(S.data);`, context);
   assert.ok(nodes.get('phone-status').innerHTML.includes('上报没有运行'));
+  vm.runInContext(`S.data.phone = { running: true, waiting: false, enroll: true, exits: [] }; renderPhone(S.data); renderOverview(S.data);`, context);
+  assert.ok(nodes.get('phone-status').innerHTML.includes('手机线路尚未开通'));
+  assert.ok(!nodes.get('phone-status').innerHTML.includes('正在等待手机线路'));
+  assert.ok(!nodes.get('ov-accounts').innerHTML.includes('没有手机经这台电脑玩'));
   vm.runInContext(`S.data.phone = { running: true, waiting: false, exits: [] }; S.phone.key = null; S.page = 'overview'; watchPhone(false);`, context);
   vm.runInContext(`S.phone = { role: 7, problem: '还没审核通过' }; renderPhone(S.data);`, context);
   assert.ok(nodes.get('phone-box').innerHTML.includes('还没审核通过'));

@@ -649,13 +649,15 @@ def start(origins, tokens, log=None):
     return exits
 
 
-def relays_of(server, tokens, scoped=None, errors=None):
+def relays_of(server, tokens, scoped=None, errors=None, state=None):
     """The relays any of the tokens may use, as the server names them (GET /v1/client/phone?only=relays,
     asked for each token: the public domain's and a private one's differ), in the order given;
-    [] when every token was answered and none has any (not approved yet). ConnectionError when there
-    are none but a token got no answer: nothing is known about that one, it may well be approved.
-    A server without ?only=relays gets the whole page asked. `errors` gets each token's failure."""
-    found, failed = [], None
+    [] when every token was answered and none has any (not approved yet, or waiting to enroll).
+    ConnectionError when there are none but a token got no answer: nothing is known about that one,
+    it may well be approved. A server without ?only=relays gets the whole page asked.
+    `errors` gets each token's failure; `state` records {"enroll": True} when no exit is assigned yet
+    but at least one token can enroll on the phone page."""
+    found, failed, enroll = [], None, False
     for token in tokens:
         try:
             try:
@@ -669,6 +671,8 @@ def relays_of(server, tokens, scoped=None, errors=None):
             if errors is not None:
                 errors.append(exc)
             continue
+        if isinstance(page, dict) and page.get("enroll") is True:
+            enroll = True
         if scoped is not None and isinstance(page, dict):
             from .node_selection import candidates
             for row in candidates(page):
@@ -678,6 +682,8 @@ def relays_of(server, tokens, scoped=None, errors=None):
             found += [r for r in relays if isinstance(r, str) and r.startswith("https://")]
     if failed is not None and not found and not scoped:
         raise ConnectionError(str(failed))
+    if state is not None:
+        state["enroll"] = bool(enroll and failed is None and not found and not scoped)
     return list(dict.fromkeys(found))[:4]
 
 
@@ -708,14 +714,14 @@ def sync_scoped(exits, wanted, log=None):
 
 def run(server, tokens, stop, log=None, origins=None):
     """The `relay` command: keep the exits open until `stop` is set."""
-    scoped, running = {}, {}
+    scoped, running, state = {}, {}, {}
     explicit = bool(origins)
     try:
-        origins = origins or relays_of(server, tokens, scoped)
+        origins = origins or relays_of(server, tokens, scoped, state=state)
     except ConnectionError as exc:
         raise SystemExit(f"连不上服务器：{exc}")
     if not origins and not scoped:
-        raise SystemExit("暂时没有可用的手机线路")
+        raise SystemExit("手机线路尚未开通，请先在客户端“手机”页按步骤扫码开通" if state.get("enroll") else "暂时没有可用的手机线路")
     exits = start(origins, tokens, log=log)
     try:
         if explicit:

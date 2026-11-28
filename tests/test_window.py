@@ -674,6 +674,40 @@ class AppTests(unittest.TestCase):
         self.assertEqual(len(texts), 1)
         self.assertIn("暂时没有可用的手机线路", texts[0])
 
+    def test_unenrolled_exits_log_nothing_and_mark_enroll_status(self):
+        def needs_enroll(_server, _tokens, _wanted=None, _errors=None, state=None):
+            if state is not None:
+                state["enroll"] = True
+            return []
+
+        app = self.app(saved=GOOD)
+        session = {"stop": threading.Event(), "tokens": [GOOD], "exits": []}
+        asked = threading.Event()
+
+        def ask(*args):
+            try:
+                return needs_enroll(*args)
+            finally:
+                asked.set()
+
+        with unittest.mock.patch.object(appmod.relay, "relays_of", side_effect=ask):
+            app.session = session
+            app._start_exits(session)
+            threads = [t for t in threading.enumerate() if t.name == "relays"]
+            self.assertTrue(asked.wait(5))
+            for _ in range(200):
+                if session.get("phone_enroll"):
+                    break
+                time.sleep(0.01)
+            status = app._phone_status()
+            self.assertTrue(status["enroll"])
+            self.assertFalse(status["waiting"])
+            self.assertIn("手机经本机：开；尚未开通", app.diagnostics())
+            session["stop"].set()
+            for thread in threads:
+                thread.join(5)
+        self.assertEqual([line["text"] for line in app.logs if "手机经本机" in line["text"]], [])
+
     def test_a_stopped_session_says_nothing_of_its_late_answer(self):
         app = self.app(saved=GOOD)
         session = {"stop": threading.Event(), "tokens": [GOOD], "exits": []}

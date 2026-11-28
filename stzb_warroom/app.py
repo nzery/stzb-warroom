@@ -916,10 +916,12 @@ class App:
         exits = list((session or {}).get("exits") or [])
         exits.extend(running for _, running in ((session or {}).get("node_exits") or {}).values())
         uploader = (session or {}).get("uploader")
+        enroll = bool(session and self.settings["phone_exit"] and not exits and session.get("phone_enroll"))
         return {"enabled": self.settings["phone_exit"], "running": session is not None,
                 "blind": bool(uploader and time.monotonic() - uploader.heard_at >= BLIND_AFTER
                               and any(e.moving_for() >= BLIND_AFTER for e in exits)),
-                "waiting": bool(session and self.settings["phone_exit"] and not exits),
+                "waiting": bool(session and self.settings["phone_exit"] and not exits and not enroll),
+                "enroll": enroll,
                 "exits": [{"state": e.state, "since": e.since,
                            "pipes": e.open_pipes} for e in exits]}
 
@@ -937,12 +939,13 @@ class App:
             while live():
                 wake.clear()
                 problem = "暂时没有可用的手机线路"
-                wanted, errors = {}, []
+                wanted, errors, relay_state = {}, [], {}
                 try:
-                    origins = relay.relays_of(self.server, session["tokens"], wanted, errors)
+                    origins = relay.relays_of(self.server, session["tokens"], wanted, errors, relay_state)
                 except ConnectionError as exc:
                     origins, problem = [], f"暂时连不上服务器（{exc}）"
                 misses = session["scoped_misses"] = session.get("scoped_misses", 0) + 1 if errors else 0
+                enroll = bool(not origins and not wanted and not errors and relay_state.get("enroll"))
                 with self.lock:
                     exits = session.get("exits") or []
                     known = {e.origin for e in exits}
@@ -950,15 +953,19 @@ class App:
                     if live():
                         node_exits = session.setdefault("node_exits", {})
                         relay.sync_scoped(node_exits, relay.kept_scoped(node_exits, wanted, misses), self._exit_log)
+                        session["phone_enroll"] = enroll and not exits and not node_exits
                     if new and live():
                         session["exits"] = exits + relay.start(new, session["tokens"], log=self._exit_log)
+                        session["phone_enroll"] = False
                         if not exits:
                             self.log("手机经本机连接游戏：已开启")
                 # Asking takes up to 20 s a token: this run may have been replaced meanwhile.
-                if not origins and not exits and not wanted and live():
+                if not origins and not exits and not wanted and not enroll and live():
                     self.log(f"手机经本机连接游戏：{problem}，稍后再试", "warn")
                 self.touch()
-                wait_for = NODE_RELAYS_REFRESH if session.get("node_exits") else RELAYS_REFRESH if session.get("exits") else RELAYS_EVERY
+                wait_for = (NODE_RELAYS_REFRESH if session.get("node_exits")
+                            else RELAYS_REFRESH if session.get("exits") or enroll
+                            else RELAYS_EVERY)
                 deadline = time.monotonic() + wait_for
                 while live():
                     remaining = deadline - time.monotonic()
@@ -1377,8 +1384,9 @@ class App:
                                 if snapshot["clock"]["synced"] else "还没收到游戏的时间同步"),
                  f"统计：已上传战报 {snapshot['stats']['uploaded']} 份，待上传 {snapshot['stats']['pending']}，"
                  f"连接 {snapshot['stats']['connections']}",
-                 "手机经本机：" + ("开" if snapshot["phone"]["enabled"] else "关") + "".join(
-                     f"；{e['state']}（{e['pipes']} 条）" for e in snapshot["phone"]["exits"])]
+                 "手机经本机：" + ("开" if snapshot["phone"]["enabled"] else "关")
+                 + ("；尚未开通" if snapshot["phone"].get("enroll") else "")
+                 + "".join(f"；{e['state']}（{e['pipes']} 条）" for e in snapshot["phone"]["exits"])]
         for number, account in enumerate(snapshot["tokens"], 1):
             role = (account.get("role") or {}).get("label") or "-"
             bark = account.get("bark") or {}
