@@ -66,14 +66,14 @@ function setTheme(theme) {
 setTheme(store.get('theme', 'light'));
 
 const PAGES = {
-  overview: ['概览', '上传数据，接收通知'],
-  notices: ['通知', '服务器发来的通知'],
-  chat: ['群聊', '所有开着本程序的人都在这里；消息只存在各自电脑上，没开程序时的消息收不到'],
-  players: ['查询', '按名字查询'],
-  recommend: ['推荐', '照本赛季的战报推荐你能组的队伍'],
-  prefs: ['提醒设置', '要哪些通知、推送哪些到手机'],
-  phone: ['手机', '绑定手机推送，或用手机玩游戏：按步骤操作即可'],
-  accounts: ['账号', '这台电脑上报的游戏账号'],
+  overview: ['概览', '运行状态与快捷入口'],
+  notices: ['通知', '点开地块和收到敌袭时自动弹出阵容与推荐'],
+  chat: ['群聊', '大家都在这里交流，有问题随时问'],
+  players: ['查询', '搜玩家名字，看他的主城坐标和主力队伍'],
+  recommend: ['推荐', '按本赛季战报给你推荐胜率高的队伍'],
+  prefs: ['提醒设置', '自定义要收哪些通知和手机推送'],
+  phone: ['手机', '绑定手机推送，或用手机玩游戏'],
+  accounts: ['账号', '管理你的游戏账号'],
   settings: ['设置', '启动方式、网络组件与数据'],
   diagnostics: ['诊断', '检查运行环境，查看运行日志'],
   about: ['关于', ''],
@@ -87,7 +87,7 @@ const ACCOUNT_STATES = {
 // approved by its first login, nobody approves it).
 const accountState = (a) => (a.state === 'pending' && a.pending
   ? [a.pending.label || '等待核验', 'warn'] : ACCOUNT_STATES[a.state] || ['', '']);
-const LOGIN_STEPS = '先打开本程序，再进入游戏；如果已经在游戏里，退出后重新登录一次';
+const LOGIN_STEPS = '直接登录游戏即可（如果已在游戏里，彻底退出重登一次）';
 
 const S = {
   data: null, tapped: null, nextFlip: Infinity, page: 'notices', filter: 'all', notices: [], logs: [], n: 0, l: 0,
@@ -312,11 +312,11 @@ function render() {
 
 function captureView(d) {
   const c = d.capture;
-  if (!d.tokens.length) return { cls: 'idle', icon: 'user', title: '还没有添加账号', desc: '点“一键生成账号”后登录游戏，就能自动开始上报和接收敌情通知。', dot: '', side: '未开始' };
+  if (!d.tokens.length) return { cls: 'idle', icon: 'user', title: '还没有添加账号', desc: '点“一键生成账号”，再登录游戏就能用。', dot: '', side: '未开始' };
   switch (c.state) {
     case 'running': if (d.phone?.blind) return { cls: 'wait', icon: 'alert', title: '手机的游戏数据没有抓到', desc: '手机正在经这台电脑玩游戏，但电脑没抓到数据，战报不会上传。点“重新抓包”试试；开着 VPN 或代理的话先关掉。', dot: 'wait', side: '没抓到数据' };
       if (c.lost) return { cls: 'wait', icon: 'alert', title: '换网络后没抓到游戏数据', desc: '电脑刚换了网络，之后没再抓到游戏数据，通知和战报都会中断。还在玩的话点“重新抓包”；没在玩可以不管，这条提示过几分钟会消失。', dot: 'wait', side: '没抓到数据' };
-      return { cls: '', icon: 'wave', title: '正在上报', desc: `已运行 ${duration(Date.now() / 1000 - c.since)}。玩游戏时保持程序开着，可以最小化这个窗口。`, dot: 'run', side: '上报中' };
+      return { cls: '', icon: 'wave', title: '正在上报', desc: `已运行 ${duration(Date.now() / 1000 - c.since)}。正常玩游戏就行，窗口可以直接最小化。`, dot: 'run', side: '上报中' };
     case 'starting': return { cls: 'wait', icon: 'clock', title: '正在启动…',
       desc: c.backend === 'pktmon' ? '正在启动 Windows 内置抓包… 如果系统弹出权限提示，请点“是”。' : '正在启动网络组件。',
       dot: 'wait', side: '启动中' };
@@ -395,7 +395,7 @@ function renderBanners(d) {
   if (needLoginOnly) {
     if (S.page !== 'notices' || S.notices.some((n) => n.seq > S.hiddenBefore && !n.hidden)) {
       parts.push(banner('info', 'play',
-        '<b>账号已就绪，请登录游戏</b>：保持本程序运行，在电脑上登录一次《率土之滨》（已在游戏里请退出重登），认出角色后立即开始。',
+        '<b>账号已就绪</b>：直接登录一次游戏就能开始用（已在游戏里请重登一次）。',
         '<button class="btn primary" data-goto="accounts">查看状态</button>'));
     }
   } else if (waiting.length) {
@@ -404,7 +404,7 @@ function renderBanners(d) {
       '<button class="btn primary" data-goto="accounts">去看看</button>'));
   }
   if (!d.tokens.length && S.page !== 'notices') {
-    parts.push(banner('info', 'user', '还没有添加账号，点“一键生成账号”后登录游戏即可开始使用。',
+    parts.push(banner('info', 'user', '点一下「一键生成账号」，再登录游戏就能开始用。',
       '<button class="btn primary" data-action="join_public">一键生成账号</button>'));
   }
   // On the overview the status card says it already.
@@ -659,24 +659,23 @@ function noticesEmpty() {
   const tokens = S.data.tokens || [];
   if (!tokens.length) {
     return `<div class="card guide-card">
-      <h3>欢迎使用率土战局，只需 2 步即可开始</h3>
+      <h3>两步开始使用</h3>
       <ol class="guide-steps">
-        <li>点击下方<b>「一键生成账号」</b>（不需要邀请码，立即开始上报）。</li>
-        <li>保持本程序开着，在电脑上登录《率土之滨》（已经在游戏里的，退出重新登录一次）。</li>
+        <li>点下方<b>「一键生成账号」</b>（免邀请码）。</li>
+        <li>登录《率土之滨》（已经在游戏里的，退出重登一次）。</li>
       </ol>
-      <p>认出你的角色后即可直接使用：游戏里点开地块或收到敌袭时，这里会自动显示敌军阵容和推荐队伍。</p>
+      <p>之后在游戏里点开地块或收到敌袭，这里就会自动显示敌军阵容和推荐队伍。</p>
       <div class="row-actions">
         <button class="btn primary" type="button" data-action="join_public">一键生成账号</button>
-        <button class="btn ghost" type="button" data-goto="accounts">有邀请码或 Token？手动输入</button>
+        <button class="btn ghost" type="button" data-goto="accounts">有邀请码或 Token</button>
       </div>
     </div>`;
   }
   const isNeedLogin = (a) => a.state === 'no_role' || (a.state === 'pending' && a.pending?.label === '还没登录游戏');
   if (tokens.every(isNeedLogin)) {
     return `<div class="card guide-card">
-      <h3>账号已就绪，还差最后一步</h3>
-      <p>保持本程序运行，现在在电脑上打开并登录《率土之滨》（如果已经在游戏里，请彻底退出后重新登录一次）。</p>
-      <p>认出你的角色后就会自动开始——在游戏里点开任意地块试试，这里会立刻显示敌军阵容和推荐队伍。想用手机玩或收手机推送，登录一次游戏后点左侧“手机”按步骤设置即可。</p>
+      <h3>最后一步：登录一次游戏</h3>
+      <p>直接打开并登录《率土之滨》（已经在游戏里的，彻底退出重登一次）。进游戏后随便点开一块有敌军的地试试，这里会立刻显示阵容和推荐队伍。</p>
       <div class="row-actions">
         <button class="btn ghost" type="button" data-goto="accounts">查看账号状态</button>
       </div>
@@ -686,8 +685,8 @@ function noticesEmpty() {
   if (hasOk) {
     const unbound = tokens.some((a) => a.state === 'ok' && a.bark && !a.bark.bound);
     return `<div class="card guide-card">
-      <h3>已就绪，正在等待战局通知</h3>
-      <p>在游戏里点开有敌军的地块或要塞，或者收到敌袭预警时，这里会自动显示敌军阵容、倒计时和推荐队伍。</p>
+      <h3>已经就绪，去游戏里点地试试吧</h3>
+      <p>游戏里点开有敌军的地块或要塞，或收到敌袭时，这里会自动显示阵容、倒计时和推荐队伍。</p>
       <div class="row-actions">
         <button class="btn ${unbound ? 'primary' : 'ghost'}" type="button" data-goto="phone">${unbound ? '绑定手机推送 / 用手机玩' : '手机设置'}</button>
         <button class="btn ghost" type="button" data-goto="prefs">提醒设置</button>
@@ -1049,8 +1048,6 @@ function phoneForwarding(exits = []) {
 
 function phoneProblems(p, problems) {
   if (!p.running) return [banner('warn', 'info', '上报没有运行，手机现在连不上游戏；到“概览”看原因。')];
-  if (p.enroll) return [banner('info', 'info', '手机线路尚未开通：如果只收手机推送可忽略此提示；想用手机玩游戏，按下面步骤点到扫码页会自动开通。')];
-  if (p.waiting) return [banner('info', 'info', '正在等待手机线路。')];
   return problems.map((message) => banner('warn', 'info', esc(message)));
 }
 
@@ -1211,10 +1208,8 @@ function renderPhone(d) {
   const accounts = personalAccounts();
   const account = personalAccount();
   const os = S.phoneOs;
-  const notice = view.guide?.notice;
-  const disclosure = notice ? banner('info', 'info', esc(notice)) : '';
   const forwarding = phoneForwarding(p.exits);
-  const problems = disclosure + phoneProblems(p, forwarding.problems).join('');
+  const problems = phoneProblems(p, forwarding.problems).join('');
   if (S.phoneProblems !== problems) { S.phoneProblems = problems; $('phone-status').innerHTML = problems; }
   const pipes = forwarding.pipes;
   const steps = os && view.guide ? view.guide[os] || [] : [];
@@ -1230,11 +1225,11 @@ function renderPhone(d) {
     view.key = key;
     const hasTokens = Boolean((d.tokens || []).length);
     box.innerHTML = hasTokens
-      ? `<div class="card guide-card"><h3>请先在电脑上登录一次游戏</h3>
-          <p>保持本程序运行，在这台电脑上打开并登录一次《率土之滨》（已在游戏里请退出重登），认出你的角色后即可在这里绑定手机推送或设置用手机玩游戏。</p>
+      ? `<div class="card guide-card"><h3>先登录一次游戏</h3>
+          <p>直接登录一次《率土之滨》（已在游戏里请退出重登），认出角色后就能在这里绑定手机推送或设置用手机玩。</p>
           <div class="row-actions"><button class="btn ghost" type="button" data-goto="accounts">查看账号状态</button></div></div>`
-      : `<div class="card guide-card"><h3>先添加账号，再设置手机</h3>
-          <p>点击下方“一键生成账号”，然后在这台电脑上登录一次游戏，就可以绑定手机推送和用手机玩游戏。</p>
+      : `<div class="card guide-card"><h3>先生成账号，再设置手机</h3>
+          <p>点下方「一键生成账号」，登录一次游戏后就能绑定手机推送和用手机玩。</p>
           <div class="row-actions"><button class="btn primary" type="button" data-action="join_public">一键生成账号</button></div></div>`;
     return;
   }
@@ -1260,8 +1255,8 @@ function renderPhone(d) {
   else if (view.problem) body = banner('warn', 'info', esc(view.problem));
   else if (!view.guide) body = '<div class="card empty">正在读取…</div>';
   else if (!os) body = `<div class="card guide-card">
-    <h3>选择你的手机类型</h3>
-    <p><b>只想在手机上收敌袭/点地推送</b>：选好手机后只需完成第 1 步（绑定推送）即可。<br><b>想用手机直接玩游戏</b>（电脑在后台自动上报）：按步骤继续操作到最后一步。</p>
+    <h3>选择你的手机</h3>
+    <p><b>只在手机收通知</b>（电脑玩）：选好手机做完第 1 步（安卓做前 2 步）就行。<br><b>用手机直接玩</b>：继续按步骤操作到最后一步。</p>
     <div class="row-actions">
       <button class="btn primary" type="button" data-phone-os="iphone">我是 iPhone</button>
       <button class="btn primary" type="button" data-phone-os="android">我是安卓手机</button>

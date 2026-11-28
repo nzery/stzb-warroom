@@ -113,7 +113,7 @@ async function main() {
     renderPhone(S.data);`, context);
   let phone = nodes.get('phone-box').innerHTML;
   assert.ok(phone.includes('data-phone-os="iphone"') && phone.includes('data-phone-os="android"') && !phone.includes('<img'), phone);
-  assert.ok(nodes.get('phone-status').innerHTML.includes('服务端文案 &lt;测试&gt;'), 'show the disclosure before choosing a phone');
+  assert.equal(nodes.get('phone-status').innerHTML, '', 'no idle banner on the phone page');
   const at = (step) => { vm.runInContext(`S.phoneStep = { [S.phoneOs]: ${step} }; renderPhone(S.data);`, context); return nodes.get('phone-box').innerHTML; };
   vm.runInContext(`S.phoneOs = 'iphone';`, context);
   phone = at(0);
@@ -178,7 +178,7 @@ async function main() {
   vm.runInContext(`S.data.capture = {state: 'running', since: 1}; S.data.stats = {uploaded: 0, connections: 1};
     S.data.phone.exits[3].pipes = 1; renderPhone(S.data); renderOverview(S.data);`, context);
   const active = nodes.get('phone-status').innerHTML;
-  assert.ok(active.includes('服务端文案') && !active.includes('另一台电脑') && !active.includes('连接失败'), active);
+  assert.equal(active, '', active);
   assert.ok(nodes.get('ov-accounts').innerHTML.includes('手机正在经这台电脑玩：1 条游戏连接'));
   vm.runInContext(`S.data.phone.exits = [{state:'busy'}, {state:'busy'}]; renderPhone(S.data); renderOverview(S.data);`, context);
   assert.equal((nodes.get('phone-status').innerHTML.match(/另一台电脑正在用/g) || []).length, 1);
@@ -186,8 +186,7 @@ async function main() {
   vm.runInContext(`S.data.phone = { running: false, waiting: false, exits: [] }; renderPhone(S.data);`, context);
   assert.ok(nodes.get('phone-status').innerHTML.includes('上报没有运行'));
   vm.runInContext(`S.data.phone = { running: true, waiting: false, enroll: true, exits: [] }; renderPhone(S.data); renderOverview(S.data);`, context);
-  assert.ok(nodes.get('phone-status').innerHTML.includes('手机线路尚未开通'));
-  assert.ok(!nodes.get('phone-status').innerHTML.includes('正在等待手机线路'));
+  assert.equal(nodes.get('phone-status').innerHTML, '');
   assert.ok(!nodes.get('ov-accounts').innerHTML.includes('没有手机经这台电脑玩'));
   vm.runInContext(`S.page = 'phone'; S.phoneOs = 'iphone'; S.phoneStep = { iphone: 4 }; S.phone.key = null; renderPhone(S.data);`, context);
   assert.ok(nodes.get('phone-box').innerHTML.includes('还没有扫码开通手机线路'));
@@ -198,7 +197,7 @@ async function main() {
   assert.ok(!(nodes.get('banners')?.innerHTML || '').includes('还没有添加账号'), 'do not duplicate no-account banner on notices page');
   vm.runInContext(`S.data.tokens = [{ state: 'pending', name: '邀请加入', pending: { label: '还没登录游戏', title: '还没登录游戏', text: '登录' } }];
     renderBanners(S.data); renderNotices(); renderAccounts(S.data);`, context);
-  assert.ok(nodes.get('notice-list').innerHTML.includes('还差最后一步'));
+  assert.ok(nodes.get('notice-list').innerHTML.includes('最后一步：登录一次游戏'));
   assert.ok(nodes.get('account-list').innerHTML.includes('新账号（待登录游戏）'));
   vm.runInContext(`S.data.tokens = savedTokens; S.data.phone = { running: true, waiting: false, exits: [] }; S.phone.key = null; S.page = 'overview'; watchPhone(false);`, context);
   vm.runInContext(`S.phone = { role: 7, problem: '还没审核通过' }; renderPhone(S.data);`, context);
