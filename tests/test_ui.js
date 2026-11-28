@@ -60,9 +60,12 @@ async function main() {
   for (const state of ['available', 'downloading', 'ready', 'failed']) {
     const html = vm.runInContext(`updateBanner({ version: '9.0.0', url: 'https://site.test/x.zip', state: '${state}', error: 'e' })`, context);
     assert.equal(html.includes('restart_for_update'), state === 'ready', state);
+    assert.equal(html.includes('defer_update'), false, state);
     assert.equal(html.includes('https://site.test/x.zip'), state === 'available' || state === 'failed', state);
     assert.ok(vm.runInContext(`UPDATE_STATE['${state}']('9.0.0')`, context).includes('9.0.0'));
   }
+  const autoHtml = vm.runInContext(`updateBanner({ version: '9.0.0', url: 'https://site.test/x.zip', state: 'ready', auto_restart_at: 1800000060 })`, context);
+  assert.ok(autoHtml.includes('data-restart-at="1800000060"') && autoHtml.includes('restart_for_update') && autoHtml.includes('defer_update'), autoHtml);
   // a page about the account's own armies is drawn as the server gave it, its texts escaped
   vm.runInContext(`S.data = { tokens: [{ state: 'ok', role: { id: 7, label: '甲 · 某盟' } }, { state: 'ok', role: { id: 8, label: '乙' } }] };
     S.personal.players = { query: { name: '<张' }, role: 7, data: { note: '说明', search: { key: 'name', value: '<张', placeholder: '输入玩家名字' },

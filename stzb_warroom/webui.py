@@ -401,6 +401,17 @@ class Window(ThreadingHTTPServer):
             return self.seen_page and not self.open_pages and self.alone_since is not None and \
                 time.monotonic() - self.alone_since > CLOSED_AFTER
 
+    def is_open(self):
+        """Whether a window is open, opening, or only just closed (not yet settled in tray)."""
+        with self.count_lock:
+            if self.open_pages:
+                return True
+            if self.opened_at is not None and time.monotonic() - self.opened_at < OPENING:
+                return True
+            if self.seen_page and self.alone_since is not None and time.monotonic() - self.alone_since <= CLOSED_AFTER:
+                return True
+            return False
+
     def act(self, action, body):
         app = self.app
         index = body.get("index")
@@ -449,6 +460,7 @@ class Window(ThreadingHTTPServer):
             "open_folder": lambda: winsys.open_folder(app.state_dir),
             "check_update": app.check_update,
             "restart_for_update": lambda: self.restart_for_update(),
+            "defer_update": app.defer_update,
             "diagnostics": app.diagnostics,
             "send_diagnostics": app.send_diagnostics,
             "open_installer": lambda: open_installer(app.opener),
@@ -629,6 +641,7 @@ def run(server, state_dir, background, show, stay=False):
     winsys.sharp()
     app = App(server, state_dir)
     window = Window(app)
+    app.window_open = window.is_open
     profile = state_dir / "window"
     window.opener = (lambda: window._open_with_recovery(profile)) if show is None else (lambda: show(window.url, profile))
     window.banner_opener = lambda: winsys.open_banner(

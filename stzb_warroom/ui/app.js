@@ -367,6 +367,10 @@ function tickBanners() {
     if (left <= 0) { closeBanner(el.closest('.banner').dataset.id); return; }
     el.textContent = `（${left} 秒）`;
   }
+  for (const el of document.querySelectorAll('#banners [data-restart-at]')) {
+    const left = Math.max(0, Math.ceil(Number(el.dataset.restartAt) - Date.now() / 1000));
+    el.textContent = left;
+  }
 }
 function closeBanner(id) {
   S.dismissed.add(id);
@@ -448,7 +452,13 @@ function updateBanner(u, d = {}) {
   const download = `<a class="btn" href="${esc(u.url)}" target="_blank" rel="noopener">下载</a>`;
   switch (u.state) {
     case 'downloading': return banner('info', 'clock', `正在下载新版本 ${v}…${notes}`);
-    case 'ready': return banner('info', 'info', `新版本 ${v} 已下载，重启程序后生效。${notes}`, '<button class="btn primary" data-action="restart_for_update">立即重启</button>');
+    case 'ready':
+      if (u.auto_restart_at) {
+        return banner('info', 'info',
+          `新版本 ${v} 已下载，将在 <b data-restart-at="${Math.floor(u.auto_restart_at)}"></b> 秒后自动重启以生效。${notes}`,
+          '<button class="btn primary" data-action="restart_for_update">立即重启</button><button class="btn ghost" data-action="defer_update">稍后</button>');
+      }
+      return banner('info', 'info', `新版本 ${v} 已下载，重启程序后生效。${notes}`, '<button class="btn primary" data-action="restart_for_update">立即重启</button>');
     case 'failed': return banner('warn', 'info', `新版本 ${v} 自动下载失败（${esc(u.error || '')}），稍后会再试，也可以下载完整安装包。${notes}`, download);
     default:
       if (d.load_failed === u.version) return banner('warn', 'info', `新版本 ${v} 已下载，但在这台电脑上没能启动，现在用的还是 ${esc(d.app_version)}。请下载完整安装包，解压后替换原来的程序文件夹。${notes}`, download);
@@ -1935,7 +1945,7 @@ function show(page) {
 
 const MESSAGES = {
   bark_test: '已发送测试推送，看看手机有没有收到', ntfy_bind: '已生成安卓推送主题，请在 ntfy 里手动添加订阅', bark_unbind: '已解绑手机推送', remove_token: '已删除账号',
-  open_installer: '正在打开 Wireshark 安装程序，或在浏览器里下载',
+  open_installer: '正在打开 Wireshark 安装程序，或在浏览器里下载', defer_update: '已暂缓自动重启，需要时可随时点“立即重启”',
 };
 
 document.addEventListener('click', async (event) => {

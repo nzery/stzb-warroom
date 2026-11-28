@@ -65,11 +65,11 @@ runtime 指纹：构建用的 Python 和 PyInstaller 版本、PyInstaller 打进
 `window` 里的文件名、Electron 版本、`launcher.py` 和 `window\resources\app` 里各文件的内容。代码改了而这些都没变的两个
 版本 runtime 相同。
 
-- 窗口每 6 小时（和“关于”里的“检查更新”）读网站的 `<site>/download/latest.json`（网站从 GitHub Releases 同步来，
+- 窗口每 1 小时（加 0～10 分钟随机错峰，以及“关于”里的“检查更新”）读网站的 `<site>/download/latest.json`（网站从 GitHub Releases 同步来，
   国内下载快）；没有网站或读不到时退回 GitHub。
   请求带 `User-Agent: stzb-warroom/<版本> (<系统>; runtime <指纹>)`，网站据此统计各版本的客户端。
 - 新版本与本机 exe 的 runtime 相同：后台下载 `stzb-warroom-app.zip`，核对大小和 SHA-256，解压到
-  `%LOCALAPPDATA%\stzb-warroom\app\<版本>`，写 `app\current.json`；窗口提示“重启程序后生效”，可以点“立即重启”。
+  `%LOCALAPPDATA%\stzb-warroom\app\<版本>`，写 `app\current.json`；下载完成后自动重启生效（在托盘挂机时立即静默重启并保持在托盘；窗口打开时倒计时 60 秒后自动重启，可点“立即重启”或“稍后”）。若当前以普通权限使用 Windows 内置 PktMon 抓包，为避免无人值守时卡在系统 UAC 权限弹窗，不自动重启，仅保留“立即重启”横幅。
   下次启动时 `launcher.py` 先从这里加载 `stzb_warroom`，代码连导入都失败就退回 exe 自带的代码，并把那个版本记进
   `app\failed.json`，以后不再自动下载它（改为提示下载完整包）。退回后启动时读 `failed.json`：窗口横幅、日志和诊断信息
   写明“新版本 X 没能启动，用的是自带的 Y”，请玩家下载完整包（`launcher.py` 不用改，所以只发代码包）。

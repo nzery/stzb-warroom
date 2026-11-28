@@ -884,6 +884,97 @@ class AppTests(unittest.TestCase):
         self.assertTrue(app.relaunch)
         self.assertTrue(app.quit.wait(10))
 
+    def test_downloaded_update_auto_restarts_in_tray_and_counts_down_when_window_open(self):
+        now = [1000.0]
+        unittest.mock.patch.object(appmod.time, "monotonic", lambda: now[0]).start()
+        unittest.mock.patch.object(appmod.time, "time", lambda: now[0] + 1700000000.0).start()
+        self.addCleanup(unittest.mock.patch.stopall)
+
+        # In tray (no window open): restarts immediately
+        app = self.app(saved=GOOD)
+        app.window_open = lambda: False
+        app.capture["backend"] = "dumpcap"
+        app.update = {"version": "9.0.0", "state": "ready"}
+        self.assertTrue(app._auto_restart_update())
+        self.assertTrue(app.relaunch)
+        self.assertTrue(app.quit.wait(10))
+
+        # Non-admin PktMon capture: skipped so unattended computers do not stall on a UAC prompt
+        app_uac = self.app(saved=GOOD)
+        app_uac.window_open = lambda: False
+        app_uac.capture["backend"] = "pktmon"
+        app_uac.update = {"version": "9.0.0", "state": "ready"}
+        with unittest.mock.patch.object(appmod.winpktmon, "is_admin", lambda: False):
+            self.assertFalse(app_uac._auto_restart_update())
+            self.assertFalse(app_uac.relaunch)
+            self.assertNotIn("auto_restart_at", app_uac.snapshot()["update"])
+        with unittest.mock.patch.object(appmod.winpktmon, "is_admin", lambda: True):
+            self.assertTrue(app_uac._auto_restart_update())
+            self.assertTrue(app_uac.relaunch)
+            self.assertTrue(app_uac.quit.wait(10))
+
+        # Window open: starts countdown, can be deferred, and resumes for a newer version
+        opened = [True]
+        app_win = self.app(saved=GOOD)
+        app_win.window_open = lambda: opened[0]
+        app_win.capture["backend"] = "dumpcap"
+        app_win.update = {"version": "9.0.0", "state": "ready"}
+        self.assertFalse(app_win._auto_restart_update())
+        self.assertFalse(app_win.relaunch)
+        self.assertIsNotNone(app_win.snapshot()["update"].get("auto_restart_at"))
+
+        now[0] += appmod.AUTO_RESTART_DELAY - 1
+        self.assertFalse(app_win._auto_restart_update())
+        self.assertFalse(app_win.relaunch)
+
+        # Deferring cancels the countdown for this version even if the window later closes
+        self.assertEqual(app_win.defer_update(), {"deferred": "9.0.0"})
+        self.assertNotIn("auto_restart_at", app_win.snapshot()["update"])
+        now[0] += appmod.AUTO_RESTART_DELAY + 10
+        opened[0] = False
+        self.assertFalse(app_win._auto_restart_update())
+        self.assertFalse(app_win.relaunch)
+
+        # A newer version starts counting down again and restarts once the deadline passes
+        opened[0] = True
+        app_win.update = {"version": "9.0.1", "state": "ready"}
+        self.assertFalse(app_win._auto_restart_update())
+        self.assertIsNotNone(app_win.snapshot()["update"].get("auto_restart_at"))
+        now[0] += appmod.AUTO_RESTART_DELAY
+        self.assertTrue(app_win._auto_restart_update())
+        self.assertTrue(app_win.relaunch)
+        self.assertTrue(app_win.quit.wait(10))
+
+    def test_window_closing_during_countdown_restarts_immediately(self):
+        now = [2000.0]
+        unittest.mock.patch.object(appmod.time, "monotonic", lambda: now[0]).start()
+        self.addCleanup(unittest.mock.patch.stopall)
+        opened = [True]
+        app = self.app(saved=GOOD)
+        app.window_open = lambda: opened[0]
+        app.capture["backend"] = "dumpcap"
+        app.update = {"version": "9.0.0", "state": "ready"}
+        self.assertFalse(app._auto_restart_update())
+        self.assertIsNotNone(app.auto_restart_deadline)
+        opened[0] = False
+        self.assertTrue(app._auto_restart_update())
+        self.assertTrue(app.relaunch)
+        self.assertTrue(app.quit.wait(10))
+
+    def test_shutdown_keeps_temporary_accounts_when_relaunching(self):
+        app = self.app(saved=GOOD)
+        forgotten = []
+        app.forget_temporary = lambda: forgotten.append(True)
+        app.relaunch = True
+        app.shutdown()
+        self.assertEqual(forgotten, [])
+
+        app2 = self.app(saved=GOOD)
+        app2.forget_temporary = lambda: forgotten.append(True)
+        app2.relaunch = False
+        app2.shutdown()
+        self.assertEqual(forgotten, [True])
+
 
 class PageServerTests(unittest.TestCase):
     def setUp(self):
@@ -978,13 +1069,32 @@ class PageServerTests(unittest.TestCase):
     def test_a_closed_page_is_noticed_and_a_reload_is_not(self):
         with unittest.mock.patch.object(webui, "CLOSED_AFTER", -1):  # no wait (and no clock resolution)
             self.assertFalse(self.window.closed())  # no page yet: nothing to close
+            self.assertFalse(self.window.is_open())
             self.window.page_open("a")
+            self.assertTrue(self.window.is_open())
             self.window.act("closing", {"page": "a"})  # the page says it is going
             self.window.page_open("b")  # ...and comes back (a reload)
             self.window.page_gone("a")  # the old stream breaks late
             self.assertFalse(self.window.closed())
+            self.assertTrue(self.window.is_open())
             self.window.act("closing", {"page": "b"})
             self.assertTrue(self.window.closed())
+            self.assertFalse(self.window.is_open())
+
+    def test_defer_update_action_postpones_auto_restart(self):
+        self.app.update = {"version": "9.0.0", "state": "ready"}
+        self.app.auto_restart_deadline = time.monotonic() + 60
+        self.app.auto_restart_at = time.time() + 60
+        self.app.auto_restart_version = "9.0.0"
+        status, _, body = self.request(
+            "POST", "/api/action",
+            headers={**self.cookie(), "Origin": f"http://127.0.0.1:{self.port}", "Content-Type": "application/json"},
+            body=json.dumps({"action": "defer_update"}).encode(),
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["result"], {"deferred": "9.0.0"})
+        self.assertEqual(self.app.update_deferred, "9.0.0")
+        self.assertIsNone(self.app.auto_restart_at)
 
     def test_one_window_at_a_time(self):
         opened, front = [], []

@@ -26,6 +26,7 @@ import hashlib
 import json
 import os
 import platform
+import random
 import sys
 import threading
 import time
@@ -52,7 +53,9 @@ DIAGNOSTICS_MAX = 60000  # characters the server takes
 RELAYS_EVERY = 60  # seconds between two asks for the relays while none is known
 RELAYS_REFRESH = 600  # and once there are some (a token approved or moved since: more relays)
 NODE_RELAYS_REFRESH = 180  # refresh interval for scoped community node exits (woken immediately on phone page changes)
-UPDATE_EVERY = 6 * 3600
+UPDATE_EVERY = 3600
+UPDATE_JITTER = 600  # spread periodic update checks across up to 10 minutes
+AUTO_RESTART_DELAY = 60  # countdown while a window is open before restarting into a downloaded update
 # Once the server answers 426 (it no longer serves this version), the release is looked for this
 # often until the code an update brings is downloaded; then the program restarts into it by itself.
 OUTDATED_CHECK_EVERY = 600
@@ -152,6 +155,11 @@ class App:
         # The downloaded version the launcher could not start, so the exe's own runs: only a start changes it.
         self.load_failed = updates.load_failed(self.state_dir / "app")
         self.relaunch = False  # start again once quit (to run the code an update downloaded)
+        self.window_open = lambda: False  # replaced by webui.Window.is_open when running with a window
+        self.auto_restart_deadline = None  # monotonic deadline while a window is open
+        self.auto_restart_at = None  # wall-clock unix timestamp shown to the page for countdown
+        self.auto_restart_version = None  # version currently counting down
+        self.update_deferred = None  # version whose automatic restart the player postponed
         # Since when the server answers 426 (None: it serves this version): a downloaded update is then
         # started without waiting for the player (2026-11-12 user: a 1.19.1 left running for days had
         # downloaded 1.22.0 but kept running the old code, its uploads refused until restarted by hand).
@@ -216,6 +224,9 @@ class App:
                      "connections": uploader.connections() if uploader else 0}
             relogins = [entry for entry in (self.session or {}).get("relogin", {}).values() if entry[2]]
             capture_mode, _tool, _places = self.capture_method()
+            update = dict(self.update) if self.update else None
+            if update and self.auto_restart_at is not None and self.auto_restart_version == update.get("version"):
+                update["auto_restart_at"] = self.auto_restart_at
             return {
                 "version": self.version, "app_version": __version__, "server": self.server.origin, "site": site(),
                 "relogin": {"short": relogins[0][1] if relogins else "",
@@ -231,7 +242,7 @@ class App:
                              "dumpcap": self.find_dumpcap()[0], "dumpcap_picked": self._picked(),
                              "pktmon": bool(self.find_pktmon()), "capture_mode": capture_mode,
                              "state_dir": str(self.state_dir), "windows": winsys.WINDOWS},
-                "update": self.update,
+                "update": update,
                 "load_failed": self.load_failed,
                 "updated": self._updated(),
                 "notice_prefs": dict(self.notice_prefs),
@@ -1370,6 +1381,8 @@ class App:
                 self._write_settings()
         if update and update["state"] == "downloading" and not busy:
             threading.Thread(target=self._download_update, args=(release,), name="update", daemon=True).start()
+        elif update and update["state"] == "ready":
+            self.poke.set()
         self.touch()
         return {"latest": release["version"], "newer": newer}
 
@@ -1385,6 +1398,8 @@ class App:
         with self.lock:
             if self.update and self.update["version"] == release["version"]:
                 self.update.update(state=state, error=error)
+        if state == "ready":
+            self.poke.set()
         self.touch()
 
     def restart_for_update(self):
@@ -1392,7 +1407,89 @@ class App:
         with self.lock:
             if not (self.update and self.update["state"] == "ready"):
                 raise ValueError("新版本还没有下载好")
+            self.auto_restart_deadline = None
+            self.auto_restart_at = None
+            self.auto_restart_version = None
             self.relaunch = True
+
+    def defer_update(self):
+        """Postpone automatic restart for the currently downloaded update version."""
+        with self.lock:
+            version = (self.update or {}).get("version")
+            if not version:
+                return {"deferred": None}
+            self.update_deferred = version
+            self.auto_restart_deadline = None
+            self.auto_restart_at = None
+            self.auto_restart_version = None
+        self.log(f"已暂缓自动重启，可随时点击“立即重启”切换到 {version}")
+        self.touch()
+        return {"deferred": version}
+
+    def _needs_uac_capture(self):
+        """Whether restarting would trigger a Windows UAC prompt for built-in PktMon capture."""
+        if not self.tokens or winpktmon.is_admin():
+            return False
+        backend = self.capture.get("backend")
+        if backend is None:
+            backend = self.capture_method()[0]
+        return backend == "pktmon"
+
+    def _auto_restart_update(self):
+        """Restart into a downloaded code-only update automatically when safe to do so:
+        immediately while running in the tray (no window open), or after a short countdown
+        while a window is open (giving the player a chance to defer). Skipped when restarting
+        would pop a Windows UAC prompt (non-admin PktMon capture), when deferred for this
+        version, or when the launcher already failed to start this version."""
+        trigger = None
+        started = None
+        changed = False
+        with self.lock:
+            update = self.update
+            eligible = (
+                bool(update)
+                and update.get("state") == "ready"
+                and update.get("version") != self.load_failed
+                and update.get("version") != self.update_deferred
+                and not self._needs_uac_capture()
+            )
+            if not eligible:
+                if self.auto_restart_deadline is not None:
+                    self.auto_restart_deadline = None
+                    self.auto_restart_at = None
+                    self.auto_restart_version = None
+                    changed = True
+            else:
+                version = update["version"]
+                if not self.window_open():
+                    self.relaunch = True
+                    self.auto_restart_deadline = None
+                    self.auto_restart_at = None
+                    self.auto_restart_version = None
+                    trigger = version
+                else:
+                    now_mono = time.monotonic()
+                    if self.auto_restart_version != version or self.auto_restart_deadline is None:
+                        self.auto_restart_deadline = now_mono + AUTO_RESTART_DELAY
+                        self.auto_restart_at = time.time() + AUTO_RESTART_DELAY
+                        self.auto_restart_version = version
+                        started = version
+                        changed = True
+                    elif now_mono >= self.auto_restart_deadline:
+                        self.relaunch = True
+                        self.auto_restart_deadline = None
+                        self.auto_restart_at = None
+                        self.auto_restart_version = None
+                        trigger = version
+        if started:
+            self.log(f"新版本 {started} 已下载，将在 {AUTO_RESTART_DELAY} 秒后自动重启生效")
+        if changed:
+            self.touch()
+        if trigger:
+            self.log(f"自动重启，换到新版本 {trigger}")
+            threading.Thread(target=self.shutdown, name="restart", daemon=True).start()
+            return True
+        return False
 
     def _outdated(self):
         """The server answered 426: it no longer serves this version."""
@@ -1513,7 +1610,8 @@ class App:
 
     def run_background(self):
         """Look at the accounts and the release now and then, until quit."""
-        last_accounts = last_update = 0
+        last_accounts = 0
+        next_update = 0
         while not self.quit.is_set():
             now = time.monotonic()
             if self.poke.is_set() or now - last_accounts >= ACCOUNT_EVERY:
@@ -1523,12 +1621,14 @@ class App:
                 self.check_accounts(asked)
             if self.outdated_at is not None and self._update_outdated():
                 return
-            if now - last_update >= UPDATE_EVERY:
-                last_update = now
+            if now >= next_update:
+                next_update = now + UPDATE_EVERY + random.uniform(0, UPDATE_JITTER)
                 try:
                     self.check_update()
                 except ValueError:
                     pass
+            if self._auto_restart_update():
+                return
             self.poke.wait(1)
 
     def begin(self):
@@ -1548,6 +1648,7 @@ class App:
         self.quit.set()
         self.stop(wait=True, timeout=5)
         self._close_kept_source()
-        self.forget_temporary()
+        if not self.relaunch:
+            self.forget_temporary()
         self.poke.set()
         self.touch()
