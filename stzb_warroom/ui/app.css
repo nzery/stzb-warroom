@@ -147,6 +147,12 @@ nav { display: grid; gap: 4px; }
 .mini .main-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mini .time { color: var(--faint); font-size: 12px; flex: none; font-variant-numeric: tabular-nums; }
 .empty { color: var(--faint); padding: 18px 4px; text-align: center; font-size: 13px; }
+.guide-card { max-width: 560px; margin: 12px auto; text-align: left; }
+.guide-card h3 { margin: 0 0 10px; font-size: 16px; color: var(--text); }
+.guide-card p { margin: 0 0 12px; color: var(--muted); line-height: 1.75; }
+.guide-steps { margin: 0 0 16px; padding-left: 20px; color: var(--text); line-height: 1.9; }
+.guide-steps li { margin-bottom: 4px; }
+.guide-card .row-actions { margin-top: 12px; }
 .tag { flex: none; display: inline-block; padding: 1px 8px; border-radius: 3px; font-size: 12px; line-height: 20px;
   background: var(--soft); color: var(--blue); border: 1px solid #b8dafb; }
 .tag.alarm { background: #fdeeed; color: var(--red); border-color: #f6c6c2; }

@@ -470,7 +470,7 @@ class AppTests(unittest.TestCase):
         for gone in ("teams", "../admin/tokens"):  # 我的队伍 and the others are no longer pages here
             with self.assertRaisesRegex(ValueError, "没有这个页面"):
                 app.personal(0, gone)
-        with self.assertRaisesRegex(ValueError, "还没审批"):
+        with self.assertRaisesRegex(ValueError, "还没登录"):
             app.personal(1, "players")
         with self.assertRaisesRegex(ValueError, "没有这个账号"):
             app.personal(5, "players")

@@ -7,7 +7,7 @@ const path = require('node:path');
 const ui = path.join(__dirname, '../stzb_warroom/ui');
 const html = fs.readFileSync(path.join(ui, 'index.html'), 'utf8');
 const nodes = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => [match[1], {
-  addEventListener() {}, classList: { add() {}, remove() {}, toggle() {} }, closest() { return {}; },
+  addEventListener() {}, classList: { add() {}, remove() {}, toggle() {} }, closest() { return {}; }, querySelectorAll() { return []; },
   attrs: {}, dataset: {}, getAttribute(name) { return this.attrs[name] ?? null; }, setAttribute(name, value) { this.attrs[name] = value; },
 }]));
 assert.equal(nodes.has('quit'), false);
@@ -189,7 +189,18 @@ async function main() {
   assert.ok(nodes.get('phone-status').innerHTML.includes('手机线路尚未开通'));
   assert.ok(!nodes.get('phone-status').innerHTML.includes('正在等待手机线路'));
   assert.ok(!nodes.get('ov-accounts').innerHTML.includes('没有手机经这台电脑玩'));
-  vm.runInContext(`S.data.phone = { running: true, waiting: false, exits: [] }; S.phone.key = null; S.page = 'overview'; watchPhone(false);`, context);
+  vm.runInContext(`S.page = 'phone'; S.phoneOs = 'iphone'; S.phoneStep = { iphone: 4 }; S.phone.key = null; renderPhone(S.data);`, context);
+  assert.ok(nodes.get('phone-box').innerHTML.includes('还没有扫码开通手机线路'));
+  // onboarding cards on notices page when empty: no tokens -> need login -> ready
+  vm.runInContext(`const savedTokens = S.data.tokens; S.page = 'notices'; S.notices = []; S.filter = 'all'; S.data.tokens = []; S.data.hints = [];
+    renderBanners(S.data); renderNotices();`, context);
+  assert.ok(nodes.get('notice-list').innerHTML.includes('一键生成账号'));
+  assert.ok(!(nodes.get('banners')?.innerHTML || '').includes('还没有添加账号'), 'do not duplicate no-account banner on notices page');
+  vm.runInContext(`S.data.tokens = [{ state: 'pending', name: '邀请加入', pending: { label: '还没登录游戏', title: '还没登录游戏', text: '登录' } }];
+    renderBanners(S.data); renderNotices(); renderAccounts(S.data);`, context);
+  assert.ok(nodes.get('notice-list').innerHTML.includes('还差最后一步'));
+  assert.ok(nodes.get('account-list').innerHTML.includes('新账号（待登录游戏）'));
+  vm.runInContext(`S.data.tokens = savedTokens; S.data.phone = { running: true, waiting: false, exits: [] }; S.phone.key = null; S.page = 'overview'; watchPhone(false);`, context);
   vm.runInContext(`S.phone = { role: 7, problem: '还没审核通过' }; renderPhone(S.data);`, context);
   assert.ok(nodes.get('phone-box').innerHTML.includes('还没审核通过'));
   // the page asks for the steps when it opens and for a QR code when its step is shown (2026-11-07 user)

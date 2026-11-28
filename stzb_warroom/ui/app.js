@@ -72,14 +72,14 @@ const PAGES = {
   players: ['查询', '按名字查询'],
   recommend: ['推荐', '照本赛季的战报推荐你能组的队伍'],
   prefs: ['提醒设置', '要哪些通知、推送哪些到手机'],
-  phone: ['手机', '用手机玩游戏、收推送：一步一步照着做'],
+  phone: ['手机', '绑定手机推送，或用手机玩游戏：按步骤操作即可'],
   accounts: ['账号', '这台电脑上报的游戏账号'],
   settings: ['设置', '启动方式、网络组件与数据'],
   diagnostics: ['诊断', '检查运行环境，查看运行日志'],
   about: ['关于', ''],
 };
 const ACCOUNT_STATES = {
-  ok: ['正常', 'ok'], pending: ['等待管理员审批', 'warn'], no_role: ['还没登录过游戏', 'warn'],
+  ok: ['正常', 'ok'], pending: ['等待确认', 'warn'], no_role: ['还没登录过游戏', 'warn'],
   problem: ['数据没有上传', 'err'],
   invalid: ['Token 无效', 'err'], offline: ['连不上服务器', ''], checking: ['检查中', ''],
 };
@@ -312,7 +312,7 @@ function render() {
 
 function captureView(d) {
   const c = d.capture;
-  if (!d.tokens.length) return { cls: 'idle', icon: 'user', title: '还没有添加账号', desc: '点“添加账号”，再点“一键生成账号”就能开始上报。', dot: '', side: '未开始' };
+  if (!d.tokens.length) return { cls: 'idle', icon: 'user', title: '还没有添加账号', desc: '点“一键生成账号”后登录游戏，就能自动开始上报和接收敌情通知。', dot: '', side: '未开始' };
   switch (c.state) {
     case 'running': if (d.phone?.blind) return { cls: 'wait', icon: 'alert', title: '手机的游戏数据没有抓到', desc: '手机正在经这台电脑玩游戏，但电脑没抓到数据，战报不会上传。点“重新抓包”试试；开着 VPN 或代理的话先关掉。', dot: 'wait', side: '没抓到数据' };
       if (c.lost) return { cls: 'wait', icon: 'alert', title: '换网络后没抓到游戏数据', desc: '电脑刚换了网络，之后没再抓到游戏数据，通知和战报都会中断。还在玩的话点“重新抓包”；没在玩可以不管，这条提示过几分钟会消失。', dot: 'wait', side: '没抓到数据' };
@@ -389,13 +389,24 @@ function renderBanners(d) {
     parts.push(banner('warn', 'user', `<b>${esc(asking[0].confirm.title)}</b>：${esc(asking.map((a) => a.role ? roleName(a.role.label) : a.name || a.token).join('、'))}。到“账号”页回答是不是你本人。`,
       '<button class="btn primary" data-goto="accounts">去回答</button>'));
   }
+  const isNeedLogin = (a) => a.state === 'no_role' || (a.state === 'pending' && a.pending?.label === '还没登录游戏');
   const waiting = d.tokens.filter((a) => ['pending', 'no_role', 'problem'].includes(a.state));
-  if (waiting.length) {
+  const needLoginOnly = waiting.length > 0 && waiting.every(isNeedLogin);
+  if (needLoginOnly) {
+    if (S.page !== 'notices' || S.notices.some((n) => n.seq > S.hiddenBefore && !n.hidden)) {
+      parts.push(banner('info', 'play',
+        '<b>账号已就绪，请登录游戏</b>：保持本程序运行，在电脑上登录一次《率土之滨》（已在游戏里请退出重登），认出角色后立即开始。',
+        '<button class="btn primary" data-goto="accounts">查看状态</button>'));
+    }
+  } else if (waiting.length) {
     parts.push(banner(waiting.some((a) => a.state === 'problem') ? 'error' : 'warn', 'user',
       `<b>账号还不能收通知</b>：${waiting.map((a) => `${esc(a.role ? roleName(a.role.label) : a.name || a.token)} ${esc(accountState(a)[0])}`).join('；')}`,
       '<button class="btn primary" data-goto="accounts">去看看</button>'));
   }
-  if (!d.tokens.length) parts.push(banner('warn', 'user', '还没有添加账号，点“添加账号”一键生成后即可开始上报。', '<button class="btn primary" data-goto="accounts">添加账号</button>'));
+  if (!d.tokens.length && S.page !== 'notices') {
+    parts.push(banner('info', 'user', '还没有添加账号，点“一键生成账号”后登录游戏即可开始使用。',
+      '<button class="btn primary" data-action="join_public">一键生成账号</button>'));
+  }
   // On the overview the status card says it already.
   if (d.capture.state === 'error' && S.page !== 'overview' && !(invalid.length && invalid.length === d.tokens.length)) {
     const needWireshark = (d.capture.error || '').includes('dumpcap not found');
@@ -457,7 +468,7 @@ function renderOverview(d) {
     ? '<button class="btn primary" data-action="start">重试（允许权限）</button><button class="btn" data-action="open_installer">或安装 Wireshark</button>'
     : view.cls === 'err'
     ? '<button class="btn primary" data-action="start">重试</button>'
-    : !d.tokens.length ? '<button class="btn primary" data-goto="accounts">添加账号</button>'
+    : !d.tokens.length ? '<button class="btn primary" data-action="join_public">一键生成账号</button><button class="btn ghost" data-goto="accounts">手动输入</button>'
     : view.cls === 'wait' && d.capture.state === 'running' ? '<button class="btn primary" data-action="restart_capture">重新抓包</button>'
     : view.cls === 'idle' ? '<button class="btn primary" data-action="start">开始上报</button>' : '';
   if ($('hero-actions').dataset.html !== actions) { $('hero-actions').innerHTML = actions; $('hero-actions').dataset.html = actions; }
@@ -641,6 +652,51 @@ function latestOfPlaces(notices) {
   return notices.filter((n) => !n.tapped || latest.get(`${n.role}:${n.tapped}`) === n.seq);
 }
 
+function noticesEmpty() {
+  if (MINI || S.filter !== 'all' || !S.data) {
+    return `<div class="card empty">${S.filter === 'all' ? '还没有通知' : '没有这一类的通知'}</div>`;
+  }
+  const tokens = S.data.tokens || [];
+  if (!tokens.length) {
+    return `<div class="card guide-card">
+      <h3>欢迎使用率土战局，只需 2 步即可开始</h3>
+      <ol class="guide-steps">
+        <li>点击下方<b>「一键生成账号」</b>（不需要邀请码，立即开始上报）。</li>
+        <li>保持本程序开着，在电脑上登录《率土之滨》（已经在游戏里的，退出重新登录一次）。</li>
+      </ol>
+      <p>认出你的角色后即可直接使用：游戏里点开地块或收到敌袭时，这里会自动显示敌军阵容和推荐队伍。</p>
+      <div class="row-actions">
+        <button class="btn primary" type="button" data-action="join_public">一键生成账号</button>
+        <button class="btn ghost" type="button" data-goto="accounts">有邀请码或 Token？手动输入</button>
+      </div>
+    </div>`;
+  }
+  const isNeedLogin = (a) => a.state === 'no_role' || (a.state === 'pending' && a.pending?.label === '还没登录游戏');
+  if (tokens.every(isNeedLogin)) {
+    return `<div class="card guide-card">
+      <h3>账号已就绪，还差最后一步</h3>
+      <p>保持本程序运行，现在在电脑上打开并登录《率土之滨》（如果已经在游戏里，请彻底退出后重新登录一次）。</p>
+      <p>认出你的角色后就会自动开始——在游戏里点开任意地块试试，这里会立刻显示敌军阵容和推荐队伍。想用手机玩或收手机推送，登录一次游戏后点左侧“手机”按步骤设置即可。</p>
+      <div class="row-actions">
+        <button class="btn ghost" type="button" data-goto="accounts">查看账号状态</button>
+      </div>
+    </div>`;
+  }
+  const hasOk = tokens.some((a) => a.state === 'ok' && a.role);
+  if (hasOk) {
+    const unbound = tokens.some((a) => a.state === 'ok' && a.bark && !a.bark.bound);
+    return `<div class="card guide-card">
+      <h3>已就绪，正在等待战局通知</h3>
+      <p>在游戏里点开有敌军的地块或要塞，或者收到敌袭预警时，这里会自动显示敌军阵容、倒计时和推荐队伍。</p>
+      <div class="row-actions">
+        <button class="btn ${unbound ? 'primary' : 'ghost'}" type="button" data-goto="phone">${unbound ? '绑定手机推送 / 用手机玩' : '手机设置'}</button>
+        <button class="btn ghost" type="button" data-goto="prefs">提醒设置</button>
+      </div>
+    </div>`;
+  }
+  return '<div class="card empty">还没有通知</div>';
+}
+
 function renderNotices() {
   const gone = withdrawnArmies();
   const list = latestOfPlaces(S.notices.filter((n) => n.seq > S.hiddenBefore && !n.hidden && (S.filter === 'all' || n.level === S.filter)
@@ -666,7 +722,7 @@ function renderNotices() {
       + group('还没打到 · 先到的在上', coming.map(([n, at]) => card(n, at)))
       + ((pinned.length || coming.length) && rest.length ? '<div class="notice-group">其他通知</div>' : '')
       + rest.map((n) => card(n)).join('')
-    : `<div class="card empty">${S.filter === 'all' ? '还没有通知' : '没有这一类的通知'}</div>`;
+    : noticesEmpty();
   if ($('notice-list').dataset.html !== html) {
     $('notice-list').innerHTML = html; $('notice-list').dataset.html = html; colWidths($('notice-list'));
   }
@@ -681,12 +737,12 @@ function renderAccounts(d) {
   $('account-list').innerHTML = d.tokens.map((a, index) => {
     const [label, cls] = accountState(a);
     const role = a.role ? a.role.label : '';
-    const title = a.state === 'invalid' ? '无效的 Token' : a.role ? roleName(role) : (a.name || '新账号');
+    const title = a.state === 'invalid' ? '无效的 Token' : a.role ? roleName(role) : (a.name && a.name !== '邀请加入' ? a.name : '新账号（待登录游戏）');
     let problem = '';
     if (a.state === 'problem') problem = `<div class="account-problem"><b>${esc(a.problem.title)}</b><br>${esc(a.problem.text)}</div>`;
     else if (a.state === 'invalid') problem = '<div class="account-problem">服务器不认这个 Token（可能复制错了，或已被管理员停用）。这个账号的数据不会上传。请找管理员要正确的 Token，删掉这个后重新添加。</div>';
     else if (a.state === 'pending' && a.pending) problem = `<div class="account-problem warn"><b>${esc(a.pending.title)}</b><br>${esc(a.pending.text)}</div>`;
-    else if (a.state === 'pending') problem = '<div class="account-problem warn">这个 Token 需要管理员审批，审批后才能看到这个账号的通知和推送。可以先联系管理员。</div>';
+    else if (a.state === 'pending') problem = '<div class="account-problem warn">这个账号正在等待确认，通过后自动开始接收通知和推送。</div>';
     else if (a.state === 'no_role') problem = '<div class="account-problem warn">还没收到这个账号的游戏登录。' + LOGIN_STEPS + '。</div>';
     // A new device of this account asks whether it is the player's (the server's words, 2026-11-12).
     // A new computer joining may be an internet cafe's (the server's `temp`): 是我，临时用.
@@ -719,7 +775,7 @@ function renderAccounts(d) {
       ${problem}${temporary}${computers}
       <div class="account-actions">${site}${a.removable ? `<button class="btn ghost small danger-text" data-action="remove_token" data-index="${index}" data-confirm="${
         a.computer && a.computer.kind !== 'own' ? '在这台电脑上删除这个账号？这台电脑会停用，别的电脑照常。' : '删除这个 Token？'}">删除账号</button>` : ''}</div></div>`;
-  }).join('') || '<div class="card empty">还没有账号。在下面添加管理员发给你的 Token。</div>';
+  }).join('') || '<div class="card empty">还没有账号。直接点下面的“一键生成账号”即可使用，无需邀请码。</div>';
 }
 
 // The notice settings: the page as the server gives it (texts and all), the same for every account.
@@ -813,7 +869,7 @@ function renderPersonal(page) {
   if (!box || key === view.key) return;
   view.key = key;
   if (!account) {
-    box.innerHTML = `<div class="card empty">${(S.data?.tokens || []).length ? '还没有可以查看的账号：Token 审批通过、登录过一次游戏后就能看。' : '先到“账号”添加账号。'}</div>`;
+    box.innerHTML = `<div class="card empty">${(S.data?.tokens || []).length ? '请先在电脑上打开游戏登录一次，认出角色后就能查看。' : '先到“账号”点“一键生成账号”。'}</div>`;
     return;
   }
   const d = view.data;
@@ -993,7 +1049,7 @@ function phoneForwarding(exits = []) {
 
 function phoneProblems(p, problems) {
   if (!p.running) return [banner('warn', 'info', '上报没有运行，手机现在连不上游戏；到“概览”看原因。')];
-  if (p.enroll) return [banner('info', 'info', '手机线路尚未开通，按下面步骤点到扫码页即可自动开通。')];
+  if (p.enroll) return [banner('info', 'info', '手机线路尚未开通：如果只收手机推送可忽略此提示；想用手机玩游戏，按下面步骤点到扫码页会自动开通。')];
   if (p.waiting) return [banner('info', 'info', '正在等待手机线路。')];
   return problems.map((message) => banner('warn', 'info', esc(message)));
 }
@@ -1108,6 +1164,7 @@ function phoneCheck(step, account, pipes) {
   if (step.check !== 'connect') return '';
   const seen = S.phoneSeen && S.phoneSeen.role === account.a.role.id ? S.phoneSeen.status : undefined;
   if (pipes) return line('ok', `手机已连上：正在经这台电脑转发 ${pipes} 条游戏连接。`);
+  if (S.data?.phone?.enroll) return line('bad', '还没有扫码开通手机线路：请先点“上一步”回到扫码步骤，扫完二维码后再来检查。');
   if (seen === undefined) return line('wait', '正在检查手机连上了没有……');
   if (seen === null) return '';  // the server cannot tell
   if (seen.misrouted) return line('bad', '小火箭把其他应用的连接也交给了这个节点，规则没生效：回到上一步，在小火箭“配置”页点这份配置选“使用配置”；首页“全局路由”选“配置”，不要选“代理”。');
@@ -1155,7 +1212,7 @@ function renderPhone(d) {
   const account = personalAccount();
   const os = S.phoneOs;
   const notice = view.guide?.notice;
-  const disclosure = notice ? banner('warn', 'info', esc(notice)) : '';
+  const disclosure = notice ? banner('info', 'info', esc(notice)) : '';
   const forwarding = phoneForwarding(p.exits);
   const problems = disclosure + phoneProblems(p, forwarding.problems).join('');
   if (S.phoneProblems !== problems) { S.phoneProblems = problems; $('phone-status').innerHTML = problems; }
@@ -1171,7 +1228,14 @@ function renderPhone(d) {
   const box = $('phone-box');
   if (!account) {
     view.key = key;
-    box.innerHTML = `<div class="card empty">${(d.tokens || []).length ? '暂无可用账号，请到“账号”页查看角色和账号状态。' : '先到“账号”添加账号。'}</div>`;
+    const hasTokens = Boolean((d.tokens || []).length);
+    box.innerHTML = hasTokens
+      ? `<div class="card guide-card"><h3>请先在电脑上登录一次游戏</h3>
+          <p>保持本程序运行，在这台电脑上打开并登录一次《率土之滨》（已在游戏里请退出重登），认出你的角色后即可在这里绑定手机推送或设置用手机玩游戏。</p>
+          <div class="row-actions"><button class="btn ghost" type="button" data-goto="accounts">查看账号状态</button></div></div>`
+      : `<div class="card guide-card"><h3>先添加账号，再设置手机</h3>
+          <p>点击下方“一键生成账号”，然后在这台电脑上登录一次游戏，就可以绑定手机推送和用手机玩游戏。</p>
+          <div class="row-actions"><button class="btn primary" type="button" data-action="join_public">一键生成账号</button></div></div>`;
     return;
   }
   if (view.role !== account.a.role.id || (!view.guide && view.problem === undefined && !view.error && !view.loading)) { loadPhone(); return; }
@@ -1195,7 +1259,14 @@ function renderPhone(d) {
   } else if (view.error) body = banner('warn', 'info', `${esc(view.error)}`, '<button class="btn" data-phone-retry="1">重试</button>');
   else if (view.problem) body = banner('warn', 'info', esc(view.problem));
   else if (!view.guide) body = '<div class="card empty">正在读取…</div>';
-  else if (!os) body = '<div class="card empty">先在上面选你的手机是 iPhone 还是安卓，然后一步一步照着做。</div>';
+  else if (!os) body = `<div class="card guide-card">
+    <h3>选择你的手机类型</h3>
+    <p><b>只想在手机上收敌袭/点地推送</b>：选好手机后只需完成第 1 步（绑定推送）即可。<br><b>想用手机直接玩游戏</b>（电脑在后台自动上报）：按步骤继续操作到最后一步。</p>
+    <div class="row-actions">
+      <button class="btn primary" type="button" data-phone-os="iphone">我是 iPhone</button>
+      <button class="btn primary" type="button" data-phone-os="android">我是安卓手机</button>
+      <button class="btn ghost" type="button" data-phone-os="ally">帮盟友收推送</button>
+    </div></div>`;
   else if (!step) body = banner('warn', 'info', '服务器还没有这种手机的步骤，请稍后再试。');
   else {
     let media = '', extra = '';

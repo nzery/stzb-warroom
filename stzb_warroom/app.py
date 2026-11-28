@@ -802,7 +802,7 @@ class App:
             if exc.code == 404:
                 raise ValueError("服务器还不支持这个页面")
             if exc.code == 403:
-                raise ValueError("这个账号还没审批，或还没登录过游戏")
+                raise ValueError("这个账号还没登录认领角色，请先在电脑上登录一次游戏")
             try:
                 message = json.loads(exc.read() or b"{}").get("error")
             except (OSError, ValueError):
