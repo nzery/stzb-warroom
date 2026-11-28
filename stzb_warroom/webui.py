@@ -48,6 +48,9 @@ from .update import version
 UI = Path(__file__).resolve().parent / "ui"
 TITLE = "工作台"  # the page's <title>, which names the window; plain so it passes for office software (2026-10-29 user)
 OPENING = 15  # seconds a window may take to open (Electron starting) before another is opened
+WINDOW_READY_TIMEOUT = 10  # seconds to wait for Electron to connect before retrying in safe mode / browser
+WINDOW_POLL_STEP = 0.25
+SAFE_WINDOW_ARGS = ("--disable-gpu", "--disable-gpu-compositing")
 BANNER_POLL = 20  # seconds a banner request waits for a notice before answering "nothing"
 BANNER_QUIET = 30  # seconds without a banner request before its window is taken to be gone
 BANNER_RETRY = 60  # seconds between tries to start the banner window
@@ -223,6 +226,10 @@ class Window(ThreadingHTTPServer):
         self.opener, self.opened_at = None, None  # opener(): opens a window on the page
         self.show_lock = threading.Lock()
         self.banner_opener, self.banner_seen, self.banner_tried = None, None, None
+        self._window_attempt = 0
+        self._safe_window = False
+        self._browser_fallback = False
+        self._window_diag_sent = False
 
     def banner_asked(self, on=True):
         """The banner window asked for notices; told they are off, it closes."""
@@ -252,6 +259,118 @@ class Window(ThreadingHTTPServer):
         with self.count_lock:
             self.open_pages.add(page)
             self.seen_page, self.alone_since, self.opened_at = True, None, None
+
+    @staticmethod
+    def _format_exit(code):
+        if code is None:
+            return "未响应/白屏超时"
+        if code < 0 or code > 0xFFFF:
+            return f"退出码 {code} (0x{code & 0xFFFFFFFF:08X})"
+        return f"退出码 {code}"
+
+    def _wait_window_ready(self, process, attempt, timeout):
+        """Wait up to `timeout` s for a page to connect, or return early on abnormal Electron exit."""
+        deadline = time.monotonic() + timeout
+        while not self.app.quit.is_set():
+            with self.count_lock:
+                if self.open_pages:
+                    return True, None
+                if self._window_attempt != attempt:
+                    return True, None  # superseded by a newer show()
+            code = process.poll() if process is not None else None
+            if code is not None and code != 0:
+                return False, self._format_exit(code)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False, self._format_exit(code if code != 0 else None)
+            time.sleep(min(WINDOW_POLL_STEP, remaining))
+        return True, None
+
+    def _auto_report_window_issue(self):
+        """Send diagnostics once per launch when the Electron window failed to render."""
+        with self.count_lock:
+            if self._window_diag_sent:
+                return
+            self._window_diag_sent = True
+        with self.app.lock:
+            has_tokens = bool(self.app.tokens)
+        if not has_tokens:
+            return
+
+        def send():
+            try:
+                self.app.send_diagnostics()
+            except Exception:
+                pass
+
+        threading.Thread(target=send, name="window-diag", daemon=True).start()
+
+    def _open_with_recovery(self, profile, *, launcher=None, browser=None, close_all=None):
+        """Open Electron and recover automatically if the renderer fails to initialize (blank screen):
+        1) Retry once with GPU disabled; 2) Fall back to the system default browser."""
+        launcher = launcher or winsys.open_window
+        browser = browser or winsys.open_browser
+        close_all = close_all or winsys.close_windows
+        with self.count_lock:
+            self._window_attempt += 1
+            attempt = self._window_attempt
+            use_browser = self._browser_fallback
+            use_safe = self._safe_window
+        if use_browser:
+            browser(self.url)
+            return
+        on_log = lambda line: self.app.log(f"窗口输出：{line}", "warn")
+        extra = SAFE_WINDOW_ARGS if use_safe else ()
+        try:
+            process = launcher(self.url, profile, extra_args=extra, on_log=on_log)
+        except OSError as exc:
+            self.app.log(f"内置窗口启动失败（{exc}），已改用系统默认浏览器打开", "warn")
+            with self.count_lock:
+                self._browser_fallback = True
+                self.opened_at = None
+            browser(self.url)
+            self._auto_report_window_issue()
+            return
+        if process is None:
+            return  # launcher already fell back to the system browser
+
+        def watch():
+            ok, reason = self._wait_window_ready(process, attempt, WINDOW_READY_TIMEOUT)
+            if ok:
+                return
+            if not use_safe:
+                self.app.log(f"内置窗口未能正常显示（{reason}），正在尝试兼容模式重新打开", "warn")
+                close_all(wait=True)
+                with self.count_lock:
+                    if self._window_attempt != attempt or self.open_pages or self.app.quit.is_set():
+                        return
+                    self.opened_at = time.monotonic()
+                try:
+                    retry_proc = launcher(self.url, profile, extra_args=SAFE_WINDOW_ARGS, on_log=on_log)
+                except OSError as exc:
+                    retry_proc, reason = None, str(exc)
+                else:
+                    if retry_proc is None:
+                        return
+                    ok2, reason = self._wait_window_ready(retry_proc, attempt, WINDOW_READY_TIMEOUT)
+                    if ok2:
+                        with self.count_lock:
+                            if self.open_pages:
+                                self._safe_window = True
+                        self.app.log("已以兼容模式打开窗口")
+                        self._auto_report_window_issue()
+                        return
+            self.app.log(f"内置窗口未能正常显示（{reason}），已改用系统默认浏览器打开", "warn")
+            close_all(wait=True)
+            with self.count_lock:
+                if self._window_attempt != attempt or self.open_pages or self.app.quit.is_set():
+                    return
+                self._browser_fallback = True
+                self.opened_at = None
+            browser(self.url)
+            self._auto_report_window_issue()
+
+        threading.Thread(target=watch, name="window-watch", daemon=True).start()
 
     def show(self):
         """Bring the window to the front, or open one if none is open or on its way."""
@@ -466,7 +585,7 @@ def main(server, state_dir, background=False, show=None, after=None):
     """Run the window until it is closed (or quit), one program per state folder: a second start
     only brings up the first one's window, unless it is a newer version (then the first quits). `show(url, profile)` opens the page.
     `after`: the process this one restarts (for an update), which must be gone first."""
-    show = show or winsys.open_window
+    fallback_show = show or winsys.open_window
     state_dir = Path(state_dir)
     if after:
         winsys.wait_exit(after, timeout=30)
@@ -484,7 +603,7 @@ def main(server, state_dir, background=False, show=None, after=None):
             if held is not None:
                 held.close()
             if not background:
-                show_running(state_dir, show, FIRST_STARTING if held is None else 0)
+                show_running(state_dir, fallback_show, FIRST_STARTING if held is None else 0)
             return
         # It ran in the tray: so does this one, its window closed or not.
         held, stay = taken, True
@@ -510,8 +629,10 @@ def run(server, state_dir, background, show, stay=False):
     winsys.sharp()
     app = App(server, state_dir)
     window = Window(app)
-    window.opener = lambda: show(window.url, state_dir / "window")
-    window.banner_opener = lambda: winsys.open_banner(window.url, state_dir / "window")
+    profile = state_dir / "window"
+    window.opener = (lambda: window._open_with_recovery(profile)) if show is None else (lambda: show(window.url, profile))
+    window.banner_opener = lambda: winsys.open_banner(
+        window.url, profile, on_log=lambda line: app.log(f"桌面弹窗输出：{line}", "warn"))
     state_dir.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(state_dir / "browser", ignore_errors=True)  # Edge's data, from before the window was Electron
     marker = state_dir / "window.json"

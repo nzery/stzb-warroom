@@ -1270,6 +1270,123 @@ class PageServerTests(unittest.TestCase):
         self.assertEqual(command[0], "/opt/electron/electron")
         self.assertTrue((Path(command[1]) / "main.js").is_file())
 
+    def test_window_stderr_sanitizes_keys_and_tokens(self):
+        cleaned = winsys._sanitize_window_line(
+            f"failed http://127.0.0.1:1234/?k=secret_key_123&x=1 token {GOOD}"
+        )
+        self.assertIn("?k=***&x=1", cleaned)
+        self.assertNotIn("secret_key_123", cleaned)
+        self.assertNotIn(GOOD, cleaned)
+        self.assertIn("sta_***", cleaned)
+
+    def test_blank_window_retries_in_safe_mode_and_sends_diagnostics_once(self):
+        launches = []
+        closed = []
+        browser_urls = []
+        diag_sent = threading.Event()
+        diag_texts = []
+
+        class HungProc:
+            def poll(self):
+                return None
+
+        def fake_launcher(url, profile, extra_args=(), on_log=None):
+            launches.append(tuple(extra_args))
+            if on_log and not extra_args:
+                on_log("ERROR:gpu_process_host.cc GPU process crashed")
+            if extra_args:
+                # Safe mode succeeds and connects to /api/events.
+                threading.Timer(0.05, self.window.page_open, ("safe-page",)).start()
+            return HungProc()
+
+        def fake_send():
+            diag_texts.append(self.app.diagnostics())
+            diag_sent.set()
+            return {"id": 1}
+
+        with unittest.mock.patch.object(webui, "WINDOW_READY_TIMEOUT", 0.15), \
+             unittest.mock.patch.object(webui, "WINDOW_POLL_STEP", 0.02), \
+             unittest.mock.patch.object(self.app, "send_diagnostics", side_effect=fake_send):
+            self.window._open_with_recovery(
+                self.app.state_dir / "window",
+                launcher=fake_launcher,
+                browser=browser_urls.append,
+                close_all=lambda wait=False: closed.append(wait),
+            )
+            self.assertTrue(diag_sent.wait(3))
+            self.assertEqual(launches, [(), webui.SAFE_WINDOW_ARGS])
+            self.assertEqual(closed, [True])
+            self.assertEqual(browser_urls, [])
+            self.assertTrue(self.window._safe_window)
+            self.assertIn("GPU process crashed", diag_texts[0])
+            self.assertIn("兼容模式", diag_texts[0])
+
+            # Subsequent open reuses safe mode directly without waiting for a timeout.
+            self.window.page_gone("safe-page")
+            self.window._open_with_recovery(
+                self.app.state_dir / "window",
+                launcher=fake_launcher,
+                browser=browser_urls.append,
+                close_all=lambda wait=False: closed.append(wait),
+            )
+            time.sleep(0.1)
+            self.assertEqual(launches[-1], webui.SAFE_WINDOW_ARGS)
+            self.assertEqual(len(diag_texts), 1)  # sent at most once per run
+
+    def test_crashed_window_falls_back_to_system_browser_and_reports_hex_exit_code(self):
+        launches = []
+        browser_opened = threading.Event()
+        browser_urls = []
+        diag_sent = threading.Event()
+        diag_texts = []
+
+        class CrashedProc:
+            def poll(self):
+                return -1073741502  # 0xC0000142 STATUS_DLL_INIT_FAILED
+
+        def fake_launcher(url, profile, extra_args=(), on_log=None):
+            launches.append(tuple(extra_args))
+            return CrashedProc()
+
+        def fake_browser(url):
+            browser_urls.append(url)
+            browser_opened.set()
+
+        def fake_send():
+            diag_texts.append(self.app.diagnostics())
+            diag_sent.set()
+            return {"id": 2}
+
+        with unittest.mock.patch.object(webui, "WINDOW_READY_TIMEOUT", 5.0), \
+             unittest.mock.patch.object(webui, "WINDOW_POLL_STEP", 0.02), \
+             unittest.mock.patch.object(self.app, "send_diagnostics", side_effect=fake_send):
+            started = time.monotonic()
+            self.window._open_with_recovery(
+                self.app.state_dir / "window",
+                launcher=fake_launcher,
+                browser=fake_browser,
+                close_all=lambda wait=False: None,
+            )
+            # Non-zero crash code triggers immediate fallback without waiting 5 s.
+            self.assertTrue(browser_opened.wait(2))
+            self.assertLess(time.monotonic() - started, 2.0)
+            self.assertTrue(diag_sent.wait(2))
+            self.assertEqual(launches, [(), webui.SAFE_WINDOW_ARGS])
+            self.assertEqual(browser_urls, [self.window.url])
+            self.assertTrue(self.window._browser_fallback)
+            self.assertIn("0xC0000142", diag_texts[0])
+            self.assertIn("系统默认浏览器", diag_texts[0])
+
+            # Next open goes straight to the browser without retrying Electron.
+            self.window._open_with_recovery(
+                self.app.state_dir / "window",
+                launcher=fake_launcher,
+                browser=browser_urls.append,
+                close_all=lambda wait=False: None,
+            )
+            self.assertEqual(len(launches), 2)
+            self.assertEqual(len(browser_urls), 2)
+
     def test_only_the_ui_folder_is_served(self):
         self.assertEqual(self.request("GET", "/ui/app.css")[0], 200)
         self.assertEqual(self.request("GET", "/ui/classic.css")[0], 200)

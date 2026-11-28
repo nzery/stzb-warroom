@@ -6,6 +6,7 @@ is only used for development.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -78,36 +79,97 @@ def window_command():
 
 
 _OPENED = []  # the windows started, closed with the program
+_OPENED_LOCK = threading.Lock()
+_SECRET_RE = re.compile(r"([?&]k=)[^&\s\"']+|(sta_)[A-Za-z0-9_-]{8,}")
 
 
-def open_window(url, profile):
-    """Show `url` in the program's own window (Electron), else in the default browser.
+def _sanitize_window_line(text):
+    return _SECRET_RE.sub(lambda m: f"{m.group(1)}***" if m.group(1) else "sta_***", text)
 
-    `profile`: the window's data folder.
-    """
-    command = window_command()
-    if command:
-        _OPENED.append(subprocess.Popen([*command, url, f"--profile={profile}"]))
+
+def _drain_window_stderr(process, on_log, limit=20):
+    stream = process.stderr
+    if stream is None:
         return
+    logged = 0
+    try:
+        for raw in stream:
+            if not on_log or logged >= limit:
+                continue
+            line = raw.decode("utf-8", "replace").strip()
+            if not line:
+                continue
+            logged += 1
+            on_log(_sanitize_window_line(line)[:300])
+    except OSError:
+        pass
+    finally:
+        try:
+            stream.close()
+        except OSError:
+            pass
+
+
+def _spawn_window(args, on_log=None):
+    kwargs = {"stdout": subprocess.DEVNULL, "stderr": subprocess.PIPE} if on_log else {}
+    process = subprocess.Popen(args, **kwargs)
+    with _OPENED_LOCK:
+        _OPENED[:] = [item for item in _OPENED if item.poll() is None]
+        _OPENED.append(process)
+    if on_log:
+        threading.Thread(target=_drain_window_stderr, args=(process, on_log), name="window-stderr", daemon=True).start()
+    return process
+
+
+def open_browser(url):
     import webbrowser
     webbrowser.open(url)
 
 
-def open_banner(url, profile):
+def open_window(url, profile, extra_args=(), on_log=None):
+    """Show `url` in the program's own window (Electron), else in the default browser.
+
+    `profile`: the window's data folder. Returns the Electron Popen handle, or None when
+    opened in the default browser.
+    """
+    command = window_command()
+    if command:
+        return _spawn_window([*command, *extra_args, url, f"--profile={profile}"], on_log=on_log)
+    open_browser(url)
+    return None
+
+
+def open_banner(url, profile, extra_args=(), on_log=None):
     """Start the top-of-screen banners, in the window's process when it runs (Electron only: a
     browser could not show them above a game)."""
     command = window_command()
     if command:
-        _OPENED[:] = [process for process in _OPENED if process.poll() is None]
-        _OPENED.append(subprocess.Popen([*command, url, f"--profile={profile}", "--banner-only"]))
+        return _spawn_window([*command, *extra_args, url, f"--profile={profile}", "--banner-only"], on_log=on_log)
+    return None
 
 
-def close_windows():
-    """Close the windows this program started (it is quitting, their page goes with it)."""
-    while _OPENED:
-        process = _OPENED.pop()
+def close_windows(wait=False):
+    """Close the windows this program started (it is quitting, or recovering a blank window)."""
+    with _OPENED_LOCK:
+        processes = list(_OPENED)
+        _OPENED.clear()
+    for process in processes:
         if process.poll() is None:
-            process.terminate()
+            try:
+                process.terminate()
+            except OSError:
+                pass
+    if wait:
+        for process in processes:
+            if process.poll() is None:
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    try:
+                        process.kill()
+                        process.wait(timeout=1)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
 
 
 def relaunch(background=False):
