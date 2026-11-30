@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -81,6 +82,64 @@ def window_command():
 _OPENED = []  # the windows started, closed with the program
 _OPENED_LOCK = threading.Lock()
 _SECRET_RE = re.compile(r"([?&]k=)[^&\s\"']+|(sta_)[A-Za-z0-9_-]{8,}")
+_BLOCKED_WINDOW_ENV = frozenset({
+    "ELECTRON_RUN_AS_NODE",
+    "ELECTRON_NO_ASAR",
+    "ELECTRON_OVERRIDE_DIST_PATH",
+    "ELECTRON_ENABLE_RUN_AS_NODE",
+    "NODE_OPTIONS",
+})
+_ARCHIVE_TEMP_RE = re.compile(r"^(?:bnz\.|rar\$|7zo|temp\d+_|wz[0-9a-f]{3,})", re.IGNORECASE)
+
+
+def _clean_window_env(base=None):
+    """Strip Node/Electron override vars so stzb-window.exe never boots in Node-only mode."""
+    source = os.environ if base is None else base
+    return {key: value for key, value in source.items() if key.upper() not in _BLOCKED_WINDOW_ENV}
+
+
+def running_from_temp(folder=None):
+    """Whether the packaged program is running out of a system/archive temporary folder."""
+    if folder is None:
+        if not getattr(sys, "frozen", False):
+            return False
+        folder = frozen_folder()
+    target = Path(folder)
+    try:
+        resolved = target.resolve()
+    except OSError:
+        resolved = target
+    for part in resolved.parts:
+        if _ARCHIVE_TEMP_RE.match(part):
+            return True
+    roots = []
+    for candidate in (tempfile.gettempdir(), os.environ.get("TEMP"), os.environ.get("TMP")):
+        if not candidate:
+            continue
+        try:
+            roots.append(os.path.normcase(str(Path(candidate).resolve())))
+        except OSError:
+            roots.append(os.path.normcase(str(candidate)))
+    target_norm = os.path.normcase(str(resolved))
+    for root in roots:
+        if target_norm == root or target_norm.startswith(root.rstrip("\\/") + os.sep):
+            return True
+    return False
+
+
+def window_missing_files(folder=None):
+    """Packaged Electron files missing on disk (e.g. archive temp dir cleaned while running)."""
+    if folder is None:
+        if not getattr(sys, "frozen", False):
+            return []
+        folder = frozen_folder()
+    window_dir = Path(folder) / "window"
+    exe_name = "stzb-window.exe" if WINDOWS else "stzb-window"
+    missing = []
+    for name in (exe_name, "icudtl.dat"):
+        if not (window_dir / name).is_file():
+            missing.append(name)
+    return missing
 
 
 def _sanitize_window_line(text):
@@ -111,7 +170,9 @@ def _drain_window_stderr(process, on_log, limit=20):
 
 
 def _spawn_window(args, on_log=None):
-    kwargs = {"stdout": subprocess.DEVNULL, "stderr": subprocess.PIPE} if on_log else {}
+    kwargs = {"env": _clean_window_env()}
+    if on_log:
+        kwargs.update(stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     process = subprocess.Popen(args, **kwargs)
     with _OPENED_LOCK:
         _OPENED[:] = [item for item in _OPENED if item.poll() is None]
@@ -134,7 +195,7 @@ def open_window(url, profile, extra_args=(), on_log=None):
     """
     command = window_command()
     if command:
-        return _spawn_window([*command, *extra_args, url, f"--profile={profile}"], on_log=on_log)
+        return _spawn_window([*command, "--no-proxy-server", *extra_args, url, f"--profile={profile}"], on_log=on_log)
     open_browser(url)
     return None
 
@@ -144,8 +205,29 @@ def open_banner(url, profile, extra_args=(), on_log=None):
     browser could not show them above a game)."""
     command = window_command()
     if command:
-        return _spawn_window([*command, *extra_args, url, f"--profile={profile}", "--banner-only"], on_log=on_log)
+        return _spawn_window([*command, "--no-proxy-server", *extra_args, url, f"--profile={profile}", "--banner-only"], on_log=on_log)
     return None
+
+
+def _kill_process_tree(process):
+    pid = getattr(process, "pid", None)
+    if WINDOWS and isinstance(pid, int) and pid > 0:
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                timeout=3,
+                check=False,
+            )
+            return
+        except (OSError, subprocess.SubprocessError):
+            pass
+    try:
+        process.terminate()
+    except OSError:
+        pass
 
 
 def close_windows(wait=False):
@@ -155,10 +237,7 @@ def close_windows(wait=False):
         _OPENED.clear()
     for process in processes:
         if process.poll() is None:
-            try:
-                process.terminate()
-            except OSError:
-                pass
+            _kill_process_tree(process)
     if wait:
         for process in processes:
             if process.poll() is None:

@@ -252,6 +252,7 @@ class App:
                              "autostart": winsys.autostart(), "autostart_available": winsys.autostart_command() is not None,
                              "dumpcap": self.find_dumpcap()[0], "dumpcap_picked": self._picked(),
                              "pktmon": bool(self.find_pktmon()), "capture_mode": capture_mode,
+                             "in_temp_dir": winsys.running_from_temp(),
                              "state_dir": str(self.state_dir), "windows": winsys.WINDOWS},
                 "update": update,
                 "load_failed": self.load_failed,
@@ -1558,6 +1559,7 @@ class App:
                                f"截断 {st.get('truncated', 0)}，丢弃 {st.get('dropped', 0)}"]
         lines = [f"率土战局 {__version__}  {datetime.now():%Y-%m-%d %H:%M:%S}",
                  f"系统：{winsys.system()}  Python {platform.python_version()}",
+                 *(["运行位置：临时目录（疑似未解压直接在压缩包内运行）"] if snapshot["settings"].get("in_temp_dir") else []),
                  # what a capture problem needs comes first: pasted in the group chat, only 500 characters arrive
                  *adapter_report(snapshot["settings"]["dumpcap"]),
                  f"抓包方式：{mode_text}",

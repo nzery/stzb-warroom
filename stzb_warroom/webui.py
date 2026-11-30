@@ -47,10 +47,20 @@ from .update import version
 
 UI = Path(__file__).resolve().parent / "ui"
 TITLE = "工作台"  # the page's <title>, which names the window; plain so it passes for office software (2026-10-29 user)
-OPENING = 15  # seconds a window may take to open (Electron starting) before another is opened
-WINDOW_READY_TIMEOUT = 10  # seconds to wait for Electron to connect before retrying in safe mode / browser
+OPENING = 25  # seconds a window may take to open (Electron starting) before another is opened
+WINDOW_READY_TIMEOUT = 20  # seconds to wait for Electron cold start before retrying in safe mode / browser
+WINDOW_RETRY_TIMEOUT = 15  # seconds to wait for safe-mode retry (files already warm in OS cache)
+WINDOW_PROGRESS_GRACE = 10  # extra seconds granted once Electron starts fetching local page assets
+WINDOW_UAC_GRACE = 25  # extra seconds while PktMon's UAC elevation prompt may hold the desktop
+WINDOW_ZERO_EXIT_GRACE = 3  # seconds to wait for an existing window after single-instance exit 0
 WINDOW_POLL_STEP = 0.25
-SAFE_WINDOW_ARGS = ("--disable-gpu", "--disable-gpu-compositing")
+SAFE_WINDOW_ARGS = (
+    "--disable-gpu",
+    "--disable-gpu-compositing",
+    "--disable-gpu-sandbox",
+    "--enable-logging=stderr",
+    "--v=0",
+)
 BANNER_POLL = 20  # seconds a banner request waits for a notice before answering "nothing"
 BANNER_QUIET = 30  # seconds without a banner request before its window is taken to be gone
 BANNER_RETRY = 60  # seconds between tries to start the banner window
@@ -102,6 +112,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, {"error": "forbidden"})
         url = urlsplit(self.path)
         if url.path in ("/", "/banner"):
+            if url.path == "/":
+                self.server.note_http_progress("/?k" if "k" in parse_qs(url.query) else "/")
             key = parse_qs(url.query).get("k", [""])[0]
             if key and hmac.compare_digest(key.encode(), self.server.key.encode()):
                 cookie = f"{COOKIE}={self.server.key}; Path=/; HttpOnly; SameSite=Strict"
@@ -112,10 +124,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(403, "请双击 stzb-warroom.exe 打开窗口。", "text/plain; charset=utf-8")
             return self.static("index.html" if url.path == "/" else "banner.html")
         if url.path.startswith("/ui/"):
+            if url.path == "/ui/app.js":
+                self.server.note_http_progress("/ui/app.js")
             return self.static(url.path[4:])
         if not self.key_ok():
             return self.send(403, {"error": "forbidden"})
         if url.path == "/api/state":
+            self.server.note_http_progress("/api/state")
             query = parse_qs(url.query)
             try:
                 numbers = [int(query.get(name, ["0"])[0] or 0) for name in ("n", "l", "c")]
@@ -230,6 +245,14 @@ class Window(ThreadingHTTPServer):
         self._safe_window = False
         self._browser_fallback = False
         self._window_diag_sent = False
+        self._window_http_stage = None
+        self._window_http_at = None
+
+    def note_http_progress(self, stage):
+        """Record that the local window has started loading pages/scripts from 127.0.0.1."""
+        with self.count_lock:
+            self._window_http_stage = stage
+            self._window_http_at = time.monotonic()
 
     def banner_asked(self, on=True):
         """The banner window asked for notices; told they are off, it closes."""
@@ -261,28 +284,55 @@ class Window(ThreadingHTTPServer):
             self.seen_page, self.alone_since, self.opened_at = True, None, None
 
     @staticmethod
-    def _format_exit(code):
+    def _format_exit(code, stage=None):
+        if code == 0:
+            return "退出码 0（可能已有残留窗口进程）"
         if code is None:
-            return "未响应/白屏超时"
+            detail = f"已请求 {stage}" if stage else "未收到本地请求"
+            return f"未响应/白屏超时（{detail}）"
         if code < 0 or code > 0xFFFF:
             return f"退出码 {code} (0x{code & 0xFFFFFFFF:08X})"
         return f"退出码 {code}"
 
+    def _pktmon_starting(self):
+        with self.app.lock:
+            capture = self.app.capture
+            return capture.get("backend") == "pktmon" and capture.get("state") == "starting"
+
     def _wait_window_ready(self, process, attempt, timeout):
-        """Wait up to `timeout` s for a page to connect, or return early on abnormal Electron exit."""
-        deadline = time.monotonic() + timeout
+        """Wait up to `timeout` s for a page to connect, extending briefly while local assets
+        load or PktMon UAC is pending, and returning early on abnormal Electron exit."""
+        started = time.monotonic()
+        base_deadline = started + timeout
+        progress_grace = min(WINDOW_PROGRESS_GRACE, timeout)
+        uac_grace = min(WINDOW_UAC_GRACE, timeout * 2)
+        zero_grace = min(WINDOW_ZERO_EXIT_GRACE, timeout)
+        zero_exited_at = None
         while not self.app.quit.is_set():
             with self.count_lock:
                 if self.open_pages:
                     return True, None
                 if self._window_attempt != attempt:
                     return True, None  # superseded by a newer show()
+                http_at = self._window_http_at
+                stage = self._window_http_stage if (http_at is not None and http_at >= started) else None
             code = process.poll() if process is not None else None
             if code is not None and code != 0:
-                return False, self._format_exit(code)
-            remaining = deadline - time.monotonic()
+                return False, self._format_exit(code, stage)
+            now = time.monotonic()
+            if code == 0:
+                if zero_exited_at is None:
+                    zero_exited_at = now
+                if now - zero_exited_at >= zero_grace:
+                    return False, self._format_exit(0, stage)
+            deadline = base_deadline
+            if stage is not None and http_at is not None:
+                deadline = max(deadline, min(started + timeout + progress_grace, http_at + progress_grace))
+            if self._pktmon_starting():
+                deadline = max(deadline, started + timeout + uac_grace)
+            remaining = deadline - now
             if remaining <= 0:
-                return False, self._format_exit(code if code != 0 else None)
+                return False, self._format_exit(code, stage)
             time.sleep(min(WINDOW_POLL_STEP, remaining))
         return True, None
 
@@ -316,8 +366,22 @@ class Window(ThreadingHTTPServer):
             attempt = self._window_attempt
             use_browser = self._browser_fallback
             use_safe = self._safe_window
+            self._window_http_stage = None
+            self._window_http_at = None
         if use_browser:
             browser(self.url)
+            return
+        missing = winsys.window_missing_files()
+        if missing:
+            self.app.log(
+                f"内置窗口缺少必要文件（{'、'.join(missing)}），可能程序未解压直接运行导致文件被清理，已改用系统默认浏览器打开",
+                "warn",
+            )
+            with self.count_lock:
+                self._browser_fallback = True
+                self.opened_at = None
+            browser(self.url)
+            self._auto_report_window_issue()
             return
         on_log = lambda line: self.app.log(f"窗口输出：{line}", "warn")
         extra = SAFE_WINDOW_ARGS if use_safe else ()
@@ -335,7 +399,8 @@ class Window(ThreadingHTTPServer):
             return  # launcher already fell back to the system browser
 
         def watch():
-            ok, reason = self._wait_window_ready(process, attempt, WINDOW_READY_TIMEOUT)
+            first_timeout = min(WINDOW_RETRY_TIMEOUT, WINDOW_READY_TIMEOUT) if use_safe else WINDOW_READY_TIMEOUT
+            ok, reason = self._wait_window_ready(process, attempt, first_timeout)
             if ok:
                 return
             if not use_safe:
@@ -345,6 +410,8 @@ class Window(ThreadingHTTPServer):
                     if self._window_attempt != attempt or self.open_pages or self.app.quit.is_set():
                         return
                     self.opened_at = time.monotonic()
+                    self._window_http_stage = None
+                    self._window_http_at = None
                 try:
                     retry_proc = launcher(self.url, profile, extra_args=SAFE_WINDOW_ARGS, on_log=on_log)
                 except OSError as exc:
@@ -352,7 +419,8 @@ class Window(ThreadingHTTPServer):
                 else:
                     if retry_proc is None:
                         return
-                    ok2, reason = self._wait_window_ready(retry_proc, attempt, WINDOW_READY_TIMEOUT)
+                    retry_timeout = min(WINDOW_RETRY_TIMEOUT, WINDOW_READY_TIMEOUT)
+                    ok2, reason = self._wait_window_ready(retry_proc, attempt, retry_timeout)
                     if ok2:
                         with self.count_lock:
                             if self.open_pages:

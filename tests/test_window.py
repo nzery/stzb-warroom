@@ -1500,6 +1500,104 @@ class PageServerTests(unittest.TestCase):
             self.assertEqual(len(launches), 2)
             self.assertEqual(len(browser_urls), 2)
 
+    def test_clean_window_env_strips_run_as_node_and_open_window_disables_proxy(self):
+        cleaned = winsys._clean_window_env({
+            "PATH": "/usr/bin",
+            "ELECTRON_RUN_AS_NODE": "1",
+            "electron_run_as_node": "1",
+            "NODE_OPTIONS": "--inspect",
+            "KEEP_ME": "ok",
+        })
+        self.assertEqual(cleaned, {"PATH": "/usr/bin", "KEEP_ME": "ok"})
+        seen = {}
+
+        class DummyProc:
+            pid = 12345
+
+            def poll(self):
+                return None
+
+        def fake_popen(args, **kwargs):
+            seen["args"] = args
+            seen["env"] = kwargs.get("env")
+            return DummyProc()
+
+        with unittest.mock.patch.dict("os.environ", {"ST_ELECTRON": "/opt/electron/electron", "ELECTRON_RUN_AS_NODE": "1"}), \
+             unittest.mock.patch.object(winsys.subprocess, "Popen", side_effect=fake_popen):
+            winsys.open_window("http://127.0.0.1:1234/?k=abc", Path("/tmp/prof"))
+        self.assertIn("--no-proxy-server", seen["args"])
+        self.assertNotIn("ELECTRON_RUN_AS_NODE", seen["env"])
+
+    def test_running_from_temp_and_missing_window_files_detection(self):
+        self.assertTrue(winsys.running_from_temp(Path(tempfile.gettempdir()) / "stzb-warroom"))
+        self.assertTrue(winsys.running_from_temp(Path("/var/archive/BNZ.6b0ce272177d35f5/stzb-warroom")))
+        self.assertTrue(winsys.running_from_temp(Path("/var/archive/Rar$EXa1234/stzb-warroom")))
+        self.assertFalse(winsys.running_from_temp(Path("/opt/stzb-warroom")))
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.assertEqual(len(winsys.window_missing_files(root)), 2)
+            win = root / "window"
+            win.mkdir()
+            (win / ("stzb-window.exe" if winsys.WINDOWS else "stzb-window")).write_bytes(b"exe")
+            self.assertEqual(winsys.window_missing_files(root), ["icudtl.dat"])
+            (win / "icudtl.dat").write_bytes(b"icu")
+            self.assertEqual(winsys.window_missing_files(root), [])
+
+    def test_missing_window_files_falls_back_immediately_without_safe_retry(self):
+        launches = []
+        browser_urls = []
+        diag_sent = threading.Event()
+        diag_texts = []
+
+        def fake_send():
+            diag_texts.append(self.app.diagnostics())
+            diag_sent.set()
+            return {"id": 3}
+
+        with unittest.mock.patch.object(winsys, "window_missing_files", return_value=["icudtl.dat"]), \
+             unittest.mock.patch.object(self.app, "send_diagnostics", side_effect=fake_send):
+            self.window._open_with_recovery(
+                self.app.state_dir / "window",
+                launcher=lambda *a, **kw: launches.append(a),
+                browser=browser_urls.append,
+                close_all=lambda wait=False: None,
+            )
+            self.assertTrue(diag_sent.wait(2))
+        self.assertEqual(launches, [])
+        self.assertEqual(browser_urls, [self.window.url])
+        self.assertTrue(self.window._browser_fallback)
+        self.assertIn("icudtl.dat", diag_texts[0])
+
+    def test_wait_window_ready_extends_on_http_progress_and_reports_zero_exit(self):
+        class HungProc:
+            def poll(self):
+                return None
+
+        with self.window.count_lock:
+            self.window._window_attempt += 1
+            attempt = self.window._window_attempt
+        threading.Timer(0.06, self.window.note_http_progress, ("/ui/app.js",)).start()
+        threading.Timer(0.14, self.window.page_open, ("slow-page",)).start()
+        with unittest.mock.patch.object(webui, "WINDOW_POLL_STEP", 0.02):
+            ok, reason = self.window._wait_window_ready(HungProc(), attempt, 0.1)
+        self.assertTrue(ok)
+        self.assertIsNone(reason)
+
+        self.window.page_gone("slow-page")
+        with self.window.count_lock:
+            self.window._window_attempt += 1
+            attempt2 = self.window._window_attempt
+
+        class ZeroExitProc:
+            def poll(self):
+                return 0
+
+        with unittest.mock.patch.object(webui, "WINDOW_POLL_STEP", 0.02), \
+             unittest.mock.patch.object(webui, "WINDOW_ZERO_EXIT_GRACE", 0.06):
+            ok2, reason2 = self.window._wait_window_ready(ZeroExitProc(), attempt2, 5.0)
+        self.assertFalse(ok2)
+        self.assertIn("退出码 0", reason2)
+
     def test_only_the_ui_folder_is_served(self):
         self.assertEqual(self.request("GET", "/ui/app.css")[0], 200)
         self.assertEqual(self.request("GET", "/ui/classic.css")[0], 200)

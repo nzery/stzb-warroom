@@ -30,6 +30,7 @@ function openOutside(url) {
 }
 
 function create() {
+  let shown = false;
   window = new BrowserWindow({
     width: 1052, height: 662, minWidth: 720, minHeight: 520, title: '工作台', icon,  // an office chat app's size (2026-10-29 user)
     show: false, autoHideMenuBar: true,
@@ -38,7 +39,16 @@ function create() {
       preload: path.join(__dirname, 'window-preload.js'),
     },
   });
-  window.once('ready-to-show', () => window.show());
+  window.once('ready-to-show', () => { shown = true; window.show(); });
+  window.webContents.on('did-fail-load', (_event, code, desc, url, isMainFrame) => {
+    if (!isMainFrame || code === -3) return;  // -3 is ERR_ABORTED (redirect / navigation replace)
+    console.error(`did-fail-load: ${code} ${desc} ${String(url || '').split('?')[0]}`);
+    if (!shown && !banner && !mini) app.exit(3);
+  });
+  window.webContents.on('render-process-gone', (_event, details) => {
+    console.error(`render-process-gone: ${details.reason} (${details.exitCode})`);
+    if (!shown && details.reason !== 'clean-exit' && !banner && !mini) app.exit(4);
+  });
   window.webContents.setWindowOpenHandler(({ url }) => { openOutside(url); return { action: 'deny' }; });
   window.webContents.on('will-navigate', (event, url) => {
     if (new URL(url).origin !== origin) { event.preventDefault(); openOutside(url); }
@@ -176,6 +186,9 @@ if (pageUrl && !app.requestSingleInstanceLock()) {
     if (window.isMinimized()) window.restore();
     window.show();
     window.focus();
+  });
+  app.on('child-process-gone', (_event, details) => {
+    console.error(`child-process-gone: ${details.type} ${details.reason} (${details.exitCode})`);
   });
   app.on('window-all-closed', () => app.quit());
   ipcMain.handle('banner-fit', (event, height) => {

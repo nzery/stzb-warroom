@@ -418,6 +418,9 @@ function renderBanners(d) {
     parts.push(banner('error', 'alert', `<b>上报已停止</b>：${esc(d.capture.hint || d.capture.error)}`,
       needWireshark ? '<button class="btn danger" data-goto="settings">去设置</button>' : '<button class="btn danger" data-action="start">重试</button>'));
   }
+  if (d.settings?.in_temp_dir) {
+    parts.push(banner('warn', 'alert', '<b>检测到程序正在压缩包临时目录中运行</b>：关闭压缩软件后文件会被清理，可能导致窗口打不开且开机启动无效。请先把整个压缩包解压到固定文件夹（如 D:\\率土战局）后再运行。'));
+  }
   for (const hint of d.hints) {
     if (!S.dismissed.has(hint.id)) parts.push(banner('warn', 'info', esc(hint.text), '', hint.id));
   }
