@@ -37,6 +37,7 @@ jobs:
           if (-not (Test-Path build\dist\stzb-warroom\config.json)) { throw "config.json is missing" }
           if (-not (Test-Path build\dist\stzb-warroom\window\stzb-window.exe)) { throw "the window is missing" }
           if (-not (Test-Path build\dist\stzb-warroom\window\resources\app\main.js)) { throw "the window's app is missing" }
+          if (-not (Test-Path build\dist\stzb-warroom\window\resources\app\bootstrap.js)) { throw "the window's bootstrap is missing" }
           $release = Get-Content build\release.json | ConvertFrom-Json
           $config = Get-Content build\dist\stzb-warroom\config.json | ConvertFrom-Json
           if (-not $release.runtime -or $config.runtime -ne $release.runtime) { throw "the runtime is missing" }

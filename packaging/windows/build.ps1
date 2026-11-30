@@ -1,4 +1,4 @@
-# Build the Windows package: build\stzb-warroom-windows.zip (a folder with stzb-warroom.exe), and for
+﻿# Build the Windows package: build\stzb-warroom-windows.zip (a folder with stzb-warroom.exe), and for
 # updates build\stzb-warroom-app.zip (only the program's code) and build\release.json (release.py).
 #
 #   powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1 -Server https://api.example.com
@@ -66,7 +66,11 @@ Remove-Item "$window\resources\default_app.asar"
 Get-ChildItem "$window\locales" -Exclude zh-CN.pak, en-US.pak | Remove-Item  # its own menus and dialogs: Chinese, else English
 Rename-Item "$window\electron.exe" stzb-window.exe
 $app = New-Item -ItemType Directory "$window\resources\app"
-Copy-Item electron\main.js, electron\banner-preload.js, electron\window-preload.js, electron\package.json, stzb_warroom\ui\icon.ico $app
+Copy-Item electron\main.js, electron\banner-preload.js, electron\window-preload.js, stzb_warroom\ui\icon.ico $app
+Copy-Item packaging\windows\window-bootstrap.js "$app\bootstrap.js"
+$electronPkg = Get-Content electron\package.json -Raw | ConvertFrom-Json
+$electronPkg.main = "bootstrap.js"
+[IO.File]::WriteAllText((Join-Path $app.FullName "package.json"), ($electronPkg | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
 $name = -join ([char[]](0x5DE5, 0x4F5C, 0x53F0))  # the window's plain name (工作台); Windows PowerShell 5 misreads a BOM-less script's Chinese
 & build\downloads\rcedit-x64.exe "$window\stzb-window.exe" --set-icon stzb_warroom\ui\icon.ico `
     --set-version-string ProductName $name --set-version-string FileDescription $name `

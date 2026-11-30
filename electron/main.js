@@ -19,7 +19,10 @@ const profile = (args.find((arg) => arg.startsWith('--profile=')) || '').slice('
 if (!pageUrl) app.exit(2);
 if (profile) app.setPath('userData', profile);
 let origin = pageUrl && new URL(pageUrl).origin;  // the program's, which a restart changes
-const icon = process.platform === 'win32' ? path.join(__dirname, 'icon.ico') : undefined;
+const icon = process.platform === 'win32'
+  ? [path.join(__dirname, 'icon.ico'), path.join(__dirname, '..', 'stzb_warroom', 'ui', 'icon.ico')]
+      .find((candidate) => fs.existsSync(candidate))
+  : undefined;
 
 let window = null;
 let banner = null;

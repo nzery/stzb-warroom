@@ -23,6 +23,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+ELECTRON_HOT_FILES = ("main.js", "window-preload.js", "banner-preload.js")
 
 
 def sha256(path):
@@ -66,23 +67,32 @@ def runtime(package, work, electron):
                 and not name.startswith("_internal/stzb_warroom/"):
             files.append(name)
     app = Path(package) / "window" / "resources" / "app"
+    # Electron JS files listed in ELECTRON_HOT_FILES are shipped in stzb-warroom-app.zip and loaded
+    # by bootstrap.js, so changing them does not invalidate the runtime fingerprint.
+    hot = set(ELECTRON_HOT_FILES)
     fingerprint = {
         "python": sys.version, "pyinstaller": PyInstaller.__version__, "electron": electron,
         "launcher": sha256(ROOT / "packaging" / "windows" / "launcher.py"),
         "modules": sorted(name for name in found if name != "stzb_warroom" and not name.startswith("stzb_warroom.")),
         "files": files,
-        "window": {path.name: sha256(path) for path in sorted(app.iterdir()) if path.is_file()},
+        "window": {path.name: sha256(path) for path in sorted(app.iterdir())
+                   if path.is_file() and path.name not in hot},
     }
     return hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def code_zip(path):
-    """stzb_warroom's sources and page, as the package has them (with its _version.py)."""
+    """stzb_warroom's sources, page, and hot-updatable Electron JS files (with _version.py)."""
     source = ROOT / "stzb_warroom"
+    electron_dir = ROOT / "electron"
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
         for file in sorted(source.rglob("*")):
             if file.is_file() and "__pycache__" not in file.parts and file.suffix != ".pyc":
                 archive.write(file, file.relative_to(ROOT).as_posix())
+        for name in ELECTRON_HOT_FILES:
+            file = electron_dir / name
+            if file.is_file():
+                archive.write(file, f"electron/{name}")
 
 
 def main():

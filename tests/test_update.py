@@ -4,6 +4,8 @@ import hashlib
 import importlib.util
 import io
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -34,7 +36,8 @@ def code(files):
 
 
 GOOD = code({"stzb_warroom/__init__.py": "", "stzb_warroom/__main__.py": "def main(argv): return 'new'\n",
-             "stzb_warroom/webui.py": "", "stzb_warroom/ui/index.html": "<html>"})
+             "stzb_warroom/webui.py": "", "stzb_warroom/ui/index.html": "<html>",
+             "electron/main.js": "// updated window\n", "electron/window-preload.js": "// preload\n"})
 
 
 def index(app=GOOD, runtime="r1", version="9.0.0"):
@@ -134,6 +137,7 @@ class InstallTests(unittest.TestCase):
         (self.place / "8.0.0" / "stzb_warroom").mkdir(parents=True)
         update.install(self.release(), self.opener, self.place)
         self.assertTrue((self.place / "9.0.0" / "stzb_warroom" / "ui" / "index.html").is_file())
+        self.assertTrue((self.place / "9.0.0" / "electron" / "main.js").is_file())
         self.assertEqual(json.loads((self.place / "current.json").read_text()), {"version": "9.0.0", "runtime": "r1"})
         self.assertFalse((self.place / "8.0.0").exists())
         self.assertTrue(update.installed(self.release(), self.place))
@@ -148,6 +152,14 @@ class InstallTests(unittest.TestCase):
         opener = Opener({SITE + "/download/stzb-warroom-9.0.0-app.zip": evil})
         with self.assertRaisesRegex(ValueError, "内容不对"):
             update.install(self.release(evil), opener, self.place)
+        bad_electron = code({"stzb_warroom/__main__.py": "", "electron/sub/evil.js": ""})
+        opener2 = Opener({SITE + "/download/stzb-warroom-9.0.0-app.zip": bad_electron})
+        with self.assertRaisesRegex(ValueError, "内容不对"):
+            update.install(self.release(bad_electron), opener2, self.place)
+        bad_ext = code({"stzb_warroom/__main__.py": "", "electron/evil.exe": ""})
+        opener3 = Opener({SITE + "/download/stzb-warroom-9.0.0-app.zip": bad_ext})
+        with self.assertRaisesRegex(ValueError, "内容不对"):
+            update.install(self.release(bad_ext), opener3, self.place)
         self.assertFalse((self.place / "current.json").exists())
 
 
@@ -230,11 +242,14 @@ class RuntimeTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def build(self, name, modules, main_js="// window"):
+    def build(self, name, modules, main_js="// window", bootstrap_js="// boot"):
         package, work = self.root / name / "dist", self.root / name / "work"
         for path, text in (("_internal/base_library.zip", "x"), ("_internal/python312.dll", "x"),
                            ("_internal/stzb_warroom/ui/index.html", name), ("window/stzb-window.exe", name),
-                           ("window/resources/app/main.js", main_js), ("stzb-warroom.exe", name)):
+                           ("window/resources/app/main.js", main_js),
+                           ("window/resources/app/bootstrap.js", bootstrap_js),
+                           ("window/resources/app/package.json", '{"main":"bootstrap.js"}'),
+                           ("stzb-warroom.exe", name)):
             (package / path).parent.mkdir(parents=True, exist_ok=True)
             (package / path).write_text(text)
         work.mkdir(parents=True)
@@ -246,10 +261,62 @@ class RuntimeTests(unittest.TestCase):
         base = ["json", "stzb_warroom", "stzb_warroom.app"] + [f"m{n}" for n in range(20)]
         first = self.build("a", base)
         self.assertEqual(self.build("b", base + ["stzb_warroom.update"]), first)
+        self.assertEqual(self.build("d", base, main_js="// changed"), first)  # electron/main.js hot-updates
         self.assertNotEqual(self.build("c", base + ["sqlite3"]), first)
-        self.assertNotEqual(self.build("d", base, main_js="// changed"), first)
+        self.assertNotEqual(self.build("f", base, bootstrap_js="// changed"), first)
         with self.assertRaises(SystemExit):
             self.build("e", ["json"])
+
+    def test_code_zip_includes_hot_updatable_electron_scripts(self):
+        archive_path = self.root / "app.zip"
+        self.release.code_zip(archive_path)
+        with zipfile.ZipFile(archive_path) as archive:
+            names = set(archive.namelist())
+        self.assertIn("stzb_warroom/__main__.py", names)
+        for name in self.release.ELECTRON_HOT_FILES:
+            self.assertIn(f"electron/{name}", names)
+
+    @unittest.skipUnless(shutil.which("node"), "node is needed to test window-bootstrap.js")
+    def test_window_bootstrap_loads_matching_update_and_falls_back_on_error(self):
+        pkg = self.root / "pkg"
+        app_dir = pkg / "window" / "resources" / "app"
+        app_dir.mkdir(parents=True)
+        (pkg / "config.json").write_text(json.dumps({"version": "1.39.1", "runtime": "r1"}))
+        (app_dir / "main.js").write_text("module.exports = 'builtin';\n")
+        local = self.root / "local"
+        updates = local / "stzb-warroom" / "app"
+        (updates / "1.39.2" / "electron").mkdir(parents=True)
+        (updates / "1.39.2" / "electron" / "main.js").write_text("module.exports = 'downloaded-1.39.2';\n")
+        (updates / "1.39.3" / "electron").mkdir(parents=True)
+        (updates / "1.39.3" / "electron" / "main.js").write_text("throw new Error('broken update');\n")
+        script = (
+            "const bs = require(process.argv[1]);\n"
+            "const appDir = process.argv[2], local = process.argv[3];\n"
+            "console.log(bs.boot(appDir, { LOCALAPPDATA: local }));\n"
+        )
+        bootstrap = str(ROOT / "packaging" / "windows" / "window-bootstrap.js")
+
+        def run_boot():
+            out = subprocess.check_output(
+                ["node", "-e", script, bootstrap, str(app_dir), str(local)],
+                text=True, stderr=subprocess.PIPE,
+            )
+            return out.strip()
+
+        # No current.json -> built-in
+        self.assertEqual(run_boot(), "builtin")
+        # Mismatched runtime -> built-in
+        (updates / "current.json").write_text(json.dumps({"version": "1.39.2", "runtime": "other"}))
+        self.assertEqual(run_boot(), "builtin")
+        # Matching runtime & newer version -> downloaded
+        (updates / "current.json").write_text(json.dumps({"version": "1.39.2", "runtime": "r1"}))
+        self.assertEqual(run_boot(), "downloaded-1.39.2")
+        # Broken downloaded main.js -> falls back to built-in
+        (updates / "current.json").write_text(json.dumps({"version": "1.39.3", "runtime": "r1"}))
+        self.assertEqual(run_boot(), "builtin")
+        # Traversal version -> ignored, built-in
+        (updates / "current.json").write_text(json.dumps({"version": "../1.39.2", "runtime": "r1"}))
+        self.assertEqual(run_boot(), "builtin")
 
 
 if __name__ == "__main__":

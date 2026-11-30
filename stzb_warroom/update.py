@@ -165,7 +165,11 @@ def install(release, opener, place=None):
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         for member in archive.namelist():
             path = PurePosixPath(member)
-            if path.is_absolute() or ".." in path.parts or "\\" in member or path.parts[0] != "stzb_warroom":
+            allowed_root = bool(path.parts) and (
+                path.parts[0] == "stzb_warroom"
+                or (path.parts[0] == "electron" and len(path.parts) == 2 and path.suffix == ".js")
+            )
+            if path.is_absolute() or ".." in path.parts or "\\" in member or not allowed_root:
                 raise ValueError("更新包的内容不对")
         archive.extractall(staging)
     if not (staging / "stzb_warroom" / "__main__.py").is_file():
