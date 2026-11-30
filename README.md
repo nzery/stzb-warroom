@@ -78,11 +78,7 @@
 
 ## 开始使用（Windows）
 
-谁都可以用下面的邀请码加入，不限同盟和服务器：
-
-```
-stj_6_P0QPrwxPEFsXNapoHCMA
-```
+免费开放，不限同盟和服务器：
 
 1. 从 [Releases](https://github.com/nzery/stzb-warroom/releases/latest) 下载 `stzb-warroom-windows.zip`，解压到一个固定的文件夹（不要直接在压缩包里运行）。
 2. 双击 `stzb-warroom.exe`，打开“率土战局”窗口。
