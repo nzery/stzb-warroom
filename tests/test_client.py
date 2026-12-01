@@ -712,6 +712,48 @@ class NotifyTests(unittest.TestCase):
         Follower(Server(), "t", Path(folder.name) / "c.json", warn=lambda _text: None, ready=ready).follow(stop)
         self.assertEqual((len(checks), asked), (3, ["/v1/state/events?after=latest"]))
 
+    def test_follower_resets_bad_cursor_once_on_http_400(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        cursor_path = Path(folder.name) / "c.json"
+        cursor_path.write_text(json.dumps({"epoch": "bad-epoch", "after": 99}))
+        stop = threading.Event()
+        stop.wait = lambda _delay: stop.is_set()
+        opened_paths = []
+
+        class Server:
+            def json(self, path, token):
+                return {"event_epoch": "0123456789abcdef0123456789abcdef", "next_id": 5}
+
+            def open(self, path, token, timeout):
+                opened_paths.append(path)
+                if "bad-epoch" in path:
+                    raise refuse(400)
+                stop.set()
+                return io.BytesIO(b'event: ready\ndata: {"event_epoch": "0123456789abcdef0123456789abcdef"}\n\n')
+
+        warned = []
+        Follower(Server(), "t", cursor_path, warn=warned.append).follow(stop)
+        self.assertEqual(len(opened_paths), 2)
+        self.assertIn("epoch=bad-epoch", opened_paths[0])
+        self.assertIn("after=5", opened_paths[1])
+        self.assertIn("epoch=0123456789abcdef0123456789abcdef", opened_paths[1])
+        self.assertEqual(warned, [])
+
+    def test_count_pppoe_falls_back_when_devnull_cannot_open(self):
+        real_open = open
+
+        def failing_open(file, *args, **kwargs):
+            if file == os.devnull:
+                raise FileNotFoundError(2, "No such file or directory", "nul")
+            return real_open(file, *args, **kwargs)
+
+        fake_res = unittest.mock.Mock(stderr=b"Packets captured: 42\n")
+        with unittest.mock.patch("builtins.open", side_effect=failing_open), \
+             unittest.mock.patch.object(capturemod.subprocess, "run", return_value=fake_res) as run_mock:
+            self.assertEqual(capturemod.count_pppoe("dumpcap.exe", "eth0", seconds=1), 42)
+        self.assertNotEqual(run_mock.call_args.kwargs.get("stdout"), capturemod.subprocess.DEVNULL)
+
     def test_each_role_the_server_lists_is_followed_on_its_own_cursor(self):
         # 2026-11-14: one token on two servers at once; the server lists the roles it plays now.
         folder = tempfile.TemporaryDirectory()

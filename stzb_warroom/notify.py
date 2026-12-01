@@ -162,6 +162,7 @@ class Follower:
 
     def follow(self, stop):
         delay = RECONNECT_FIRST
+        reset_on_400 = False
         while not stop.is_set():
             if self.ready and not self.ready():
                 stop.wait(5)
@@ -169,6 +170,7 @@ class Follower:
             opened = time.monotonic()
             try:
                 self.follow_once(stop)
+                reset_on_400 = False
                 # A stream the server ends at once again and again (restarting, overloaded) is
                 # opened again less and less often too.
                 lasted = time.monotonic() - opened >= STREAM_LASTED
@@ -180,6 +182,11 @@ class Follower:
                     return
                 if exc.code == 403 and self.role is not None:  # no longer played: start() follows it again if it is
                     return
+                if exc.code == 400 and (self.after is not None or self.epoch is not None) and not reset_on_400:
+                    # Drop a stale/corrupt local cursor once so the stream can re-sync from latest.
+                    self.after = self.epoch = None
+                    reset_on_400 = True
+                    continue
                 # 403: the token has no approved role yet.
                 summary, delay = f"HTTP {exc.code}", 60 if exc.code == 403 else 10
                 if summary != self.problem:

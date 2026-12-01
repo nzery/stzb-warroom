@@ -17,6 +17,7 @@ import re
 import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -206,12 +207,23 @@ def capture_filter(port, hosts=(), pppoe=False):
 
 def count_pppoe(dumpcap, interface, seconds=PROBE_SECONDS):
     """PPPoE packets seen on an adapter in `seconds`; None if it cannot be captured on."""
+    sink = None
     try:
+        try:
+            sink = open(os.devnull, "wb")
+        except OSError:
+            sink = tempfile.TemporaryFile()
         probe = subprocess.run([dumpcap, "-i", interface, "-f", "pppoes", "-a", f"duration:{seconds}", "-w", "-"],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=seconds + 10,
+                               stdout=sink, stderr=subprocess.PIPE, timeout=seconds + 10,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return None
+    finally:
+        if sink is not None:
+            try:
+                sink.close()
+            except OSError:
+                pass
     counts = re.findall(r"Packets(?: captured)?: (\d+)", probe.stderr.decode("utf-8", "replace"))
     return int(counts[-1]) if counts else None
 

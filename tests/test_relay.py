@@ -452,6 +452,7 @@ class RelaysTests(unittest.TestCase):
 
     def test_enroll_state_is_reported_only_when_no_route_and_no_error(self):
         pages = {"enroll": {"relays": [], "enroll": True}, "empty": {"relays": []},
+                 "pending": {"relays": [], "problem": "先在电脑上登录一次游戏，认出角色后就能在这里设置手机了。"},
                  "route": {"relays": ["https://a.example"]}, "err": OSError("down")}
 
         class Server:
@@ -463,10 +464,13 @@ class RelaysTests(unittest.TestCase):
 
         state = {}
         self.assertEqual(relay.relays_of(Server(), ["enroll", "empty"], {}, [], state), [])
-        self.assertEqual(state, {"enroll": True})
+        self.assertEqual(state, {"enroll": True, "pending": False})
+        state = {}
+        self.assertEqual(relay.relays_of(Server(), ["pending"], {}, [], state), [])
+        self.assertEqual(state, {"enroll": False, "pending": True})
         state = {}
         self.assertEqual(relay.relays_of(Server(), ["enroll", "route"], {}, [], state), ["https://a.example"])
-        self.assertEqual(state, {"enroll": False})
+        self.assertEqual(state, {"enroll": False, "pending": False})
         with self.assertRaises(ConnectionError):
             relay.relays_of(Server(), ["enroll", "err"], {}, [], state)
         with self.assertRaisesRegex(SystemExit, "尚未开通"):

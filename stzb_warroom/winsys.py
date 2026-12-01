@@ -136,7 +136,7 @@ def window_missing_files(folder=None):
     window_dir = Path(folder) / "window"
     exe_name = "stzb-window.exe" if WINDOWS else "stzb-window"
     missing = []
-    for name in (exe_name, "icudtl.dat"):
+    for name in (exe_name, "icudtl.dat", "resources.pak"):
         if not (window_dir / name).is_file():
             missing.append(name)
     return missing
@@ -147,7 +147,7 @@ def _sanitize_window_line(text):
 
 
 def _drain_window_stderr(process, on_log, limit=20):
-    stream = process.stderr
+    stream = getattr(process, "stdout", None) or getattr(process, "stderr", None)
     if stream is None:
         return
     logged = 0
@@ -170,9 +170,14 @@ def _drain_window_stderr(process, on_log, limit=20):
 
 
 def _spawn_window(args, on_log=None):
-    kwargs = {"env": _clean_window_env()}
+    env = _clean_window_env()
+    if on_log and any(str(arg).startswith("--enable-logging") for arg in args):
+        env["ELECTRON_ENABLE_LOGGING"] = "1"
+    kwargs = {"env": env}
     if on_log:
-        kwargs.update(stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        # Merge stderr into stdout via PIPE instead of DEVNULL: Windows systems with a disabled
+        # Null.sys driver raise FileNotFoundError on 'nul'.
+        kwargs.update(stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     process = subprocess.Popen(args, **kwargs)
     with _OPENED_LOCK:
         _OPENED[:] = [item for item in _OPENED if item.poll() is None]
@@ -215,8 +220,8 @@ def _kill_process_tree(process):
         try:
             subprocess.run(
                 ["taskkill", "/PID", str(pid), "/T", "/F"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 timeout=3,
                 check=False,

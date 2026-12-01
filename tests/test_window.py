@@ -1535,13 +1535,141 @@ class PageServerTests(unittest.TestCase):
         self.assertFalse(winsys.running_from_temp(Path("/opt/stzb-warroom")))
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            self.assertEqual(len(winsys.window_missing_files(root)), 2)
+            self.assertEqual(len(winsys.window_missing_files(root)), 3)
             win = root / "window"
             win.mkdir()
             (win / ("stzb-window.exe" if winsys.WINDOWS else "stzb-window")).write_bytes(b"exe")
-            self.assertEqual(winsys.window_missing_files(root), ["icudtl.dat"])
+            self.assertEqual(winsys.window_missing_files(root), ["icudtl.dat", "resources.pak"])
             (win / "icudtl.dat").write_bytes(b"icu")
+            self.assertEqual(winsys.window_missing_files(root), ["resources.pak"])
+            (win / "resources.pak").write_bytes(b"pak")
             self.assertEqual(winsys.window_missing_files(root), [])
+
+    def test_open_window_with_log_avoids_devnull_and_enables_electron_logging(self):
+        seen = {}
+
+        class DummyProc:
+            pid = 23456
+            stdout = io.BytesIO(b"line one\n")
+            stderr = None
+
+            def poll(self):
+                return None
+
+        def fake_popen(args, **kwargs):
+            seen["args"] = args
+            seen["kwargs"] = kwargs
+            return DummyProc()
+
+        logged = []
+        done = threading.Event()
+
+        def on_log(line):
+            logged.append(line)
+            done.set()
+
+        with unittest.mock.patch.dict("os.environ", {"ST_ELECTRON": "/opt/electron/electron"}), \
+             unittest.mock.patch.object(winsys.subprocess, "Popen", side_effect=fake_popen):
+            winsys.open_window("http://127.0.0.1:1234/?k=abc", Path("/tmp/prof"),
+                               extra_args=webui.SAFE_WINDOW_ARGS, on_log=on_log)
+            self.assertTrue(done.wait(2))
+        self.assertEqual(seen["kwargs"].get("stdout"), winsys.subprocess.PIPE)
+        self.assertEqual(seen["kwargs"].get("stderr"), winsys.subprocess.STDOUT)
+        self.assertEqual(seen["kwargs"]["env"].get("ELECTRON_ENABLE_LOGGING"), "1")
+        self.assertEqual(logged, ["line one"])
+
+    def test_safe_window_mode_clears_cache_and_persists_across_restarts(self):
+        profile = self.app.state_dir / "window"
+        (profile / "Cache").mkdir(parents=True)
+        (profile / "Cache" / "data_0").write_bytes(b"corrupt")
+        (profile / "GPUCache").mkdir(parents=True)
+        (profile / "GPUCache" / "index").write_bytes(b"corrupt")
+        keep_file = profile / "notices-window.json"
+        keep_file.write_text('{"x": 10}', encoding="utf-8")
+
+        class BadThenGood:
+            def __init__(self, code):
+                self.code = code
+
+            def poll(self):
+                return self.code
+
+        ready = threading.Event()
+        launches = []
+
+        def fake_launcher(url, prof, extra_args=(), on_log=None):
+            launches.append(tuple(extra_args))
+            if extra_args:
+                # Safe mode succeeds and connects a page.
+                threading.Timer(0.03, self.window.page_open, ("safe-page",)).start()
+                threading.Timer(0.06, ready.set).start()
+                return BadThenGood(None)
+            return BadThenGood(3)
+
+        with unittest.mock.patch.object(webui, "WINDOW_READY_TIMEOUT", 1.0), \
+             unittest.mock.patch.object(webui, "WINDOW_POLL_STEP", 0.02), \
+             unittest.mock.patch.object(self.app, "send_diagnostics", return_value={"id": 9}):
+            self.window._open_with_recovery(
+                profile,
+                launcher=fake_launcher,
+                browser=lambda _url: None,
+                close_all=lambda wait=False: None,
+            )
+            self.assertTrue(ready.wait(2))
+            # Wait briefly for watch thread to finish persisting setting.
+            deadline = time.monotonic() + 2
+            while not self.app.window_safe() and time.monotonic() < deadline:
+                time.sleep(0.02)
+        self.assertEqual(launches, [(), webui.SAFE_WINDOW_ARGS])
+        self.assertFalse((profile / "Cache").exists())
+        self.assertFalse((profile / "GPUCache").exists())
+        self.assertTrue(keep_file.is_file())
+        self.assertTrue(self.app.window_safe())
+
+        # A fresh App + Window reads settings.json and starts directly in safe mode.
+        restarted_app = App(self.app.server, self.app.state_dir)
+        restarted_win = webui.Window(restarted_app)
+        self.addCleanup(restarted_win.server_close)
+        self.assertTrue(restarted_win._safe_window)
+
+    def test_window_handle_error_silences_connection_reset(self):
+        buf = io.StringIO()
+        with unittest.mock.patch.object(sys, "stderr", buf):
+            try:
+                raise ConnectionResetError(10054, "reset")
+            except ConnectionResetError:
+                self.window.handle_error(None, ("127.0.0.1", 12345))
+        self.assertEqual(buf.getvalue(), "")
+
+    def test_diagnostics_formats_none_pending_as_dash(self):
+        with unittest.mock.patch.object(self.app.server.opener, "open", side_effect=OSError("offline")):
+            text = self.app.diagnostics()
+        self.assertIn("待上传 -", text)
+        self.assertNotIn("待上传 None", text)
+
+    def test_start_exits_skips_warning_while_pending_and_rate_limits_repeat_errors(self):
+        stop = threading.Event()
+        session = {"stop": stop, "tokens": ["sta_" + "a" * 43], "exits": []}
+        self.app.session = session
+        calls = []
+
+        def fake_relays_of(server, tokens, scoped, errors, state):
+            calls.append(1)
+            if len(calls) == 1:
+                state["pending"] = True
+                return []
+            if len(calls) <= 3:
+                return []
+            stop.set()
+            return []
+
+        with unittest.mock.patch.object(appmod, "RELAYS_EVERY", 0.01), \
+             unittest.mock.patch.object(appmod.relay, "relays_of", side_effect=fake_relays_of):
+            self.app._start_exits(session)
+            self.assertTrue(stop.wait(2))
+        warns = [entry["text"] for entry in self.app.logs if "暂时没有可用的手机线路" in entry["text"]]
+        # Call 1 was pending (no warning); calls 2..3 repeated the same warning and were rate-limited to 1.
+        self.assertEqual(len(warns), 1)
 
     def test_missing_window_files_falls_back_immediately_without_safe_retry(self):
         launches = []

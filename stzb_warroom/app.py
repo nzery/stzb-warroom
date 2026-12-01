@@ -322,6 +322,27 @@ class App:
         settings["phone_exit"] = True
         return settings
 
+    def set_window_safe(self, enabled):
+        """Remember whether this computer needs GPU-disabled compatibility mode for the Electron window."""
+        with self.lock:
+            window = dict(self.settings.get("window") or {})
+            if bool(window.get("safe")) == bool(enabled):
+                return
+            if enabled:
+                window["safe"] = True
+                self.settings["window"] = window
+            else:
+                window.pop("safe", None)
+                if window:
+                    self.settings["window"] = window
+                else:
+                    self.settings.pop("window", None)
+            self._write_settings()
+
+    def window_safe(self):
+        with self.lock:
+            return bool((self.settings.get("window") or {}).get("safe"))
+
     def set_setting(self, name, value):
         if name == "autostart":
             winsys.set_autostart(bool(value))
@@ -578,6 +599,7 @@ class App:
     # the accounts' status and Bark --------------------------------------------------
 
     def check_accounts(self, asked=False):
+        newly_ok = False
         for token in list(self.tokens):
             known = self.accounts.get(token) or {}
             # A rejected token stays rejected until the player acts (asked) or a long while passed.
@@ -604,7 +626,11 @@ class App:
                     if value.get("confirm") and not known.get("confirm"):
                         self._add_banner({"title": value["confirm"].get("title") or "有新设备要接手你的账号",
                                           "body": "打开本程序的“账号”页回答是不是你本人。"})
+                    if value.get("state") == "ok" and known.get("state") != "ok":
+                        newly_ok = True
                     self.accounts[token] = value
+        if newly_ok:
+            self._wake_exits()
         self.touch()
         self.sync_notice_prefs()
 
@@ -961,6 +987,7 @@ class App:
             return not session["stop"].is_set() and self.settings["phone_exit"] and session["exits_run"] is mine
 
         def run():
+            last_problem, last_problem_at = None, -3600.0
             while live():
                 wake.clear()
                 problem = "暂时没有可用的手机线路"
@@ -971,6 +998,7 @@ class App:
                     origins, problem = [], f"暂时连不上服务器（{exc}）"
                 misses = session["scoped_misses"] = session.get("scoped_misses", 0) + 1 if errors else 0
                 enroll = bool(not origins and not wanted and not errors and relay_state.get("enroll"))
+                pending = bool(not origins and not wanted and not errors and relay_state.get("pending"))
                 with self.lock:
                     exits = session.get("exits") or []
                     known = {e.origin for e in exits}
@@ -985,8 +1013,14 @@ class App:
                         if not exits:
                             self.log("手机经本机连接游戏：已开启")
                 # Asking takes up to 20 s a token: this run may have been replaced meanwhile.
-                if not origins and not exits and not wanted and not enroll and live():
-                    self.log(f"手机经本机连接游戏：{problem}，稍后再试", "warn")
+                if origins or exits or wanted or enroll or pending:
+                    last_problem = None
+                elif live():
+                    key = "unreachable" if problem.startswith("暂时连不上服务器") else problem
+                    now = time.monotonic()
+                    if key != last_problem or now - last_problem_at >= 600:
+                        self.log(f"手机经本机连接游戏：{problem}，稍后再试", "warn")
+                        last_problem, last_problem_at = key, now
                 self.touch()
                 wait_for = (NODE_RELAYS_REFRESH if session.get("node_exits")
                             else RELAYS_REFRESH if session.get("exits") or enroll
@@ -1570,7 +1604,8 @@ class App:
                  f"服务器：{reach}",
                  "电脑时间：" + (f"比游戏{'慢' if snapshot['clock']['offset'] > 0 else '快'} {abs(snapshot['clock']['offset']):.1f} 秒（倒计时按游戏时间）"
                                 if snapshot["clock"]["synced"] else "还没收到游戏的时间同步"),
-                 f"统计：已上传战报 {snapshot['stats']['uploaded']} 份，待上传 {snapshot['stats']['pending']}，"
+                 f"统计：已上传战报 {snapshot['stats']['uploaded']} 份，"
+                 f"待上传 {'-' if snapshot['stats']['pending'] is None else snapshot['stats']['pending']}，"
                  f"连接 {snapshot['stats']['connections']}",
                  "手机经本机：" + ("开" if snapshot["phone"]["enabled"] else "关")
                  + ("；尚未开通" if snapshot["phone"].get("enroll") else "")

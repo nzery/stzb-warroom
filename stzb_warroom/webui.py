@@ -58,9 +58,12 @@ SAFE_WINDOW_ARGS = (
     "--disable-gpu",
     "--disable-gpu-compositing",
     "--disable-gpu-sandbox",
+    "--disable-http-cache",
+    "--no-sandbox",
     "--enable-logging=stderr",
     "--v=0",
 )
+WINDOW_CACHE_DIRS = ("Cache", "Code Cache", "GPUCache", "GrShaderCache", "ShaderCache", "DawnCache")
 BANNER_POLL = 20  # seconds a banner request waits for a notice before answering "nothing"
 BANNER_QUIET = 30  # seconds without a banner request before its window is taken to be gone
 BANNER_RETRY = 60  # seconds between tries to start the banner window
@@ -242,11 +245,23 @@ class Window(ThreadingHTTPServer):
         self.show_lock = threading.Lock()
         self.banner_opener, self.banner_seen, self.banner_tried = None, None, None
         self._window_attempt = 0
-        self._safe_window = False
+        self._safe_window = bool(app.window_safe()) if hasattr(app, "window_safe") else False
         self._browser_fallback = False
         self._window_diag_sent = False
         self._window_http_stage = None
         self._window_http_at = None
+
+    def handle_error(self, request, client_address):
+        # Closing a timed-out Electron window or browser tab resets loopback sockets (WinError 10054).
+        if isinstance(sys.exc_info()[1], (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
+
+    @staticmethod
+    def _clear_window_cache(profile):
+        root = Path(profile)
+        for name in WINDOW_CACHE_DIRS:
+            shutil.rmtree(root / name, ignore_errors=True)
 
     def note_http_progress(self, stage):
         """Record that the local window has started loading pages/scripts from 127.0.0.1."""
@@ -406,6 +421,7 @@ class Window(ThreadingHTTPServer):
             if not use_safe:
                 self.app.log(f"内置窗口未能正常显示（{reason}），正在尝试兼容模式重新打开", "warn")
                 close_all(wait=True)
+                self._clear_window_cache(profile)
                 with self.count_lock:
                     if self._window_attempt != attempt or self.open_pages or self.app.quit.is_set():
                         return
@@ -425,6 +441,8 @@ class Window(ThreadingHTTPServer):
                         with self.count_lock:
                             if self.open_pages:
                                 self._safe_window = True
+                        if hasattr(self.app, "set_window_safe"):
+                            self.app.set_window_safe(True)
                         self.app.log("已以兼容模式打开窗口")
                         self._auto_report_window_issue()
                         return
@@ -712,8 +730,15 @@ def run(server, state_dir, background, show, stay=False):
     app.window_open = window.is_open
     profile = state_dir / "window"
     window.opener = (lambda: window._open_with_recovery(profile)) if show is None else (lambda: show(window.url, profile))
-    window.banner_opener = lambda: winsys.open_banner(
-        window.url, profile, on_log=lambda line: app.log(f"桌面弹窗输出：{line}", "warn"))
+    def open_banner_window():
+        with window.count_lock:
+            if window._browser_fallback:
+                return None
+            extra = SAFE_WINDOW_ARGS if window._safe_window else ()
+        return winsys.open_banner(
+            window.url, profile, extra_args=extra, on_log=lambda line: app.log(f"桌面弹窗输出：{line}", "warn"))
+
+    window.banner_opener = open_banner_window
     state_dir.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(state_dir / "browser", ignore_errors=True)  # Edge's data, from before the window was Electron
     marker = state_dir / "window.json"

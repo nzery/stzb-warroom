@@ -332,6 +332,20 @@ class PktMonUnitTests(unittest.TestCase):
         for t in helper_threads:
             t.join(timeout=5)
 
+    def test_run_pktmon_avoids_devnull_when_null_driver_is_unavailable(self):
+        seen = {}
+
+        def fake_run(cmd, **kwargs):
+            seen["cmd"] = cmd
+            seen["kwargs"] = kwargs
+            return unittest.mock.Mock(returncode=0, stdout=b"", stderr=b"")
+
+        with unittest.mock.patch.object(winpktmon.subprocess, "run", side_effect=fake_run):
+            winpktmon._run_pktmon("pktmon.exe", "stop")
+        self.assertEqual(seen["cmd"], ["pktmon.exe", "stop"])
+        self.assertEqual(seen["kwargs"].get("input"), b"")
+        self.assertNotIn("stdin", seen["kwargs"])
+
 
 @unittest.skipUnless(os.name == "nt", "Windows only")
 class WindowsStructAndLiveTests(unittest.TestCase):

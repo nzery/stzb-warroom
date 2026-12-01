@@ -193,7 +193,7 @@ def _decode_console(raw):
 def _run_pktmon(pktmon_path, *args, timeout=15):
     return subprocess.run(
         [pktmon_path, *args],
-        stdin=subprocess.DEVNULL,
+        input=b"",
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         timeout=timeout,
@@ -722,9 +722,14 @@ class PktMonSession:
             self._output.clear()
             self.error = None
             proc = subprocess.Popen(
-                cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
             self._proc = proc
             reader = threading.Thread(target=self._drain_output, args=(proc,), name="pktmon-out", daemon=True)
             reader.start()
@@ -898,7 +903,7 @@ class PktMonCapture:
             return self._direct.snapshot_stats()
         return dict(self.stats)
 
-    def start(self, timeout=20):
+    def start(self, timeout=45):
         if not self.pktmon or not os.path.isfile(self.pktmon):
             raise RuntimeError("pktmon not found on this Windows version")
         if is_admin():

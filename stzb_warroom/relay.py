@@ -657,7 +657,7 @@ def relays_of(server, tokens, scoped=None, errors=None, state=None):
     it may well be approved. A server without ?only=relays gets the whole page asked.
     `errors` gets each token's failure; `state` records {"enroll": True} when no exit is assigned yet
     but at least one token can enroll on the phone page."""
-    found, failed, enroll = [], None, False
+    found, failed, enroll, pending = [], None, False, False
     for token in tokens:
         try:
             try:
@@ -673,6 +673,8 @@ def relays_of(server, tokens, scoped=None, errors=None, state=None):
             continue
         if isinstance(page, dict) and page.get("enroll") is True:
             enroll = True
+        if isinstance(page, dict) and isinstance(page.get("problem"), str) and page["problem"].strip():
+            pending = True
         if scoped is not None and isinstance(page, dict):
             from .node_selection import candidates
             for row in candidates(page):
@@ -684,6 +686,7 @@ def relays_of(server, tokens, scoped=None, errors=None, state=None):
         raise ConnectionError(str(failed))
     if state is not None:
         state["enroll"] = bool(enroll and failed is None and not found and not scoped)
+        state["pending"] = bool(pending and failed is None and not found and not scoped and not enroll)
     return list(dict.fromkeys(found))[:4]
 
 
