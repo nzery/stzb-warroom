@@ -344,6 +344,110 @@ class UploadTests(unittest.TestCase):
         self.assertIn("held", sent[1][1]["timing"])
         self.assertGreater(sent[1][1]["timing"]["held"], 0.05)
 
+    def test_urgent_frame_during_inflight_upload_is_not_delayed_by_ordinary_frame(self):
+        policy = lambda body: dict(accept()(body), batch_ms=3000, flush={"client": [99], "server": [42]})
+        in_flight = threading.Event()
+        release = threading.Event()
+        urgent_sent = threading.Event()
+        sent = []
+
+        def answer(body):
+            idx = len(sent)
+            sent.append((time.monotonic(), body))
+            if idx == 1:
+                in_flight.set()
+                release.wait(2.0)
+            if any(r.get("message_id") == 42 for r in body["frames"]):
+                urgent_sent.set()
+            return policy(body)
+
+        uploader = self.uploader(answer, answer, answer, answer)
+        f1 = server_frame(9, [1])
+        self.feed(uploader, (f1, False))
+        self.assertTrue(uploader.upload_once())
+        self.assertEqual(uploader.batch_ms, 3000)
+
+        thread = threading.Thread(target=uploader.run, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(uploader.stop.set)
+        self.addCleanup(release.set)
+
+        # Trigger batch #1 via urgent frame 99; pause it in flight.
+        f2 = client_frame(99, [2])
+        self.feed(uploader, (f2, True))
+        self.assertTrue(in_flight.wait(1.0))
+
+        # While batch #1 is in flight, an urgent frame (42) and a trailing ordinary frame (9) arrive.
+        f3 = server_frame(42, [3])
+        f4 = server_frame(9, [4])
+        started = time.monotonic()
+        self.feed(uploader, (f3, False), skip=len(f1))
+        self.feed(uploader, (f4, False), skip=len(f1) + len(f3))
+        release.set()
+
+        # Previously _batch_reset() wiped _batch_urgent and the trailing ordinary frame held 42 for 3s.
+        self.assertTrue(urgent_sent.wait(1.0))
+        self.assertLess(time.monotonic() - started, 0.5)
+
+    def test_multi_stream_urgent_frame_bypasses_other_stream_coalescing(self):
+        policy = lambda body: dict(accept()(body), batch_ms=3000, flush={"client": [99], "server": [42]})
+        sent = []
+        urgent_sent = threading.Event()
+
+        def answer(body):
+            sent.append((time.monotonic(), body))
+            if any(r.get("message_id") == 42 for r in body["frames"]):
+                urgent_sent.set()
+            return policy(body)
+
+        uploader = self.uploader(answer, answer, answer, answer)
+        a1 = server_frame(9, [1])
+        b1 = server_frame(9, [2])
+        self.feed(uploader, (a1, False), port=50000)
+        self.feed(uploader, (b1, False), port=50001)
+        self.assertTrue(uploader.upload_once())
+        self.assertTrue(uploader.upload_once())
+        stream_a, stream_b = [link[0] for link in uploader.links.values()]
+
+        thread = threading.Thread(target=uploader.run, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(uploader.stop.set)
+
+        # Stream A queues an ordinary frame (coalescing for 3s); Stream B then gets an urgent frame.
+        a2 = server_frame(9, [3])
+        b2 = server_frame(42, [4])
+        self.feed(uploader, (a2, False), port=50000, skip=len(a1))
+        time.sleep(0.05)
+        started = time.monotonic()
+        self.feed(uploader, (b2, False), port=50001, skip=len(b1))
+
+        # Stream B's urgent frame must go immediately without waiting for Stream A or batch_ms.
+        self.assertTrue(urgent_sent.wait(1.0))
+        self.assertLess(time.monotonic() - started, 0.5)
+        self.assertEqual(sent[2][1]["stream_id"], stream_b)
+        self.assertEqual([r["message_id"] for r in sent[2][1]["frames"]], [42])
+        # Stream A's ordinary frame remains coalescing rather than flushed prematurely.
+        time.sleep(0.1)
+        self.assertEqual(len(sent), 3)
+        self.assertNotEqual(sent[2][1]["stream_id"], stream_a)
+
+    def test_waiting_stream_with_urgent_frame_does_not_flush_other_stream_or_spin(self):
+        policy = lambda body: dict(accept()(body), batch_ms=3000, flush={"client": [], "server": [42]})
+        uploader = self.uploader(refuse(503, retry="stream"), policy)
+        a1 = server_frame(9, [1])
+        b1 = server_frame(9, [2])
+        self.feed(uploader, (a1, False), port=50000)
+        self.feed(uploader, (b1, False), port=50001)
+        self.assertTrue(uploader.upload_once())  # Stream A -> 503 waiting
+        self.assertTrue(uploader.upload_once())  # Stream B -> 200 policy (batch_ms=3000)
+        # Stream A gets an urgent frame while held back; Stream B gets an ordinary frame.
+        self.feed(uploader, (server_frame(42, [3]), False), port=50000, skip=len(a1))
+        self.feed(uploader, (server_frame(9, [4]), False), port=50001, skip=len(b1))
+        self.assertFalse(uploader.upload_once(respect_batch=True))
+        self.assertGreater(uploader._batch_wait(), 1.0)
+
     def test_the_interruption_goes_with_the_batch_that_gets_through(self):
         uploader = self.uploader(TimeoutError("timed out"), ConnectTimeout("x"), accept(), accept())
         uploader.log = lambda **_: None

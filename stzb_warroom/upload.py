@@ -184,14 +184,16 @@ class Queue:
             return 0
         return len(groups)
 
-    def batch(self, skip=(), max_rows=MAX_ROWS, max_bytes=MAX_BODY):
-        """(stream_id, first seq, rows) of the oldest stream not in `skip`, or None: at most
-        `max_rows` rows and `max_bytes` bytes of them, but always the first."""
+    def batch(self, skip=(), max_rows=MAX_ROWS, max_bytes=MAX_BODY, prefer=()):
+        """(stream_id, first seq, rows) of the oldest stream not in `skip` (preferring any in
+        `prefer`), or None: at most `max_rows` rows and `max_bytes` bytes of them, but always the first."""
         with self.lock:
-            if skip:
-                first = next(((stream_id,) for stream_id, _first in self.db.execute(
+            if skip or prefer:
+                streams = [stream_id for stream_id, _first in self.db.execute(
                     "SELECT stream_id, min(rowid) AS first FROM rows GROUP BY stream_id ORDER BY first")
-                    if stream_id not in skip), None)
+                    if stream_id not in skip]
+                preferred = next((s for s in streams if s in prefer), None) if prefer else None
+                first = (preferred,) if preferred is not None else ((streams[0],) if streams else None)
             else:
                 first = self.db.execute("SELECT stream_id FROM rows ORDER BY rowid LIMIT 1").fetchone()
             if first is None:
@@ -297,10 +299,8 @@ class Uploader:
         self.flush = {"client": set(), "server": set()}  # message ids that flush any coalesced batch at once
         self.batch_ms = 0  # milliseconds to coalesce ordinary frames (0: send immediately)
         self._batch_lock = threading.Lock()
-        self._batch_deadline = None
-        self._batch_urgent = False
-        self._batch_rows = 0
-        self._batch_bytes = 0
+        self._urgent_seq = {}  # stream id -> highest queued urgent seq not yet acknowledged
+        self._held_streams = {}  # stream id -> [deadline, rows, bytes, last_seq]
         self.waiting = {}  # stream id -> [monotonic time to try again, wait]: held back by the server
         self.swept = time.monotonic()
         self.stop = threading.Event()
@@ -386,9 +386,9 @@ class Uploader:
         added = self.queue.add_reports(self.roles.get(link[0]), link[0], link[1] + 1, at, channel, reports)
         if added:
             self._queued(link[0], range(link[1] + 1, link[1] + added + 1), held=False)
-        link[1] += added
-        if added:
-            self._wake(urgent=True)
+            link[1] += added
+            self._mark_urgent(link[0], link[1])
+            self.queued.set()
 
     def connections(self, within=300):
         """Open game connections seen in the last `within` seconds (a closed one, as after
@@ -407,61 +407,118 @@ class Uploader:
 
     def add(self, ends, row):
         link = self.stream(ends)
+        seq = link[1] + 1
         side = "client" if row.get("client") else "server"
         urgent = (self.batch_ms <= 0 or link[1] == 0
                   or row.get("message_id") in self.flush[side])
         if not urgent:
-            self._hold(len(row.get("frame") or ""))
-        if self.queue.add(link[0], link[1] + 1, row):
-            link[1] += 1
-            self._queued(link[0], (link[1],), held=not urgent)
+            self._hold(link[0], seq, len(row.get("frame") or ""))
+        if self.queue.add(link[0], seq, row):
+            link[1] = seq
+            self._queued(link[0], (seq,), held=not urgent)
             if urgent:
-                self._wake(urgent=True)
-            else:
-                self.queued.set()
+                self._mark_urgent(link[0], seq)
+            self.queued.set()
 
-    def _hold(self, size=0):
-        """Arm the coalescing deadline BEFORE writing an ordinary row to the queue so the upload
-        thread can never observe the row without also observing its coalescing window."""
+    def _hold(self, stream_id, seq, size=0):
+        """Arm the stream's coalescing deadline BEFORE writing an ordinary row to the queue so the
+        upload thread can never observe the row without also observing its coalescing window."""
         now = time.monotonic()
         with self._batch_lock:
             if self.batch_ms <= 0:
-                self._batch_urgent = True
-                self._batch_deadline = None
+                self._held_streams.pop(stream_id, None)
                 return
-            self._batch_rows += 1
-            self._batch_bytes += size
-            if self._batch_rows >= BATCH_ROWS or self._batch_bytes >= BATCH_BYTES:
-                self._batch_urgent = True
-                self._batch_deadline = None
-                return
-            deadline = now + self.batch_ms / 1000.0
-            if self._batch_deadline is None or deadline < self._batch_deadline:
-                self._batch_deadline = deadline
+            item = self._held_streams.get(stream_id)
+            if item is None:
+                item = [now + self.batch_ms / 1000.0, 0, 0, seq]
+                self._held_streams[stream_id] = item
+            item[1] += 1
+            item[2] += size
+            if seq > item[3]:
+                item[3] = seq
+            if item[1] >= BATCH_ROWS or item[2] >= BATCH_BYTES:
+                item[0] = 0.0
 
-    def _wake(self, urgent=False):
-        """Wake the upload thread immediately (used for urgent frames and reports)."""
+    def _mark_urgent(self, stream_id, seq):
+        """Mark `stream_id` as having an urgent row up to `seq` that must bypass coalescing."""
         with self._batch_lock:
-            if urgent or self.batch_ms <= 0:
-                self._batch_urgent = True
-                self._batch_deadline = None
-        self.queued.set()
+            if seq > self._urgent_seq.get(stream_id, 0):
+                self._urgent_seq[stream_id] = seq
+
+    def _waiting_streams(self, now):
+        return {stream_id for stream_id, (until, _wait) in self.waiting.items() if until > now}
+
+    def _batch_state(self, now, skip=()):
+        """(urgent_snap {s: seq}, held_snap {s: last_seq}, unready_streams) for streams not in `skip`."""
+        if self.batch_ms <= 0 or self.failures or self.unanswered:
+            return {}, {}, set()
+        with self._batch_lock:
+            urgent = {s: seq for s, seq in self._urgent_seq.items() if s not in skip}
+            held = {}
+            unready = set()
+            for s, item in self._held_streams.items():
+                if s in skip or s in urgent:
+                    continue
+                held[s] = item[3]
+                if item[0] > now:
+                    unready.add(s)
+            return urgent, held, unready
+
+    def _is_unready(self, stream_id, now):
+        if self.batch_ms <= 0 or self.failures or self.unanswered:
+            return False
+        with self._batch_lock:
+            if stream_id in self._urgent_seq:
+                return False
+            item = self._held_streams.get(stream_id)
+            return item is not None and item[0] > now
+
+    def _has_urgent(self):
+        now = time.monotonic()
+        skip = self._waiting_streams(now)
+        with self._batch_lock:
+            return any(s not in skip for s in self._urgent_seq)
+
+    def _idle_wait(self):
+        """(seconds to wait for coalescing, whether a non-waiting stream is ready right now)."""
+        now = time.monotonic()
+        skip = self._waiting_streams(now)
+        if self.batch_ms <= 0 or self.failures or self.unanswered:
+            with self._batch_lock:
+                ready = any(s not in skip for s in self._urgent_seq) or any(s not in skip for s in self._held_streams)
+            return 0.0, ready
+        with self._batch_lock:
+            if any(s not in skip for s in self._urgent_seq):
+                return 0.0, True
+            soonest = None
+            for s, item in self._held_streams.items():
+                if s in skip:
+                    continue
+                left = item[0] - now
+                if left <= 0:
+                    return 0.0, True
+                if soonest is None or left < soonest:
+                    soonest = left
+            return (soonest or 0.0), False
 
     def _batch_wait(self):
         """Seconds left to wait for coalescing before sending, or 0 to send now."""
-        if self.batch_ms <= 0 or self.failures or self.unanswered:
-            return 0.0
-        with self._batch_lock:
-            if self._batch_urgent or self._batch_deadline is None:
-                return 0.0
-            return max(0.0, self._batch_deadline - time.monotonic())
+        wait, _ready = self._idle_wait()
+        return wait
 
-    def _batch_reset(self):
+    def _batch_acked(self, stream_id, cursor):
+        """Clear coalescing/urgent state for `stream_id` only once `cursor` reaches its queued rows."""
         with self._batch_lock:
-            self._batch_deadline = None
-            self._batch_urgent = False
-            self._batch_rows = 0
-            self._batch_bytes = 0
+            if self._urgent_seq.get(stream_id, 0) <= cursor:
+                self._urgent_seq.pop(stream_id, None)
+            item = self._held_streams.get(stream_id)
+            if item is not None and item[3] <= cursor:
+                self._held_streams.pop(stream_id, None)
+
+    def _batch_clear(self, stream_id):
+        with self._batch_lock:
+            self._urgent_seq.pop(stream_id, None)
+            self._held_streams.pop(stream_id, None)
 
     def _queued(self, stream_id, seqs, held=False):
         now = time.monotonic()
@@ -512,12 +569,32 @@ class Uploader:
         # After a stalled or broken try the next batch is half as large, down to SMALLEST_BATCH
         # halvings: what did not get through on a poor line is not sent again whole.
         shrink = min(self.failures, SMALLEST_BATCH)
-        batch = self.queue.batch({stream_id for stream_id, (until, _wait) in self.waiting.items() if until > now},
-                                 max_rows=MAX_ROWS >> shrink, max_bytes=MAX_BODY >> shrink)
-        if batch is None:
-            return False
-        if respect_batch and self._batch_wait() > 0:
-            return False
+        skip = self._waiting_streams(now)
+        if respect_batch:
+            urgent_snap, held_snap, unready = self._batch_state(now, skip)
+            while True:
+                batch = self.queue.batch(skip | unready, max_rows=MAX_ROWS >> shrink, max_bytes=MAX_BODY >> shrink,
+                                         prefer=urgent_snap)
+                if batch is None:
+                    # Clean only markers snapshotted before queue.batch() whose seq did not advance concurrently.
+                    with self._batch_lock:
+                        for s, seq in urgent_snap.items():
+                            if self._urgent_seq.get(s) == seq:
+                                self._urgent_seq.pop(s, None)
+                        for s, last_seq in held_snap.items():
+                            if s not in unready:
+                                item = self._held_streams.get(s)
+                                if item is not None and item[3] == last_seq:
+                                    self._held_streams.pop(s, None)
+                    return False
+                if self._is_unready(batch[0], time.monotonic()):
+                    unready.add(batch[0])
+                    continue
+                break
+        else:
+            batch = self.queue.batch(skip, max_rows=MAX_ROWS >> shrink, max_bytes=MAX_BODY >> shrink)
+            if batch is None:
+                return False
         stream_id, start, rows = batch
         if self.moved and hasattr(self.http, "close"):
             self.moved = False
@@ -565,6 +642,7 @@ class Uploader:
             # The server will never take this stream (a gap, invalid data): it would block the rest.
             self.dead.add(stream_id)
             self.waiting.pop(stream_id, None)
+            self._batch_clear(stream_id)
             self.log(event="stream_dropped", status=exc.code, reason=_error(exc),
                      rows=self.queue.drop(stream_id))
             return True
@@ -592,7 +670,7 @@ class Uploader:
         if type(result.get("batch_ms")) is int:
             self.batch_ms = max(0, min(MAX_BATCH_MS, result["batch_ms"]))
         self.whole = set(result.get("whole") or ())
-        self._batch_reset()
+        self._batch_acked(stream_id, result["cursor"])
         if result.get("rejected_tokens"):
             self.log(event="tokens_rejected", count=result["rejected_tokens"])
         return True
@@ -600,13 +678,6 @@ class Uploader:
     def run(self):
         last_error = None
         while not self.stop.is_set():
-            wait = self._batch_wait()
-            if wait > 0:
-                self.queued.clear()
-                wait = self._batch_wait()
-                if wait > 0:
-                    self.queued.wait(wait)
-                    continue
             try:
                 busy = self.upload_once(respect_batch=True)
                 last_error = None
@@ -647,12 +718,20 @@ class Uploader:
                 self.failures += 1
                 self.stop.wait(RETRY_AFTER[min(self.failures - 1, len(RETRY_AFTER) - 1)])
                 continue
-            if busy or last_error is not None:
-                self.stop.wait(0.1 if busy else 10)
-            elif self._batch_wait() > 0:
-                continue
-            elif self.queued.wait(1):  # the queue was empty: go as soon as a row comes
+            if busy:
+                if not self._has_urgent():
+                    self.stop.wait(0.1)
+            elif last_error is not None:
+                self.stop.wait(10)
+            else:
                 self.queued.clear()
+                wait, ready_now = self._idle_wait()
+                if ready_now:
+                    continue
+                if wait > 0:
+                    self.queued.wait(wait)
+                elif self.queued.wait(1):  # the queue was empty: go as soon as a row comes
+                    self.queued.clear()
         if hasattr(self.http, "close"):
             self.http.close()
 
