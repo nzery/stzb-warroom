@@ -4,6 +4,7 @@ and joining an alliance with an invitation code (which gives a token)."""
 import gzip
 import http.client
 import io
+import ipaddress
 import json
 import os
 import re
@@ -11,11 +12,12 @@ import socket
 import ssl
 import struct
 import sys
+import threading
 import time
 from pathlib import Path
 from urllib import request
 from urllib.error import HTTPError
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from . import __version__
 
@@ -88,6 +90,121 @@ def tls_context(cafile=None):
     return context
 
 
+# Public DNS-over-HTTPS fallbacks used only when the system resolver fails or returns an address
+# that cannot finish the TLS handshake for the requested host (e.g. ISP DNS hijacking).
+DOH_SERVERS = (
+    ("https://223.5.5.5/resolve?name={host}&type=A", {}),
+    ("https://doh.pub/dns-query?name={host}&type=A", {"Accept": "application/dns-json"}),
+)
+DOH_TIMEOUT = 4
+DOH_TTL_MIN = 300
+DOH_TTL_MAX = 1800
+DOH_COOLDOWN = 60
+_SKIP_DOH_SUFFIXES = (".localhost", ".local", ".internal", ".test", ".invalid", ".example", ".lan")
+_doh_lock = threading.Lock()
+_doh_cache = {}  # host -> (ips_tuple, expires_at)
+_doh_queried = {}  # host -> next_query_at
+_doh_opener = None
+
+
+def _can_doh(host):
+    if not host or "." not in host:
+        return False
+    low = host.lower().rstrip(".")
+    if low == "localhost" or low.endswith(_SKIP_DOH_SUFFIXES):
+        return False
+    try:
+        ipaddress.ip_address(low)
+        return False
+    except ValueError:
+        return True
+
+
+def _get_doh_opener():
+    global _doh_opener
+    if _doh_opener is None:
+        opener = request.build_opener(request.ProxyHandler({}),
+                                      request.HTTPSHandler(context=ssl.create_default_context()))
+        opener.addheaders = list(CLIENT_HEADERS)
+        _doh_opener = opener
+    return _doh_opener
+
+
+def doh_cached(host):
+    """Cached DoH addresses for `host` after a previous fallback succeeded, or ()."""
+    key = host.lower().rstrip(".")
+    now = time.monotonic()
+    with _doh_lock:
+        entry = _doh_cache.get(key)
+        if not entry:
+            return ()
+        ips, expires = entry
+        if now >= expires:
+            _doh_cache.pop(key, None)
+            return ()
+        return ips
+
+
+def doh_remember(host, ips, ttl=DOH_TTL_MIN):
+    key = host.lower().rstrip(".")
+    span = max(DOH_TTL_MIN, min(DOH_TTL_MAX, int(ttl or DOH_TTL_MIN)))
+    with _doh_lock:
+        _doh_cache[key] = (tuple(ips), time.monotonic() + span)
+
+
+def doh_clear(host):
+    key = host.lower().rstrip(".")
+    with _doh_lock:
+        _doh_cache.pop(key, None)
+
+
+def _query_doh(host):
+    """Ask DOH_SERVERS for global IPv4 A records of `host` -> (ips_tuple, ttl)."""
+    encoded = quote(host, safe="")
+    opener = _get_doh_opener()
+    for template, headers in DOH_SERVERS:
+        req = request.Request(template.format(host=encoded), headers=headers)
+        try:
+            with opener.open(req, timeout=DOH_TIMEOUT) as response:
+                data = json.load(response)
+        except (OSError, ValueError, http.client.HTTPException):
+            continue
+        if not isinstance(data, dict) or data.get("Status") != 0:
+            continue
+        ips, ttls = [], []
+        for answer in data.get("Answer") or ():
+            if not isinstance(answer, dict) or answer.get("type") != 1:
+                continue
+            raw = str(answer.get("data") or "").strip()
+            try:
+                addr = ipaddress.ip_address(raw)
+            except ValueError:
+                continue
+            if addr.version == 4 and addr.is_global and not addr.is_multicast and raw not in ips:
+                ips.append(raw)
+                try:
+                    ttls.append(int(answer.get("TTL", DOH_TTL_MIN)))
+                except (TypeError, ValueError):
+                    pass
+        if ips:
+            ttl = min(ttls) if ttls else DOH_TTL_MIN
+            return tuple(ips), max(DOH_TTL_MIN, min(DOH_TTL_MAX, ttl))
+    return (), DOH_TTL_MIN
+
+
+def doh_resolve(host, force=False):
+    """Resolve `host` via DoH with per-host rate limiting -> (ips_tuple, ttl)."""
+    if not _can_doh(host):
+        return (), DOH_TTL_MIN
+    key = host.lower().rstrip(".")
+    now = time.monotonic()
+    with _doh_lock:
+        if not force and now < _doh_queried.get(key, 0.0):
+            return (), DOH_TTL_MIN
+        _doh_queried[key] = now + DOH_COOLDOWN
+    return _query_doh(key)
+
+
 def packaged():
     """What the Windows package was built with: config.json beside the exe ({"server", "site"})."""
     if not getattr(sys, "frozen", False):
@@ -153,7 +270,7 @@ class Server:
             raise SystemExit("server must be an HTTPS origin (or loopback HTTP)")
         self.origin = origin.rstrip("/")
         self.context = tls_context(ca)
-        self.opener = request.build_opener(request.ProxyHandler({}), request.HTTPSHandler(context=self.context))
+        self.opener = request.build_opener(request.ProxyHandler({}), _ResolvingHTTPSHandler(context=self.context))
         self.opener.addheaders = list(CLIENT_HEADERS)
         self.outdated = None  # called when the server answers 426: it no longer serves this version
 
@@ -214,22 +331,80 @@ class ConnectTimeout(TimeoutError):
     """No answer to the TCP handshake within Connection.CONNECT seconds."""
 
 
+def _dial_tcp(target, port, connect_timeout, timeout):
+    try:
+        sock = socket.create_connection((target, port), connect_timeout)
+    except TimeoutError as exc:
+        raise ConnectTimeout(f"no answer to connect within {connect_timeout} s") from exc
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    sock.settimeout(timeout)
+    return sock
+
+
+def _dial_https(target, port, server_hostname, context, connect_timeout, timeout):
+    sock = _dial_tcp(target, port, connect_timeout, timeout)
+    try:
+        return context.wrap_socket(sock, server_hostname=server_hostname)
+    except BaseException:
+        sock.close()
+        raise
+
+
+def connect_https(host, port, context, connect_timeout, timeout):
+    """Open a TCP+TLS socket to `(host, port)`, falling back to DoH when the system resolver fails
+    or points to a hijacked address. Always verifies the certificate against `host`."""
+    cached = doh_cached(host) if _can_doh(host) else ()
+    for ip in cached:
+        try:
+            return _dial_https(ip, port, host, context, connect_timeout, timeout)
+        except OSError:
+            continue
+    if cached:
+        doh_clear(host)
+    try:
+        return _dial_https(host, port, host, context, connect_timeout, timeout)
+    except OSError as first_exc:
+        if not _can_doh(host):
+            raise
+        ips, ttl = doh_resolve(host, force=bool(cached))
+        for ip in ips:
+            try:
+                sock = _dial_https(ip, port, host, context, connect_timeout, timeout)
+            except OSError:
+                continue
+            doh_remember(host, (ip, *(other for other in ips if other != ip)), ttl)
+            return sock
+        raise first_exc
+
+
 class _Quick:
     """http.client connections whose TCP handshake has its own short limit (Connection.CONNECT)."""
 
     def connect(self):
-        try:
-            self.sock = socket.create_connection((self.host, self.port), self.connect_timeout)
-        except TimeoutError as exc:
-            raise ConnectTimeout(f"no answer to connect within {self.connect_timeout} s") from exc
-        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        self.sock.settimeout(self.timeout)
         if isinstance(self, http.client.HTTPSConnection):
-            self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)
+            self.sock = connect_https(self.host, self.port, self._context, self.connect_timeout, self.timeout)
+        else:
+            self.sock = _dial_tcp(self.host, self.port, self.connect_timeout, self.timeout)
 
 
 class _QuickHTTPS(_Quick, http.client.HTTPSConnection):
     pass
+
+
+class _ResolvingHTTPSConnection(_QuickHTTPS):
+    """HTTPSConnection for urllib with a short TCP connect limit and DoH fallback."""
+
+    CONNECT = 5
+
+    def __init__(self, host, port=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, **kwargs):
+        super().__init__(host, port, timeout=timeout, **kwargs)
+        self.connect_timeout = (self.CONNECT if timeout is socket._GLOBAL_DEFAULT_TIMEOUT or timeout is None
+                                else min(self.CONNECT, timeout))
+
+
+class _ResolvingHTTPSHandler(request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_ResolvingHTTPSConnection, req, context=self._context)
 
 
 class _QuickHTTP(_Quick, http.client.HTTPConnection):

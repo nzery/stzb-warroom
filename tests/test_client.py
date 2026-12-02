@@ -1367,3 +1367,153 @@ class JoinTests(unittest.TestCase):
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             add_to_file(folder / "90-stzb.conf", self.TOKEN)
             self.assertEqual((folder / "90-stzb.conf").read_text(), f"ST_CLIENT_TOKEN={self.TOKEN}\n")
+
+
+class DohFallbackTests(unittest.TestCase):
+    def setUp(self):
+        api._doh_cache.clear()
+        api._doh_queried.clear()
+
+    def tearDown(self):
+        api._doh_cache.clear()
+        api._doh_queried.clear()
+
+    def test_can_doh_skips_literals_and_reserved_domains(self):
+        for host in ("", "localhost", "a.localhost", "box.local", "api.example.test", "127.0.0.1", "1.2.3.4", "::1"):
+            self.assertFalse(api._can_doh(host), host)
+        self.assertTrue(api._can_doh("api.example.com"))
+
+    def test_query_doh_filters_non_global_records_and_falls_over_between_resolvers(self):
+        calls = []
+
+        class FakeResp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                self.close()
+
+        class FakeOpener:
+            def open(self, req, timeout=0):
+                calls.append((req.full_url, timeout))
+                if len(calls) == 1:
+                    raise OSError("first resolver unreachable")
+                body = json.dumps({
+                    "Status": 0,
+                    "Answer": [
+                        {"type": 5, "TTL": 60, "data": "alias.example.com."},
+                        {"type": 1, "TTL": 60, "data": "127.0.0.1"},
+                        {"type": 1, "TTL": 60, "data": "10.0.0.1"},
+                        {"type": 1, "TTL": 120, "data": "1.2.3.4"},
+                        {"type": 1, "TTL": 600, "data": "1.2.3.5"},
+                    ],
+                }).encode()
+                return FakeResp(body)
+
+        with unittest.mock.patch.object(api, "_get_doh_opener", return_value=FakeOpener()):
+            ips, ttl = api._query_doh("api.example.com")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(ips, ("1.2.3.4", "1.2.3.5"))
+        self.assertEqual(ttl, api.DOH_TTL_MIN)  # 120 clamped up to DOH_TTL_MIN
+
+    def test_connect_https_falls_back_to_doh_on_hijacked_dns_and_caches(self):
+        import ssl
+
+        class FakeSock:
+            def __init__(self, target):
+                self.target = target
+                self.closed = False
+
+            def setsockopt(self, *_a):
+                pass
+
+            def settimeout(self, _t):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        class FakeContext:
+            def __init__(self):
+                self.wrapped = []
+
+            def wrap_socket(self, sock, server_hostname=None):
+                self.wrapped.append((sock.target, server_hostname))
+                if sock.target == "api.example.com":
+                    raise ssl.SSLCertVerificationError("hijacked cert")
+                return sock
+
+        dialed = []
+
+        def fake_create(addr, timeout):
+            dialed.append((addr, timeout))
+            return FakeSock(addr[0])
+
+        ctx = FakeContext()
+        with unittest.mock.patch("socket.create_connection", side_effect=fake_create), \
+                unittest.mock.patch.object(api, "_query_doh", return_value=(("1.2.3.4",), 600)) as queried:
+            sock1 = api.connect_https("api.example.com", 443, ctx, 2, 10)
+            sock2 = api.connect_https("api.example.com", 443, ctx, 2, 10)
+
+        self.assertEqual(sock1.target, "1.2.3.4")
+        self.assertEqual(sock2.target, "1.2.3.4")
+        self.assertEqual(queried.call_count, 1)
+        # First call tried system DNS then fell back to DoH IP; second used cache directly.
+        self.assertEqual([addr[0] for addr, _ in dialed], ["api.example.com", "1.2.3.4", "1.2.3.4"])
+        # TLS verification always checks the original hostname, even when dialing the IP.
+        self.assertEqual(ctx.wrapped, [
+            ("api.example.com", "api.example.com"),
+            ("1.2.3.4", "api.example.com"),
+            ("1.2.3.4", "api.example.com"),
+        ])
+
+    def test_stale_doh_cache_is_evicted_and_refreshed(self):
+        class FakeSock:
+            def __init__(self, target):
+                self.target = target
+
+            def setsockopt(self, *_a):
+                pass
+
+            def settimeout(self, _t):
+                pass
+
+            def close(self):
+                pass
+
+        class FakeContext:
+            def wrap_socket(self, sock, server_hostname=None):
+                return sock
+
+        api.doh_remember("api.example.com", ("1.2.3.4",), 600)
+        dialed = []
+
+        def fake_create(addr, timeout):
+            dialed.append(addr[0])
+            if addr[0] in ("1.2.3.4", "api.example.com"):
+                raise OSError("unreachable")
+            return FakeSock(addr[0])
+
+        with unittest.mock.patch("socket.create_connection", side_effect=fake_create), \
+                unittest.mock.patch.object(api, "_query_doh", return_value=(("1.2.3.5",), 600)) as queried:
+            sock = api.connect_https("api.example.com", 443, FakeContext(), 2, 10)
+
+        self.assertEqual(sock.target, "1.2.3.5")
+        self.assertEqual(dialed, ["1.2.3.4", "api.example.com", "1.2.3.5"])
+        self.assertEqual(queried.call_count, 1)
+        self.assertEqual(api.doh_cached("api.example.com"), ("1.2.3.5",))
+
+    def test_doh_failure_preserves_original_connect_timeout(self):
+        class FakeContext:
+            def wrap_socket(self, sock, server_hostname=None):
+                return sock
+
+        with unittest.mock.patch("socket.create_connection", side_effect=TimeoutError("timed out")), \
+                unittest.mock.patch.object(api, "_query_doh", return_value=((), 300)):
+            with self.assertRaises(api.ConnectTimeout):
+                api.connect_https("api.example.com", 443, FakeContext(), 2, 10)
+        self.assertEqual(api.doh_cached("api.example.com"), ())
+
+    def test_server_opener_uses_resolving_https_handler(self):
+        server = api.Server("https://example.test")
+        self.assertTrue(any(isinstance(h, api._ResolvingHTTPSHandler) for h in server.opener.handlers))

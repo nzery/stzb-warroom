@@ -28,7 +28,7 @@ import uuid
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
-from .api import CLIENT_HEADERS, tls_context
+from .api import CLIENT_HEADERS, doh_cached, doh_clear, doh_remember, doh_resolve, tls_context
 from .capture import GAME_PORT
 from .frames import CLIENT_HEADER, Direction, is_game
 
@@ -235,6 +235,42 @@ def _mask(data, key):
     return (int.from_bytes(data, "big") ^ int.from_bytes(pad, "big")).to_bytes(size, "big")
 
 
+def _dial_ws(host, port, secure, timeout):
+    if not secure:
+        return socket.create_connection((host, port), timeout=timeout)
+    context = tls_context()
+    context.set_alpn_protocols(["http/1.1"])  # no WebSocket over HTTP/2 at the relay
+
+    def dial(target):
+        raw = socket.create_connection((target, port), timeout=timeout)
+        try:
+            return TLS(raw, context, host)
+        except BaseException:
+            raw.close()
+            raise
+
+    cached = doh_cached(host)
+    for ip in cached:
+        try:
+            return dial(ip)
+        except OSError:
+            continue
+    if cached:
+        doh_clear(host)
+    try:
+        return dial(host)
+    except OSError as first_exc:
+        ips, ttl = doh_resolve(host, force=bool(cached))
+        for ip in ips:
+            try:
+                sock = dial(ip)
+            except OSError:
+                continue
+            doh_remember(host, (ip, *(other for other in ips if other != ip)), ttl)
+            return sock
+        raise first_exc
+
+
 class WebSocket:
     """The client end of a WebSocket over TLS. One thread reads; sending takes a lock."""
 
@@ -242,12 +278,11 @@ class WebSocket:
         parts = urlsplit(url)
         secure = parts.scheme in ("https", "wss")
         host, port = parts.hostname, parts.port or (443 if secure else 80)
-        sock = socket.create_connection((host, port), timeout=timeout)
         try:
-            if secure:
-                context = tls_context()
-                context.set_alpn_protocols(["http/1.1"])  # no WebSocket over HTTP/2 at the relay
-                sock = TLS(sock, context, host)
+            sock = _dial_ws(host, port, secure, timeout)
+        except ssl.SSLError as exc:
+            raise ConnectionError(f"TLS: {exc}") from None
+        try:
             key = base64.b64encode(os.urandom(16)).decode("ascii")
             lines = [f"GET {parts.path} HTTP/1.1", f"Host: {parts.netloc}", "Upgrade: websocket",
                      "Connection: Upgrade", f"Sec-WebSocket-Key: {key}", "Sec-WebSocket-Version: 13"]
