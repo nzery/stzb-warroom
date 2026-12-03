@@ -786,7 +786,7 @@ function renderAccounts(d) {
     else if (a.state === 'invalid') problem = '<div class="account-problem">服务器不认这个 Token（可能复制错了，或已被管理员停用）。这个账号的数据不会上传。请找管理员要正确的 Token，删掉这个后重新添加。</div>';
     else if (a.state === 'pending' && a.pending) problem = `<div class="account-problem warn"><b>${esc(a.pending.title)}</b><br>${esc(a.pending.text)}</div>`;
     else if (a.state === 'pending') problem = '<div class="account-problem warn">这个账号正在等待确认，通过后自动开始接收通知和推送。</div>';
-    else if (a.state === 'no_role') problem = '<div class="account-problem warn">还没收到这个账号的游戏登录。' + LOGIN_STEPS + '。</div>';
+    else if (a.state === 'no_role') problem = '<div class="account-problem warn">还没收到这个账号的游戏登录。' + LOGIN_STEPS + '。若只是切同一网易账号下的其他角色，无需新建账号，直接登录即可自动共用原账号。</div>';
     // A new device of this account asks whether it is the player's (the server's words, 2026-11-12).
     // A new computer joining may be an internet cafe's (the server's `temp`): 是我，临时用.
     if (a.confirm) problem = `<div class="account-problem warn"><b>${esc(a.confirm.title)}</b><br>${esc(a.confirm.text)}
@@ -807,7 +807,8 @@ function renderAccounts(d) {
             data-confirm="停用这台电脑？那台电脑上的本程序马上不能再用这个账号。">停用</button>` : ''}</div>`).join('')}</div>` : '';
     const temporary = a.computer && a.computer.kind === 'temp'
       ? '<div class="account-problem warn">这是临时电脑：关掉本程序时自动删除这个账号，12 小时不用也会自动失效。</div>' : '';
-    const facts = [role ? role.split(' · ').slice(1).join(' · ') : '还没有角色信息', a.name, `<span class="token-text">${esc(a.token)}</span>`]
+    const roleCount = Array.isArray(a.roles) && a.roles.length > 1 ? `同一网易账号共 ${a.roles.length} 个角色共用（当前显示最近登录）` : '';
+    const facts = [role ? role.split(' · ').slice(1).join(' · ') : '还没有角色信息', roleCount, a.name, `<span class="token-text">${esc(a.token)}</span>`]
       .filter(Boolean).map((f, i, all) => (i === all.length - 1 ? f : esc(f))).join(' · ');
     const localNotify = a.state !== 'invalid'
       ? `<div class="account-notify" title="关掉后只在这台电脑静默，抓包上报、手机中转和手机推送不受影响"><span>本机通知</span><label class="switch"><input type="checkbox" data-local-notify="${index}"${a.local_notify !== false ? ' checked' : ''}><span></span></label></div>`
