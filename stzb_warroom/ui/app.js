@@ -295,9 +295,9 @@ function render() {
   renderAccounts(d);
   renderPrefs(d);
   if (PERSONAL.has(S.page)) {
-    // Opened before the accounts were known, or its account changed: read it now.
-    const view = S.personal[S.page], account = personalAccount();
-    if (account && personalAsked(view) && !view.loading && !view.error && view.role !== account.a.role.id) loadPersonal(S.page);
+    // Opened before the accounts were known, or its selected role changed: read it now.
+    const view = S.personal[S.page], choice = personalRoleChoice();
+    if (choice && personalAsked(view) && !view.loading && !view.error && view.role !== choice.roleId) loadPersonal(S.page);
     else renderPersonal(S.page);
   }
   if (S.page === 'phone') renderPhone(d);
@@ -1978,8 +1978,8 @@ function show(page) {
   if (page === 'chat') { S.chat.bottom = true; S.chat.key = ''; render(); $('chat-text').focus(); }
   // Shown as it was left; read only when a name was asked for another account meanwhile.
   if (PERSONAL.has(page)) {
-    const view = S.personal[page], account = personalAccount();
-    if (account && personalAsked(view) && !view.loading && view.role !== account.a.role.id) loadPersonal(page);
+    const view = S.personal[page], choice = personalRoleChoice();
+    if (choice && personalAsked(view) && !view.loading && view.role !== choice.roleId) loadPersonal(page);
   }
 }
 
