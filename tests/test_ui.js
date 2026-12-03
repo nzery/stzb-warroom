@@ -360,7 +360,7 @@ async function main() {
   assert.ok(noticeHtml.indexOf('乙点开') < noticeHtml.indexOf('其他通知') && noticeHtml.indexOf('其他通知') < noticeHtml.indexOf('甲点开'), noticeHtml);
   // settings & checks reflect built-in Windows PktMon capture cleanly without requiring Wireshark
   vm.runInContext(`renderSettings({ server: 'https://api.example', settings: { autostart: false, autostart_available: false,
-    keep_running: true, dumpcap: null, dumpcap_picked: null, pktmon: true, capture_mode: 'pktmon', state_dir: 'C:\\\\data', windows: true } });
+    keep_running: true, dumpcap: null, dumpcap_picked: null, pktmon: true, capture_mode: 'pktmon', windows: true } });
     renderChecks({ server: 'https://api.example', tokens: [{ token: 'sta_…1234', state: 'ok' }],
       settings: { dumpcap: null, pktmon: true, capture_mode: 'pktmon' }, capture: { state: 'running', backend: 'pktmon' }, stats: { connections: 1 } });`, context);
   assert.ok(nodes.get('capture-mode').textContent.includes('Windows 内置抓包'));
@@ -403,6 +403,9 @@ async function main() {
   assert.ok(multiPhone.includes('data-bark-copy="1" data-source="0"') && multiPhone.includes('直接共用「甲」的安卓推送'), multiPhone);
   assert.ok(multiPhone.includes('同一台电脑的多个账号共用一个手机节点即可'), multiPhone);
   assert.equal(nodes.has('server-origin'), false, 'settings must not expose API server URL');
+  assert.equal(nodes.has('state-dir'), false, 'settings must not expose data folder path');
+  assert.equal(nodes.has('open-folder'), false, 'settings must not expose open data folder button');
+  assert.equal(html.includes('数据文件夹'), false, 'settings HTML must not contain data folder section');
   vm.runInContext(`
     renderChecks({
       tokens: [{ token: 'sta_…1111', state: 'ok', role: { id: 101, label: '甲' } }],

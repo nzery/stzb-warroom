@@ -1476,7 +1476,6 @@ function renderSettings(d) {
     : s.pktmon ? '未安装（当前使用 Windows 内置抓包，无需安装）' : '没有找到，请安装 Wireshark 或手动选择';
   $('forget-dumpcap').classList.toggle('hidden', !s.dumpcap_picked);
   $('pick-dumpcap').disabled = !s.windows;
-  $('state-dir').textContent = s.state_dir;
 }
 
 function renderChecks(d) {
@@ -2136,7 +2135,6 @@ $('pick-dumpcap').addEventListener('click', (e) => withBusy(e.currentTarget, '�
 }).catch(() => {}));
 $('forget-dumpcap').addEventListener('click', () => act('forget_dumpcap').catch(() => {}));
 $('install-wireshark').addEventListener('click', () => act('open_installer').then(() => toast(MESSAGES.open_installer)).catch(() => {}));
-$('open-folder').addEventListener('click', () => act('open_folder').catch(() => {}));
 $('check-update').addEventListener('click', (e) => withBusy(e.currentTarget, '检查中', async () => {
   const result = await act('check_update');
   toast(result.newer ? `有新版本 ${result.latest}` : `已经是最新版本（${S.data.app_version}）`);

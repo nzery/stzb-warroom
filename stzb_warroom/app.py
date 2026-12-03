@@ -253,7 +253,7 @@ class App:
                              "dumpcap": self.find_dumpcap()[0], "dumpcap_picked": self._picked(),
                              "pktmon": bool(self.find_pktmon()), "capture_mode": capture_mode,
                              "in_temp_dir": winsys.running_from_temp(),
-                             "state_dir": str(self.state_dir), "windows": winsys.WINDOWS},
+                             "windows": winsys.WINDOWS},
                 "update": update,
                 "load_failed": self.load_failed,
                 "updated": self._updated(),

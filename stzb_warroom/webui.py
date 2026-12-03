@@ -543,7 +543,6 @@ class Window(ThreadingHTTPServer):
             "chat_use": lambda: app.use_chat(int(index)),
             "pick_dumpcap": app.pick_dumpcap,
             "forget_dumpcap": app.forget_dumpcap,
-            "open_folder": lambda: winsys.open_folder(app.state_dir),
             "check_update": app.check_update,
             "restart_for_update": lambda: self.restart_for_update(),
             "defer_update": app.defer_update,

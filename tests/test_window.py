@@ -340,6 +340,7 @@ class AppTests(unittest.TestCase):
             self.assertNotIn(token, text)
         self.assertNotIn("example.test", text)
         self.assertNotIn("server", snapshot)
+        self.assertNotIn("state_dir", snapshot["settings"])
 
     def test_a_new_launch_numbers_notices_past_the_last_one(self):
         # 2026-10-16 user: after the program restarted no notice showed. The page keeps "cleared up
@@ -1281,7 +1282,7 @@ class PageServerTests(unittest.TestCase):
     def test_malformed_actions_and_cursors_return_errors(self):
         headers = {**self.cookie(), "Content-Type": "application/json",
                    "Origin": f"http://127.0.0.1:{self.port}"}
-        for body in ({"action": []}, {"action": "remove_token"},
+        for body in ({"action": []}, {"action": "open_folder"}, {"action": "remove_token"},
                      {"action": "remove_token", "index": -1},
                      {"action": "remove_token", "index": 3},
                      {"action": "remove_token", "index": False}):
