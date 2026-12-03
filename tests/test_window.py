@@ -479,21 +479,42 @@ class AppTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "没有这个账号"):
             app.personal(5, "players")
 
-    def test_the_players_export_is_saved_in_downloads(self):
+    def test_the_players_export_lets_the_user_pick_where_to_save(self):
         app = self.app(saved=GOOD)
         with tempfile.TemporaryDirectory() as home, unittest.mock.patch("pathlib.Path.home", lambda: Path(home)), \
                 unittest.mock.patch("stzb_warroom.app.winsys.open_folder") as opened:
-            (Path(home) / "Downloads").mkdir()
-            first = app.export_players(0)
-            again = app.export_players(0)
+            chosen_dir = Path(home) / "MyExports"
+            chosen_dir.mkdir()
+            picked_path = chosen_dir / "自定义名单"  # missing .xlsx suffix should be appended automatically
+            with unittest.mock.patch("stzb_warroom.app.winsys.save_file", return_value=str(picked_path)) as saver:
+                first = app.export_players(0)
             self.assertEqual(self.server.calls[-1][:3], ("GET", "/v1/client/personal/export", GOOD))
-            self.assertEqual(Path(first["path"]).name, "率土战局-敌对玩家-风_云.xlsx")  # no folder from the name
-            self.assertEqual(Path(again["path"]).name, "率土战局-敌对玩家-风_云 (2).xlsx")  # nothing overwritten
+            self.assertEqual(saver.call_args.args[1], "率土战局-敌对玩家-风_云.xlsx")  # sanitized filename
+            self.assertEqual(Path(first["path"]), chosen_dir / "自定义名单.xlsx")
             self.assertEqual(Path(first["path"]).read_bytes(), b"PK\x05\x06")
             self.assertEqual(first["players"], 3)
-            opened.assert_called_with(Path(home) / "Downloads")
-            app.export(0, "attendance")  # 导出考勤表
+            self.assertEqual(app.settings.get("export_dir"), str(chosen_dir))
+            opened.assert_called_with(chosen_dir)
+
+            # Next export remembers the user's chosen directory and handles cancellation cleanly.
+            opened.reset_mock()
+            with unittest.mock.patch("stzb_warroom.app.winsys.save_file", return_value=None) as saver:
+                cancelled = app.export(0, "attendance")
             self.assertEqual(self.server.calls[-1][:2], ("GET", "/v1/client/personal/export?kind=attendance"))
+            self.assertEqual(saver.call_args.kwargs["initial_dir"], chosen_dir)
+            self.assertEqual(cancelled, {"cancelled": True})
+            opened.assert_not_called()
+
+            # Saved export_dir pointing inside state_dir is ignored so the dialog never opens the data folder.
+            app.settings["export_dir"] = str(app.state_dir)
+            (Path(home) / "Downloads").mkdir()
+            with unittest.mock.patch("stzb_warroom.app.winsys.save_file", side_effect=FileNotFoundError) as saver:
+                fallback1 = app.export_players(0)
+                fallback2 = app.export_players(0)
+            self.assertEqual(saver.call_args.kwargs["initial_dir"], Path(home) / "Downloads")
+            self.assertEqual(Path(fallback1["path"]).name, "率土战局-敌对玩家-风_云.xlsx")
+            self.assertEqual(Path(fallback2["path"]).name, "率土战局-敌对玩家-风_云 (2).xlsx")
+
             with self.assertRaisesRegex(ValueError, "不支持"):
                 app.export(0, "../x")
 

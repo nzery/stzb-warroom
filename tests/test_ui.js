@@ -406,6 +406,7 @@ async function main() {
   assert.equal(nodes.has('state-dir'), false, 'settings must not expose data folder path');
   assert.equal(nodes.has('open-folder'), false, 'settings must not expose open data folder button');
   assert.equal(html.includes('数据文件夹'), false, 'settings HTML must not contain data folder section');
+  assert.equal(vm.runInContext(`PAGES.settings[1].includes('数据')`, context), false, 'settings subtitle must not mention data');
   vm.runInContext(`
     renderChecks({
       tokens: [{ token: 'sta_…1111', state: 'ok', role: { id: 101, label: '甲' } }],

@@ -74,7 +74,7 @@ const PAGES = {
   prefs: ['提醒设置', '自定义要收哪些通知和手机推送'],
   phone: ['手机', '绑定手机推送，或用手机玩游戏'],
   accounts: ['账号', '管理你的游戏账号'],
-  settings: ['设置', '启动方式、网络组件与数据'],
+  settings: ['设置', '外观、运行方式与网络组件'],
   diagnostics: ['诊断', '检查运行环境，查看运行日志'],
   about: ['关于', ''],
 };
@@ -941,7 +941,7 @@ function renderPersonal(page) {
   const box2 = search ? `<form class="inline-form vsearch" data-psearch="${esc(search.key)}"><input type="text" autocomplete="off" spellcheck="false"
     maxlength="40" value="${esc(view.query[search.key] ?? search.value ?? '')}" placeholder="${esc(search.placeholder || '')}">
     <button class="btn primary" type="submit"${view.loading ? ' disabled' : ''}>查询</button></form>` : '';
-  // The exports the server offers (导出玩家信息, 导出考勤表): Excel files saved in Downloads.
+  // The exports the server offers (导出玩家信息, 导出考勤表): Excel files saved where the user picks.
   if (page === 'players' && Array.isArray(d?.exports)) store.set('personalExports', d.exports);
   const exports = page !== 'players' ? [] : (Array.isArray(d?.exports) ? d.exports : null) || store.get('personalExports', null) || PERSONAL_EXPORTS;
   const exportBtn = exports.map((e) => `<button class="btn small" data-pexport="${esc(e.kind)}"${S.exporting ? ' disabled' : ''}>${
@@ -969,6 +969,7 @@ async function exportFile(page, kind) {
   renderPersonal(page);
   try {
     const done = await act('export', { index: account.index, kind }, { quiet: true });
+    if (done && done.cancelled) return;
     const who = kind === 'attendance' ? '名成员' : '名玩家';
     toast(`已导出${done.players != null ? ` ${done.players} ${who}` : ''}，保存在：${done.path}`);
   } catch (error) {

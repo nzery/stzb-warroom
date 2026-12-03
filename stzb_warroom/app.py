@@ -870,10 +870,26 @@ class App:
     def export_players(self, index):
         return self.export(index, "players")
 
+    def _export_initial_dir(self):
+        """Default folder for the export save dialog: last user-chosen folder (never state_dir), else Desktop/Downloads/home."""
+        state_resolved = self.state_dir.resolve()
+        saved = self.settings.get("export_dir")
+        if isinstance(saved, str) and saved.strip():
+            candidate = Path(saved)
+            try:
+                if candidate.is_dir() and not candidate.resolve().is_relative_to(state_resolved):
+                    return candidate
+            except OSError:
+                pass
+        for folder in (Path.home() / "Desktop", Path.home() / "Downloads", Path.home()):
+            if folder.is_dir():
+                return folder
+        return Path.home()
+
     def export(self, index, kind="players"):
         """The 查询 page's exports: 导出玩家信息 (the enemy players of our alliance's reports this season),
-        导出考勤表 (`kind` attendance: the alliance's siege attendance), the server's workbook saved in
-        Downloads, the folder opened -> {"path", "players"}."""
+        导出考勤表 (`kind` attendance: the alliance's siege attendance), letting the user choose where to
+        save the workbook -> {"path", "players"} or {"cancelled": True}."""
         token = self._token(index)
         if kind not in self.EXPORTS:
             raise ValueError("不支持的导出")
@@ -896,17 +912,37 @@ class App:
                        for ch in str(value.get("filename") or self.EXPORTS[kind]))[:120]
         if not name.lower().endswith(".xlsx"):
             name += ".xlsx"
-        folder = Path.home() / "Downloads"
-        if not folder.is_dir():
-            folder = Path.home()
-        path = folder / name
-        stem, number = path.stem, 1
-        while path.exists():
-            number += 1
-            path = folder / f"{stem} ({number}).xlsx"
-        path.write_bytes(data)
+        initial_dir = self._export_initial_dir()
         try:
-            winsys.open_folder(folder)
+            chosen = winsys.save_file("选择保存位置", name, ("Excel 工作簿", "*.xlsx"),
+                                      initial_dir=initial_dir, default_ext="xlsx")
+        except FileNotFoundError:
+            path = initial_dir / name
+            stem, number = path.stem, 1
+            while path.exists():
+                number += 1
+                path = initial_dir / f"{stem} ({number}).xlsx"
+        except OSError as exc:
+            raise ValueError(f"无法打开保存对话框：{exc}")
+        else:
+            if not chosen:
+                return {"cancelled": True}
+            path = Path(chosen)
+            if not path.suffix:
+                path = path.with_suffix(".xlsx")
+        try:
+            path.write_bytes(data)
+        except OSError as exc:
+            raise ValueError(f"保存失败：{exc}")
+        try:
+            if not path.parent.resolve().is_relative_to(self.state_dir.resolve()):
+                with self.lock:
+                    self.settings["export_dir"] = str(path.parent)
+                    self._write_settings()
+        except OSError:
+            pass
+        try:
+            winsys.open_folder(path.parent)
         except OSError:
             pass
         return {"path": str(path), "players": value.get("players")}

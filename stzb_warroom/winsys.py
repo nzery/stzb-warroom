@@ -346,13 +346,7 @@ def open_folder(path):
         subprocess.Popen(["xdg-open", str(path)])
 
 
-def pick_file(title, pattern):
-    """A path chosen in Windows' open dialog, or None (cancelled, or not Windows).
-
-    `pattern`: (description, "dumpcap.exe") of the files shown.
-    """
-    if not WINDOWS:
-        return None
+def _open_file_name_struct():
     import ctypes
     from ctypes import wintypes
 
@@ -370,6 +364,20 @@ def pick_file(title, pattern):
                     ("pvReserved", ctypes.c_void_p), ("dwReserved", wintypes.DWORD),
                     ("FlagsEx", wintypes.DWORD)]
 
+    return OpenFileName
+
+
+def pick_file(title, pattern):
+    """A path chosen in Windows' open dialog, or None (cancelled, or not Windows).
+
+    `pattern`: (description, "dumpcap.exe") of the files shown.
+    """
+    if not WINDOWS:
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    OpenFileName = _open_file_name_struct()
     buffer = ctypes.create_unicode_buffer(1024)
     description, files = pattern
     start = os.environ.get("ProgramFiles", "C:\\")
@@ -385,6 +393,64 @@ def pick_file(title, pattern):
     if not comdlg32.GetOpenFileNameW(ctypes.byref(dialog)):
         return None
     return buffer.value or None
+
+
+def save_file(title, default_name, pattern, initial_dir=None, default_ext=None):
+    """A path chosen in the system's save dialog, or None when cancelled.
+
+    Raises FileNotFoundError when no graphical file dialog is available (headless Linux).
+    """
+    description, files = pattern
+    start = str(initial_dir) if initial_dir and Path(initial_dir).is_dir() else None
+    if WINDOWS:
+        import ctypes
+        from ctypes import wintypes
+
+        OpenFileName = _open_file_name_struct()
+        buffer = ctypes.create_unicode_buffer(str(default_name or ""), 1024)
+        dialog = OpenFileName(lStructSize=ctypes.sizeof(OpenFileName),
+                              hwndOwner=ctypes.windll.user32.GetForegroundWindow(),
+                              lpstrFilter=f"{description}\0{files}\0所有文件\0*.*\0\0",
+                              lpstrFile=ctypes.cast(buffer, wintypes.LPWSTR),
+                              nMaxFile=len(buffer), lpstrInitialDir=start, lpstrTitle=title,
+                              lpstrDefExt=default_ext,
+                              Flags=0x00000002 | 0x00000800 | 0x00080000 | 0x00000008)  # overwrite prompt, path exists, explorer, no chdir
+        comdlg32 = ctypes.WinDLL("comdlg32")
+        comdlg32.GetSaveFileNameW.argtypes = [ctypes.POINTER(OpenFileName)]
+        comdlg32.GetSaveFileNameW.restype = wintypes.BOOL
+        if not comdlg32.GetSaveFileNameW(ctypes.byref(dialog)):
+            return None
+        return buffer.value or None
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        raise FileNotFoundError("no display for save dialog")
+    initial = str(Path(start) / default_name) if start else str(default_name or "")
+    zenity = shutil.which("zenity")
+    if zenity:
+        result = subprocess.run(
+            [zenity, "--file-selection", "--save", "--confirm-overwrite",
+             f"--title={title}", f"--filename={initial}",
+             f"--file-filter={description} | {files}", "--file-filter=所有文件 | *"],
+            capture_output=True, text=True, check=False,
+        )
+        if result.returncode == 0:
+            chosen = result.stdout.strip()
+            return chosen or None
+        if result.returncode == 1:
+            return None
+        raise OSError(result.stderr.strip() or "save dialog failed")
+    kdialog = shutil.which("kdialog")
+    if kdialog:
+        result = subprocess.run(
+            [kdialog, "--getsavefilename", initial, f"{files}|{description}", "--title", title],
+            capture_output=True, text=True, check=False,
+        )
+        if result.returncode == 0:
+            chosen = result.stdout.strip()
+            return chosen or None
+        if result.returncode == 1:
+            return None
+        raise OSError(result.stderr.strip() or "save dialog failed")
+    raise FileNotFoundError("no graphical save dialog available")
 
 
 def system():
