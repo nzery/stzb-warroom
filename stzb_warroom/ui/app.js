@@ -807,7 +807,22 @@ function renderAccounts(d) {
             data-confirm="停用这台电脑？那台电脑上的本程序马上不能再用这个账号。">停用</button>` : ''}</div>`).join('')}</div>` : '';
     const temporary = a.computer && a.computer.kind === 'temp'
       ? '<div class="account-problem warn">这是临时电脑：关掉本程序时自动删除这个账号，12 小时不用也会自动失效。</div>' : '';
-    const roleCount = Array.isArray(a.roles) && a.roles.length > 1 ? `同一网易账号共 ${a.roles.length} 个角色共用（当前显示最近登录）` : '';
+    const bound = Array.isArray(a.bound_roles) && a.bound_roles.length ? a.bound_roles : [];
+    const retired = Number(a.retired_roles) || 0;
+    const rolePill = (r) => {
+      const sub = [r.server, r.union].filter(Boolean).join(' · ');
+      return `<span class="bound-role${r.current ? ' current' : ''}"><b>${esc(r.name || roleName(r.label))}</b>${sub ? `<small>${esc(sub)}</small>` : ''}${r.current ? '<i class="bound-now">当前</i>' : ''}</span>`;
+    };
+    let boundRolesHtml = '';
+    if (bound.length > 1) {
+      const head = `已绑定角色（${bound.length} 个活跃${retired > 0 ? `，已归档 ${retired} 个旧赛季角色` : ''}）`;
+      const visible = bound.slice(0, 4).map(rolePill).join('');
+      const extra = bound.length > 4
+        ? `<details class="bound-more"><summary>展开其余 ${bound.length - 4} 个角色</summary><div class="bound-role-list">${bound.slice(4).map(rolePill).join('')}</div></details>`
+        : '';
+      boundRolesHtml = `<div class="account-roles"><div class="account-roles-head">${esc(head)}</div><div class="bound-role-list">${visible}</div>${extra}</div>`;
+    }
+    const roleCount = bound.length > 1 ? '' : (retired > 0 ? `已归档 ${retired} 个旧赛季角色` : '');
     const facts = [role ? role.split(' · ').slice(1).join(' · ') : '还没有角色信息', roleCount, a.name, `<span class="token-text">${esc(a.token)}</span>`]
       .filter(Boolean).map((f, i, all) => (i === all.length - 1 ? f : esc(f))).join(' · ');
     const localNotify = a.state !== 'invalid'
@@ -816,7 +831,7 @@ function renderAccounts(d) {
     return `<div class="card account ${a.state === 'invalid' ? 'invalid' : ''}">
       <div class="account-head"><span class="avatar">${esc(title.slice(0, 1))}</span>
         <div class="who"><b>${esc(title)}<span class="state ${cls}">${label}</span></b><small>${facts}</small></div>${localNotify}</div>
-      ${problem}${temporary}${computers}
+      ${boundRolesHtml}${problem}${temporary}${computers}
       <div class="account-actions">${site}${a.removable ? `<button class="btn ghost small danger-text" data-action="remove_token" data-index="${index}" data-confirm="${
         a.computer && a.computer.kind !== 'own' ? '在这台电脑上删除这个账号？这台电脑会停用，别的电脑照常。' : '删除这个账号？'}">删除账号</button>` : ''}</div></div>`;
   }).join('') || '<div class="card empty">还没有账号。直接点下面的“一键生成账号”即可使用，无需邀请码。</div>';
@@ -867,21 +882,42 @@ function personalAccount() {
   const list = personalAccounts();
   return list.find(({ a }) => a.role.id === S.personalRole) || list[0] || null;
 }
+function personalRoleChoices() {
+  const out = [];
+  const seen = new Set();
+  for (const { a, index } of personalAccounts()) {
+    const roles = Array.isArray(a.bound_roles) && a.bound_roles.length
+      ? a.bound_roles
+      : [{ id: a.role.id, name: roleName(a.role.label), server: '', label: a.role.label, current: true }];
+    for (const r of roles) {
+      if (!r || !r.id || seen.has(r.id)) continue;
+      seen.add(r.id);
+      out.push({ a, index, roleId: r.id, name: r.name || roleName(r.label), server: r.server || '', label: r.label || '' });
+    }
+  }
+  const counts = {};
+  for (const c of out) counts[c.name] = (counts[c.name] || 0) + 1;
+  return out.map((c) => ({ ...c, chip: counts[c.name] > 1 && c.server ? `${c.name}（${c.server}）` : c.name }));
+}
+function personalRoleChoice() {
+  const list = personalRoleChoices();
+  return list.find((c) => c.roleId === S.personalRole) || list[0] || null;
+}
 
 async function loadPersonal(page) {
   const view = S.personal[page];
-  const account = personalAccount();
-  if (!account) { view.data = null; view.error = null; renderPersonal(page); return; }
+  const choice = personalRoleChoice();
+  if (!choice) { view.data = null; view.error = null; renderPersonal(page); return; }
   view.loading = true;
   renderPersonal(page);
-  const role = account.a.role.id;
+  const role = choice.roleId;
   // Only the newest request of the page counts: an older one answering late (another player,
   // filter or account chosen meanwhile) must not put back what was chosen before.
   const seq = view.seq = (view.seq || 0) + 1;
   const newest = () => S.personal[page] === view && view.seq === seq;
-  const current = () => newest() && personalAccount()?.a.role.id === role;  // not another account meanwhile
+  const current = () => newest() && personalRoleChoice()?.roleId === role;  // not another role meanwhile
   try {
-    const data = await act('personal', { index: account.index, page, query: view.query }, { quiet: true });
+    const data = await act('personal', { index: choice.index, role, page, query: view.query }, { quiet: true });
     if (current()) { view.data = data; view.error = null; view.role = role; }
   } catch (error) {
     if (current()) view.error = error.message || String(error);
@@ -912,13 +948,13 @@ function viewCard(c) {
 
 function renderPersonal(page) {
   const view = S.personal[page];
-  const accounts = personalAccounts();
-  const account = personalAccount();
-  const key = JSON.stringify([view.data, view.error, view.loading, S.exporting, accounts.map(({ a }) => [a.role.id, a.role.label]), account?.a.role.id]);
+  const choices = personalRoleChoices();
+  const choice = personalRoleChoice();
+  const key = JSON.stringify([view.data, view.error, view.loading, S.exporting, choices.map((c) => [c.roleId, c.chip]), choice?.roleId]);
   const box = $('personal-' + page);
   if (!box || key === view.key) return;
   view.key = key;
-  if (!account) {
+  if (!choice) {
     const hasTokens = Boolean((S.data?.tokens || []).length);
     box.innerHTML = hasTokens
       ? `<div class="card guide-card"><h3>先登录一次游戏</h3>
@@ -930,8 +966,8 @@ function renderPersonal(page) {
     return;
   }
   const d = view.data;
-  const who = accounts.length > 1 ? `<div class="vfilter"><span>账号</span><div class="chips">${accounts.map(({ a }) =>
-    `<button class="chip${a.role.id === account.a.role.id ? ' active' : ''}" data-prole="${esc(a.role.id)}">${esc(roleName(a.role.label))}</button>`).join('')}</div></div>` : '';
+  const who = choices.length > 1 ? `<div class="vfilter"><span>角色</span><div class="chips">${choices.map((c) =>
+    `<button class="chip${c.roleId === choice.roleId ? ' active' : ''}" data-prole="${esc(c.roleId)}">${esc(c.chip)}</button>`).join('')}</div></div>` : '';
   const filters = (d?.filters || []).map((f) => `<div class="vfilter"><span>${esc(f.label)}</span><div class="chips">${f.options.map((o) =>
     `<button class="chip${o.value === f.value ? ' active' : ''}" data-pfilter="${esc(f.key)}" data-value="${esc(o.value)}">${esc(o.label)}</button>`).join('')}</div></div>`).join('');
   const asked = personalAsked(view);
@@ -964,12 +1000,12 @@ function renderPersonal(page) {
 }
 
 async function exportFile(page, kind) {
-  const account = personalAccount();
-  if (!account || S.exporting) return;
+  const choice = personalRoleChoice();
+  if (!choice || S.exporting) return;
   S.exporting = kind;
   renderPersonal(page);
   try {
-    const done = await act('export', { index: account.index, kind }, { quiet: true });
+    const done = await act('export', { index: choice.index, role: choice.roleId, kind }, { quiet: true });
     if (done && done.cancelled) return;
     const who = kind === 'attendance' ? '名成员' : '名玩家';
     toast(`已导出${done.players != null ? ` ${done.players} ${who}` : ''}，保存在：${done.path}`);

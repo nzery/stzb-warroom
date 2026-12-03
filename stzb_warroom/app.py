@@ -839,7 +839,7 @@ class App:
 
     # the server's pages (玩家信息) ----------------------------------------------------
 
-    def personal(self, index, page, query=None):
+    def personal(self, index, page, query=None, role=None):
         """One of the server's pages (玩家信息), as it made it. `query`: the name typed, the page's
         filters and page number ({name: text or number}), sent along as they are."""
         token = self._token(index)
@@ -847,6 +847,8 @@ class App:
             raise ValueError("没有这个页面")
         query = {str(key)[:20]: str(value)[:40] for key, value in (query or {}).items()
                  if isinstance(value, (str, int)) and not isinstance(value, bool)} if isinstance(query, dict) else {}
+        if isinstance(role, int) and not isinstance(role, bool) and role > 0:
+            query["role"] = str(role)
         path = PERSONAL + page + ("?" + urlencode(sorted(query.items())[:10]) if query else "")
         try:
             value = self.server.json(path, token, timeout=30)
@@ -887,15 +889,20 @@ class App:
                 return folder
         return Path.home()
 
-    def export(self, index, kind="players"):
+    def export(self, index, kind="players", role=None):
         """The 查询 page's exports: 导出玩家信息 (the enemy players of our alliance's reports this season),
         导出考勤表 (`kind` attendance: the alliance's siege attendance), letting the user choose where to
         save the workbook -> {"path", "players"} or {"cancelled": True}."""
         token = self._token(index)
         if kind not in self.EXPORTS:
             raise ValueError("不支持的导出")
+        params = {}
+        if kind != "players":
+            params["kind"] = kind
+        if isinstance(role, int) and not isinstance(role, bool) and role > 0:
+            params["role"] = str(role)
         try:
-            value = self.server.json(PERSONAL + "export" + ("" if kind == "players" else f"?kind={kind}"), token, timeout=90)
+            value = self.server.json(PERSONAL + "export" + ("?" + urlencode(sorted(params.items())) if params else ""), token, timeout=90)
         except HTTPError as exc:
             if exc.code == 404:
                 raise ValueError("服务器还不支持导出")

@@ -459,6 +459,17 @@ input[type=text]:focus, input[type=password]:focus { border-color: var(--gold2);
 .account-head .who b .state { font-weight: 400; }
 .account-head .who small { margin-top: 4px; }
 .account-notify { display: inline-flex; align-items: center; gap: 8px; flex: none; font-size: 12px; color: var(--muted); }
+.account-roles { padding: 10px 20px 12px; border-top: 1px solid var(--line); }
+.account-roles-head { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+.bound-role-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.bound-role { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line2); font-size: 12px; }
+.bound-role.current { border-color: var(--gold); }
+.bound-role b { font-weight: 600; }
+.bound-role small { color: var(--muted); font-size: 11px; }
+.bound-now { font-style: normal; font-size: 11px; padding: 1px 6px; border-radius: 999px; background: var(--gold); color: var(--bg); }
+.bound-more { margin-top: 8px; }
+.bound-more summary { cursor: pointer; font-size: 12px; color: var(--muted); user-select: none; }
+.bound-more .bound-role-list { margin-top: 6px; }
 .account-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px 20px; border-top: 1px solid var(--line); }
 .account-actions .hint { font-size: 12px; }
 .account-actions .danger-text { margin-left: auto; color: var(--red); }
