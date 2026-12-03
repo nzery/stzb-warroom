@@ -809,13 +809,21 @@ function renderAccounts(d) {
       ? '<div class="account-problem warn">这是临时电脑：关掉本程序时自动删除这个账号，12 小时不用也会自动失效。</div>' : '';
     const bound = Array.isArray(a.bound_roles) && a.bound_roles.length ? a.bound_roles : [];
     const retired = Number(a.retired_roles) || 0;
+    const onlineCount = bound.filter((r) => r.online).length;
     const rolePill = (r) => {
       const sub = [r.server, r.union].filter(Boolean).join(' · ');
-      return `<span class="bound-role${r.current ? ' current' : ''}"><b>${esc(r.name || roleName(r.label))}</b>${sub ? `<small>${esc(sub)}</small>` : ''}${r.current ? '<i class="bound-now">当前</i>' : ''}</span>`;
+      const active = r.online || (onlineCount === 0 && r.current);
+      const badge = r.online ? '<i class="bound-now">在线</i>' : (active ? '<i class="bound-now">当前</i>' : '');
+      return `<span class="bound-role${active ? ' current' : ''}"><b>${esc(r.name || roleName(r.label))}</b>${sub ? `<small>${esc(sub)}</small>` : ''}${badge}</span>`;
     };
     let boundRolesHtml = '';
     if (bound.length > 1) {
-      const head = `已绑定角色（${bound.length} 个活跃${retired > 0 ? `，已归档 ${retired} 个旧赛季角色` : ''}）`;
+      const summary = [
+        `${bound.length} 个活跃`,
+        onlineCount > 1 ? `${onlineCount} 个同时在线` : '',
+        retired > 0 ? `已归档 ${retired} 个旧赛季角色` : '',
+      ].filter(Boolean).join('，');
+      const head = `已绑定角色（${summary}）`;
       const visible = bound.slice(0, 4).map(rolePill).join('');
       const extra = bound.length > 4
         ? `<details class="bound-more"><summary>展开其余 ${bound.length - 4} 个角色</summary><div class="bound-role-list">${bound.slice(4).map(rolePill).join('')}</div></details>`
