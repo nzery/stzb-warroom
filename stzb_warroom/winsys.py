@@ -82,6 +82,8 @@ def window_command():
 _OPENED = []  # the windows started, closed with the program
 _OPENED_LOCK = threading.Lock()
 _SECRET_RE = re.compile(r"([?&]k=)[^&\s\"']+|(sta_)[A-Za-z0-9_-]{8,}")
+_USER_PATH_RE = re.compile(r"([A-Za-z]:\\Users\\|/home/)([^\\/]+)", re.IGNORECASE)
+_NOISE_WINDOW_RE = re.compile(r"^libpng warning: iCCP:", re.IGNORECASE)
 _BLOCKED_WINDOW_ENV = frozenset({
     "ELECTRON_RUN_AS_NODE",
     "ELECTRON_NO_ASAR",
@@ -90,6 +92,12 @@ _BLOCKED_WINDOW_ENV = frozenset({
     "NODE_OPTIONS",
 })
 _ARCHIVE_TEMP_RE = re.compile(r"^(?:bnz\.|rar\$|7zo|temp\d+_|wz[0-9a-f]{3,})", re.IGNORECASE)
+_PROFILE_LOCK_NAMES = ("lockfile", "SingletonLock", "SingletonCookie", "SingletonSocket")
+
+
+def redact_path(path):
+    """Replace the OS user name in a path so diagnostics never expose it."""
+    return _USER_PATH_RE.sub(r"\1<user>", str(path or ""))
 
 
 def _clean_window_env(base=None):
@@ -128,38 +136,118 @@ def running_from_temp(folder=None):
 
 
 def window_missing_files(folder=None):
-    """Packaged Electron files missing on disk (e.g. archive temp dir cleaned while running)."""
+    """Packaged Electron files missing on disk (e.g. archive temp dir cleaned or incomplete extract)."""
     if folder is None:
         if not getattr(sys, "frozen", False):
             return []
         folder = frozen_folder()
     window_dir = Path(folder) / "window"
     exe_name = "stzb-window.exe" if WINDOWS else "stzb-window"
+    required = (
+        exe_name,
+        "icudtl.dat",
+        "resources.pak",
+        "v8_context_snapshot.bin",
+        "resources/app/package.json",
+        "resources/app/main.js",
+    )
     missing = []
-    for name in (exe_name, "icudtl.dat", "resources.pak"):
+    for name in required:
         if not (window_dir / name).is_file():
             missing.append(name)
     return missing
+
+
+def window_install_info(folder=None):
+    """Summary of the packaged window folder for diagnostics (safe to call from source too)."""
+    if folder is None:
+        folder = frozen_folder()
+    window_dir = Path(folder) / "window"
+    exe_name = "stzb-window.exe" if WINDOWS else "stzb-window"
+    exe_path = window_dir / exe_name
+    exists = window_dir.is_dir()
+    try:
+        file_count = sum(1 for _ in window_dir.iterdir()) if exists else 0
+    except OSError:
+        file_count = -1
+    try:
+        exe_size = exe_path.stat().st_size if exe_path.is_file() else None
+    except OSError:
+        exe_size = None
+    return {
+        "exists": exists,
+        "file_count": file_count,
+        "exe_size": exe_size,
+        "has_bootstrap": (window_dir / "resources" / "app" / "bootstrap.js").is_file(),
+        "missing": window_missing_files(folder) if (getattr(sys, "frozen", False) or exists) else [],
+    }
+
+
+def profile_lock_files(profile):
+    """Chromium single-instance lock files currently present in `profile`."""
+    root = Path(profile)
+    found = []
+    for name in _PROFILE_LOCK_NAMES:
+        try:
+            if (root / name).exists() or (root / name).is_symlink():
+                found.append(name)
+        except OSError:
+            pass
+    return found
+
+
+def window_diag_paths(profile):
+    """Paths for Electron boot trace and Chromium error log files next to `profile`."""
+    base = Path(profile).parent
+    return base / "window-boot.log", base / "window-chrome.log"
+
+
+def read_window_diag_logs(profile, limit=12):
+    """Read sanitized tails of Electron boot trace and Chromium error logs."""
+    boot_path, chrome_path = window_diag_paths(profile)
+    boot_lines = []
+    chrome_lines = []
+    try:
+        if boot_path.is_file():
+            raw = boot_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            boot_lines = [_sanitize_window_line(line.strip())[:240] for line in raw if line.strip()][-limit:]
+    except OSError:
+        pass
+    try:
+        if chrome_path.is_file():
+            raw = chrome_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            cleaned = [line.strip() for line in raw if line.strip() and not _NOISE_WINDOW_RE.match(line.strip())]
+            important = [line for line in cleaned if any(tag in line for tag in ("ERROR:", "FATAL:", "WARNING:", "crash", "fail", "Fail", "Exception"))]
+            chosen = important[-limit:] if important else cleaned[-min(limit, 6):]
+            chrome_lines = [_sanitize_window_line(redact_path(line))[:240] for line in chosen]
+    except OSError:
+        pass
+    return boot_lines, chrome_lines
 
 
 def _sanitize_window_line(text):
     return _SECRET_RE.sub(lambda m: f"{m.group(1)}***" if m.group(1) else "sta_***", text)
 
 
-def _drain_window_stderr(process, on_log, limit=20):
+def _drain_window_stderr(process, on_log, limit=40):
     stream = getattr(process, "stdout", None) or getattr(process, "stderr", None)
     if stream is None:
         return
     logged = 0
+    last = None
     try:
         for raw in stream:
             if not on_log or logged >= limit:
                 continue
             line = raw.decode("utf-8", "replace").strip()
-            if not line:
+            if not line or _NOISE_WINDOW_RE.match(line):
                 continue
+            clean = _sanitize_window_line(redact_path(line))[:300]
+            if clean == last:
+                continue
+            last = clean
             logged += 1
-            on_log(_sanitize_window_line(line)[:300])
+            on_log(clean)
     except OSError:
         pass
     finally:
@@ -169,9 +257,16 @@ def _drain_window_stderr(process, on_log, limit=20):
             pass
 
 
+def wait_window_logs(process, timeout=0.5):
+    """Give the stderr reader thread a brief chance to flush trailing lines after process exit."""
+    thread = getattr(process, "_stzb_log_thread", None)
+    if thread is not None and thread.is_alive():
+        thread.join(timeout=timeout)
+
+
 def _spawn_window(args, on_log=None):
     env = _clean_window_env()
-    if on_log and any(str(arg).startswith("--enable-logging") for arg in args):
+    if on_log:
         env["ELECTRON_ENABLE_LOGGING"] = "1"
     kwargs = {"env": env}
     if on_log:
@@ -183,7 +278,12 @@ def _spawn_window(args, on_log=None):
         _OPENED[:] = [item for item in _OPENED if item.poll() is None]
         _OPENED.append(process)
     if on_log:
-        threading.Thread(target=_drain_window_stderr, args=(process, on_log), name="window-stderr", daemon=True).start()
+        thread = threading.Thread(target=_drain_window_stderr, args=(process, on_log), name="window-stderr", daemon=True)
+        try:
+            process._stzb_log_thread = thread
+        except (AttributeError, TypeError):
+            pass
+        thread.start()
     return process
 
 
@@ -200,7 +300,24 @@ def open_window(url, profile, extra_args=(), on_log=None):
     """
     command = window_command()
     if command:
-        return _spawn_window([*command, "--no-proxy-server", *extra_args, url, f"--profile={profile}"], on_log=on_log)
+        diag_args = []
+        if on_log:
+            boot_log, chrome_log = window_diag_paths(profile)
+            try:
+                boot_log.parent.mkdir(parents=True, exist_ok=True)
+                boot_log.unlink(missing_ok=True)
+                chrome_log.unlink(missing_ok=True)
+            except OSError:
+                pass
+            diag_args.append(f"--diag-log={boot_log}")
+            if not any(str(arg).startswith("--enable-logging") for arg in extra_args):
+                diag_args.extend(["--enable-logging", "--log-level=3"])
+            if not any(str(arg).startswith("--log-file=") for arg in extra_args):
+                diag_args.append(f"--log-file={chrome_log}")
+        return _spawn_window(
+            [*command, "--no-proxy-server", *diag_args, *extra_args, url, f"--profile={profile}"],
+            on_log=on_log,
+        )
     open_browser(url)
     return None
 
@@ -233,6 +350,44 @@ def _kill_process_tree(process):
         process.terminate()
     except OSError:
         pass
+
+
+def window_process_count():
+    """Count running packaged stzb-window.exe processes on Windows (0 on other platforms/source)."""
+    if not WINDOWS or not getattr(sys, "frozen", False):
+        return 0
+    try:
+        result = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq stzb-window.exe", "/FO", "CSV", "/NH"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    text = result.stdout.decode("utf-8", "replace")
+    return sum(1 for line in text.splitlines() if "stzb-window.exe" in line.lower())
+
+
+def cleanup_stale_windows():
+    """Terminate orphaned stzb-window.exe processes left by an earlier run; returns how many were found."""
+    count = window_process_count()
+    if count <= 0:
+        return 0
+    try:
+        subprocess.run(
+            ["taskkill", "/IM", "stzb-window.exe", "/T", "/F"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return count
 
 
 def close_windows(wait=False):

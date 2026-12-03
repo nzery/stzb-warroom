@@ -1555,17 +1555,33 @@ class PageServerTests(unittest.TestCase):
         self.assertTrue(winsys.running_from_temp(Path("/var/archive/BNZ.6b0ce272177d35f5/stzb-warroom")))
         self.assertTrue(winsys.running_from_temp(Path("/var/archive/Rar$EXa1234/stzb-warroom")))
         self.assertFalse(winsys.running_from_temp(Path("/opt/stzb-warroom")))
+        self.assertEqual(winsys.redact_path(r"C:\Users\Alice\Desktop\tool"), r"C:\Users\<user>\Desktop\tool")
+        self.assertEqual(winsys.redact_path("/home/alice/work"), "/home/<user>/work")
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            self.assertEqual(len(winsys.window_missing_files(root)), 3)
+            self.assertEqual(len(winsys.window_missing_files(root)), 6)
             win = root / "window"
-            win.mkdir()
+            app_dir = win / "resources" / "app"
+            app_dir.mkdir(parents=True)
             (win / ("stzb-window.exe" if winsys.WINDOWS else "stzb-window")).write_bytes(b"exe")
-            self.assertEqual(winsys.window_missing_files(root), ["icudtl.dat", "resources.pak"])
+            self.assertEqual(
+                winsys.window_missing_files(root),
+                ["icudtl.dat", "resources.pak", "v8_context_snapshot.bin",
+                 "resources/app/package.json", "resources/app/main.js"],
+            )
             (win / "icudtl.dat").write_bytes(b"icu")
-            self.assertEqual(winsys.window_missing_files(root), ["resources.pak"])
             (win / "resources.pak").write_bytes(b"pak")
+            (win / "v8_context_snapshot.bin").write_bytes(b"v8")
+            (app_dir / "package.json").write_text("{}", encoding="utf-8")
+            self.assertEqual(winsys.window_missing_files(root), ["resources/app/main.js"])
+            (app_dir / "main.js").write_text("", encoding="utf-8")
             self.assertEqual(winsys.window_missing_files(root), [])
+            info = winsys.window_install_info(root)
+            self.assertTrue(info["exists"])
+            self.assertFalse(info["has_bootstrap"])
+            self.assertEqual(info["missing"], [])
+            (app_dir / "bootstrap.js").write_text("", encoding="utf-8")
+            self.assertTrue(winsys.window_install_info(root)["has_bootstrap"])
 
     def test_open_window_with_log_avoids_devnull_and_enables_electron_logging(self):
         seen = {}
@@ -1717,6 +1733,148 @@ class PageServerTests(unittest.TestCase):
         self.assertEqual(browser_urls, [self.window.url])
         self.assertTrue(self.window._browser_fallback)
         self.assertIn("icudtl.dat", diag_texts[0])
+
+    def test_keep_banner_waits_while_main_window_is_cold_starting(self):
+        opened = []
+        self.app.settings["ui"] = {"desktop": True}
+        self.window.banner_opener = lambda: opened.append(1)
+        # Main window is currently launching: banner must not spawn a racing Electron process.
+        with self.window.count_lock:
+            self.window.opened_at = time.monotonic()
+        self.window.keep_banner()
+        self.assertEqual(opened, [])
+        # Once the main page connects, keep_banner proceeds normally.
+        self.window.page_open("main-page")
+        self.window.keep_banner()
+        self.assertEqual(opened, [1])
+
+    def test_zero_exit_recovery_cleans_stale_windows_without_persisting_safe_mode(self):
+        profile = self.app.state_dir / "window"
+        profile.mkdir(parents=True, exist_ok=True)
+        (profile / "lockfile").write_text("", encoding="utf-8")
+        cleaned = []
+        diag_sent = threading.Event()
+        diag_reasons = []
+
+        class Proc:
+            def __init__(self, code):
+                self.code = code
+
+            def poll(self):
+                return self.code
+
+        def fake_launcher(url, prof, extra_args=(), on_log=None):
+            if extra_args:
+                threading.Timer(0.03, self.window.page_open, ("recovered",)).start()
+                return Proc(None)
+            return Proc(0)
+
+        def fake_send(reason=None):
+            diag_reasons.append(reason)
+            diag_sent.set()
+            return {"id": 11}
+
+        with unittest.mock.patch.object(webui, "WINDOW_READY_TIMEOUT", 1.0), \
+             unittest.mock.patch.object(webui, "WINDOW_ZERO_EXIT_GRACE", 0.04), \
+             unittest.mock.patch.object(webui, "WINDOW_POLL_STEP", 0.02), \
+             unittest.mock.patch.object(winsys, "cleanup_stale_windows", side_effect=lambda: cleaned.append(1) or 1), \
+             unittest.mock.patch.object(self.app, "send_diagnostics", side_effect=fake_send):
+            self.window._open_with_recovery(
+                profile,
+                launcher=fake_launcher,
+                browser=lambda _url: None,
+                close_all=lambda wait=False: None,
+            )
+            self.assertTrue(diag_sent.wait(2))
+        self.assertEqual(cleaned, [1])
+        self.assertFalse(self.app.window_safe())
+        self.assertFalse(self.window._safe_window)
+        self.assertTrue(diag_reasons and "退出码 0" in diag_reasons[0])
+
+    def test_window_diagnostics_includes_boot_chrome_logs_and_filters_noise(self):
+        profile = self.app.state_dir / "window"
+        profile.mkdir(parents=True, exist_ok=True)
+        boot_log, chrome_log = winsys.window_diag_paths(profile)
+        boot_log.write_text("12:00:00.100 boot pid=99 http://127.0.0.1:9/?k=secret123\n12:00:00.200 single-instance-ok\n", encoding="utf-8")
+        chrome_log.write_text(
+            "libpng warning: iCCP: known incorrect sRGB profile\n"
+            "[1:1:ERROR:gpu.cc:1] failed at C:\\Users\\Bob\\app sta_abcdefghijklmnopqrstuvwxyz\n",
+            encoding="utf-8",
+        )
+        # _drain_window_stderr filters libpng iCCP noise and redacts paths/secrets.
+        class FakeProc:
+            stdout = io.BytesIO(
+                b"libpng warning: iCCP: known incorrect sRGB profile\n"
+                b"ERROR C:\\Users\\Bob\\x ?k=topsecret\n"
+                b"ERROR C:\\Users\\Bob\\x ?k=topsecret\n"
+            )
+            stderr = None
+
+        seen = []
+        winsys._drain_window_stderr(FakeProc(), seen.append)
+        self.assertEqual(seen, [r"ERROR C:\Users\<user>\x ?k=***"])
+
+        self.app.window_diag = self.window.diag_lines
+        self.window._record_window_attempt(profile, "普通", time.monotonic() - 1.5, "退出码 1", 1, None)
+        text = self.app.diagnostics(reason="自动上报（测试）")
+        self.assertIn("触发：自动上报（测试）", text)
+        self.assertIn("运行位置：", text)
+        self.assertIn("管理员权限：", text)
+        self.assertIn("窗口状态：", text)
+        self.assertIn("窗口诊断：", text)
+        self.assertIn("启动追踪：", text)
+        self.assertIn("single-instance-ok", text)
+        self.assertIn("内核日志：", text)
+        self.assertNotIn("secret123", text)
+        self.assertNotIn("Bob", text)
+        self.assertNotIn("sta_abcdefghijklmnopqrstuvwxyz", text)
+        self.assertNotIn("libpng warning", text)
+
+    def test_dumpcap_failure_without_stderr_reports_timeout_or_exit_code(self):
+        from stzb_warroom import capture as capmod
+
+        class SilentTimeoutProc:
+            def __init__(self, code=None):
+                self._code = code
+                self.stdout = io.BytesIO(b"")
+                self.stderr = io.BytesIO(b"")
+
+            def poll(self):
+                return self._code
+
+            def terminate(self):
+                self._code = 0
+
+            def wait(self, timeout=None):
+                return self._code
+
+        cap = capmod.Capture(lambda *_: None, interface="eth0", dumpcap="dumpcap")
+        with unittest.mock.patch.object(capmod.subprocess, "Popen", return_value=SilentTimeoutProc(code=1)):
+            with self.assertRaisesRegex(RuntimeError, r"dumpcap did not start capturing: exit 1"):
+                cap._run(timeout=0.1)
+        # Simulate timeout while stderr pipe stays open and silent.
+        unblock = threading.Event()
+
+        class BlockingPipe:
+            def __iter__(self):
+                unblock.wait(2)
+                return iter(())
+
+            def close(self):
+                unblock.set()
+
+        class HungProc(SilentTimeoutProc):
+            def __init__(self):
+                super().__init__(code=None)
+                self.stderr = BlockingPipe()
+
+            def terminate(self):
+                self._code = -15
+                unblock.set()
+
+        with unittest.mock.patch.object(capmod.subprocess, "Popen", return_value=HungProc()):
+            with self.assertRaisesRegex(RuntimeError, r"dumpcap did not start capturing: timed out after 0\.05s"):
+                cap._run(timeout=0.05)
 
     def test_wait_window_ready_extends_on_http_progress_and_reports_zero_exit(self):
         class HungProc:

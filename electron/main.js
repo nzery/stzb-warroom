@@ -16,7 +16,46 @@ const BANNER_WIDTH = 640;  // with the room for the shadow (2026-11-02 user: 440
 const args = process.argv.slice(1);
 let pageUrl = args.find((arg) => PAGE.test(arg));
 const profile = (args.find((arg) => arg.startsWith('--profile=')) || '').slice('--profile='.length);
-if (!pageUrl) app.exit(2);
+const diagLog = (args.find((arg) => arg.startsWith('--diag-log=')) || '').slice('--diag-log='.length);
+const bannerOnly = args.includes('--banner-only');
+
+function sanitizeDiag(text) {
+  return String(text || '')
+    .replace(/([?&]k=)[^&\s"']+/g, '$1***')
+    .replace(/sta_[A-Za-z0-9_-]{8,}/g, 'sta_***')
+    .replace(/[\r\n]+/g, ' | ')
+    .slice(0, 300);
+}
+
+function trace(message) {
+  if (!diagLog) return;
+  try {
+    const stamp = new Date().toISOString().slice(11, 23);
+    fs.appendFileSync(diagLog, `${stamp} ${sanitizeDiag(message)}\n`, 'utf8');
+  } catch {
+    // Diagnostics logging must never block window startup.
+  }
+}
+
+trace(`boot pid=${process.pid} electron=${process.versions.electron || '-'} chrome=${process.versions.chrome || '-'} banner=${bannerOnly ? 1 : 0} profile=${profile ? 1 : 0}`);
+
+process.on('uncaughtException', (err) => {
+  const detail = err && (err.stack || err.message) ? (err.stack || err.message) : String(err);
+  trace(`uncaughtException: ${detail}`);
+  console.error(`uncaughtException: ${sanitizeDiag(detail)}`);
+  app.exit(5);
+});
+
+process.on('unhandledRejection', (reason) => {
+  const detail = reason && (reason.stack || reason.message) ? (reason.stack || reason.message) : String(reason);
+  trace(`unhandledRejection: ${detail}`);
+  console.error(`unhandledRejection: ${sanitizeDiag(detail)}`);
+});
+
+if (!pageUrl) {
+  trace('exit: missing pageUrl');
+  app.exit(2);
+}
 if (profile) app.setPath('userData', profile);
 let origin = pageUrl && new URL(pageUrl).origin;  // the program's, which a restart changes
 const icon = process.platform === 'win32'
@@ -34,6 +73,7 @@ function openOutside(url) {
 
 function create() {
   let shown = false;
+  trace('create-window');
   window = new BrowserWindow({
     width: 1052, height: 662, minWidth: 720, minHeight: 520, title: '工作台', icon,  // an office chat app's size (2026-10-29 user)
     show: false, autoHideMenuBar: true,
@@ -42,15 +82,23 @@ function create() {
       preload: path.join(__dirname, 'window-preload.js'),
     },
   });
-  window.once('ready-to-show', () => { shown = true; window.show(); });
+  window.once('ready-to-show', () => { shown = true; trace('ready-to-show'); window.show(); });
+  window.webContents.on('did-finish-load', () => { trace('did-finish-load'); });
   window.webContents.on('did-fail-load', (_event, code, desc, url, isMainFrame) => {
     if (!isMainFrame || code === -3) return;  // -3 is ERR_ABORTED (redirect / navigation replace)
-    console.error(`did-fail-load: ${code} ${desc} ${String(url || '').split('?')[0]}`);
+    const msg = `did-fail-load: ${code} ${desc} ${String(url || '').split('?')[0]}`;
+    trace(msg);
+    console.error(msg);
     if (!shown && !banner && !mini) app.exit(3);
   });
   window.webContents.on('render-process-gone', (_event, details) => {
-    console.error(`render-process-gone: ${details.reason} (${details.exitCode})`);
+    const msg = `render-process-gone: ${details.reason} (${details.exitCode})`;
+    trace(msg);
+    console.error(msg);
     if (!shown && details.reason !== 'clean-exit' && !banner && !mini) app.exit(4);
+  });
+  window.webContents.on('console-message', (_event, level, message) => {
+    if (level >= 3) trace(`console-error: ${message}`);
   });
   window.webContents.setWindowOpenHandler(({ url }) => { openOutside(url); return { action: 'deny' }; });
   window.webContents.on('will-navigate', (event, url) => {
@@ -172,9 +220,12 @@ function showWindow() {
 }
 
 if (pageUrl && !app.requestSingleInstanceLock()) {
+  trace('single-instance-denied');
   app.exit(0);
 } else if (pageUrl) {
+  trace('single-instance-ok');
   app.on('second-instance', (event, argv) => {
+    trace(`second-instance banner=${argv.includes('--banner-only') ? 1 : 0}`);
     const url = argv.find((arg) => PAGE.test(arg));
     const moved = url && new URL(url).origin !== origin;
     if (moved) {
@@ -191,7 +242,9 @@ if (pageUrl && !app.requestSingleInstanceLock()) {
     window.focus();
   });
   app.on('child-process-gone', (_event, details) => {
-    console.error(`child-process-gone: ${details.type} ${details.reason} (${details.exitCode})`);
+    const msg = `child-process-gone: ${details.type} ${details.reason} (${details.exitCode})`;
+    trace(msg);
+    console.error(msg);
   });
   app.on('window-all-closed', () => app.quit());
   ipcMain.handle('banner-fit', (event, height) => {
@@ -214,12 +267,13 @@ if (pageUrl && !app.requestSingleInstanceLock()) {
     if (!window) app.quit();
   });
   app.whenReady().then(() => {
+    trace('app-ready');
     Menu.setApplicationMenu(null);
     const session = require('electron').session.defaultSession;
     const allowed = new Set(['clipboard-sanitized-write']);  // 复制诊断信息
     session.setPermissionRequestHandler((contents, permission, callback) => callback(allowed.has(permission)));
     session.setPermissionCheckHandler((contents, permission) => allowed.has(permission));
-    if (args.includes('--banner-only')) createBanner();
+    if (bannerOnly) createBanner();
     else create();
   });
 }

@@ -850,6 +850,39 @@ def _process_exited(handle):
     return ctypes.windll.kernel32.WaitForSingleObject(ctypes.c_void_p(handle), 0) == 0
 
 
+def _process_exit_code(handle):
+    """Return the Windows exit code of an exited process HANDLE, or None if unavailable."""
+    if not handle or os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+    code = wintypes.DWORD()
+    if not ctypes.windll.kernel32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code)):
+        return None
+    value = int(code.value)
+    if value == 259:  # STILL_ACTIVE
+        return None
+    return value
+
+
+def _format_exit_code(code):
+    if code is None:
+        return None
+    if code < 0 or code > 0xFFFF:
+        return f"exit {code} (0x{code & 0xFFFFFFFF:08X})"
+    return f"exit {code}"
+
+
+def _read_helper_error(path):
+    if not path:
+        return ""
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+    return text.splitlines()[-1][:240] if text else ""
+
+
 def _close_handle(handle):
     if handle and os.name == "nt":
         import ctypes
@@ -877,6 +910,7 @@ class PktMonCapture:
         self._conn = None
         self._helper_handle = None
         self._config_path = None
+        self._error_log = None
         self._thread = None
         self._stop = threading.Event()
         self._cb_lock = threading.Lock()
@@ -918,8 +952,10 @@ class PktMonCapture:
         ipc_port = self._listener.getsockname()[1]
 
         self._config_path = self.state_dir / f"pktmon-{secrets.token_hex(8)}.json"
+        self._error_log = self.state_dir / f"pktmon-err-{secrets.token_hex(8)}.log"
         _write_private_json(self._config_path, {
-            "port": ipc_port, "token": token, "pid": os.getpid(), "game_port": self.port,
+            "port": ipc_port, "token": token, "pid": os.getpid(),
+            "game_port": self.port, "error_log": str(self._error_log),
         })
         helper_args = (["pktmon-helper", "--config", str(self._config_path)]
                        if getattr(sys, "frozen", False)
@@ -930,7 +966,10 @@ class PktMonCapture:
             self._conn.settimeout(timeout)
             first = read_record(self._conn)
             if first is None:
-                raise RuntimeError("pktmon helper exited before starting")
+                detail = _read_helper_error(self._error_log)
+                code_text = _format_exit_code(_process_exit_code(self._helper_handle))
+                suffix = ": " + "; ".join(part for part in (code_text, detail) if part) if (code_text or detail) else ""
+                raise RuntimeError("pktmon helper exited before starting" + suffix)
             _at, kind, payload = first
             if kind == RECORD_ERROR:
                 raise RuntimeError(payload.decode("utf-8", "replace") or "pktmon helper failed")
@@ -949,7 +988,11 @@ class PktMonCapture:
         expected = token.encode("ascii")
         while time.monotonic() < deadline:
             if _process_exited(self._helper_handle):
-                raise RuntimeError("pktmon helper exited before connecting")
+                detail = _read_helper_error(self._error_log)
+                code_text = _format_exit_code(_process_exit_code(self._helper_handle))
+                parts = [part for part in (code_text, detail) if part]
+                suffix = f" ({'; '.join(parts)})" if parts else ""
+                raise RuntimeError("pktmon helper exited before connecting" + suffix)
             self._listener.settimeout(min(0.5, max(0.05, deadline - time.monotonic())))
             try:
                 conn, _addr = self._listener.accept()
@@ -1044,29 +1087,46 @@ class PktMonCapture:
             except OSError:
                 pass
             self._config_path = None
+        if self._error_log is not None:
+            try:
+                self._error_log.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self._error_log = None
 
 
 def run_helper(config_path):
     """Entry point for the elevated `pktmon-helper` subprocess."""
     path = Path(config_path)
+    error_log = None
     try:
-        cfg = json.loads(path.read_text(encoding="utf-8"))
-    finally:
         try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            pass
+            cfg = json.loads(path.read_text(encoding="utf-8"))
+        finally:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        error_log = cfg.get("error_log")
+        port = int(cfg["port"])
+        token = str(cfg["token"])
+        parent_pid = int(cfg.get("pid") or 0)
+        game_port = int(cfg.get("game_port") or GAME_PORT)
 
-    port = int(cfg["port"])
-    token = str(cfg["token"])
-    parent_pid = int(cfg.get("pid") or 0)
-    game_port = int(cfg.get("game_port") or GAME_PORT)
-
-    sock = socket.create_connection(("127.0.0.1", port), timeout=10)
+        sock = socket.create_connection(("127.0.0.1", port), timeout=10)
+    except Exception as exc:
+        if error_log:
+            try:
+                Path(error_log).write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
+            except OSError:
+                pass
+        raise
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     sock.settimeout(None)
     send_lock = threading.Lock()
     stop = threading.Event()
+    ready = False
+    pending = collections.deque(maxlen=256)
 
     def send_raw(data):
         with send_lock:
@@ -1106,8 +1166,15 @@ def run_helper(config_path):
     def forward(captured_at, linktype, packet):
         if stop.is_set():
             return
+        encoded = encode_record(captured_at, linktype, packet)
         try:
-            send_raw(encode_record(captured_at, linktype, packet))
+            with send_lock:
+                # Never emit packet frames before RECORD_READY, otherwise the parent's handshake
+                # sees a linktype (e.g. 1) during PktMon's 1.5s settle window and aborts.
+                if not ready:
+                    pending.append(encoded)
+                    return
+                sock.sendall(encoded)
         except OSError:
             stop.set()
 
@@ -1121,7 +1188,15 @@ def run_helper(config_path):
             except OSError:
                 pass
             return
-        send_raw(encode_record(time.time(), RECORD_READY))
+        try:
+            with send_lock:
+                sock.sendall(encode_record(time.time(), RECORD_READY))
+                ready = True
+                while pending:
+                    sock.sendall(pending.popleft())
+        except OSError:
+            stop.set()
+            return
         last_stats = None
         last_sent = 0.0
         while not stop.wait(0.5):

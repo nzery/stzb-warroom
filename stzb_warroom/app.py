@@ -37,7 +37,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 
 from . import __version__, chat, notify, relay, update as updates, upload, vault, winpktmon, winsys
-from .api import client_tokens, invite_code, site, tokens_in
+from .api import client_tokens, invite_code, packaged, site, tokens_in
 from .capture import adapter_report, find_dumpcap
 from .runner import run_capture
 
@@ -156,6 +156,7 @@ class App:
         self.load_failed = updates.load_failed(self.state_dir / "app")
         self.relaunch = False  # start again once quit (to run the code an update downloaded)
         self.window_open = lambda: False  # replaced by webui.Window.is_open when running with a window
+        self.window_diag = lambda: []  # replaced by webui.Window.diag_lines when running with a window
         self.auto_restart_deadline = None  # monotonic deadline while a window is open
         self.auto_restart_at = None  # wall-clock unix timestamp shown to the page for countdown
         self.auto_restart_version = None  # version currently counting down
@@ -1606,7 +1607,7 @@ class App:
                 pass
         return False
 
-    def diagnostics(self):
+    def diagnostics(self, reason=None):
         """Text to send to the maintainer: no token, no device key."""
         with self.lock:
             snapshot = self.snapshot()
@@ -1627,14 +1628,28 @@ class App:
                 pktmon_line = [f"PktMon：事件 {st.get('events', 0)}（类型 {st.get('types', {})}），"
                                f"TCP8001 {st.get('tcp', 0)}，去重 {st.get('dedup', 0)}，"
                                f"截断 {st.get('truncated', 0)}，丢弃 {st.get('dropped', 0)}"]
+        folder_str = winsys.redact_path(winsys.frozen_folder())
+        non_ascii = "（含非ASCII路径）" if not folder_str.isascii() else ""
+        if snapshot["settings"].get("in_temp_dir"):
+            location_line = f"运行位置：临时目录（疑似未解压直接在压缩包内运行） {folder_str}{non_ascii}"
+        else:
+            location_line = f"运行位置：{folder_str}{non_ascii}"
+        pkg = packaged()
+        pkg_line = []
+        if getattr(sys, "frozen", False) or pkg:
+            pkg_line = [f"打包版本：内置 {pkg.get('version') or '-'} / 热更新 {updates.running() or '无'} / runtime {pkg.get('runtime') or '-'}"]
+        admin_text = "是" if winpktmon.is_admin() else "否"
+        dumpcap_path = winsys.redact_path(snapshot["settings"]["dumpcap"]) if snapshot["settings"]["dumpcap"] else "没有找到"
         lines = [f"率土战局 {__version__}  {datetime.now():%Y-%m-%d %H:%M:%S}",
-                 f"系统：{winsys.system()}  Python {platform.python_version()}",
-                 *(["运行位置：临时目录（疑似未解压直接在压缩包内运行）"] if snapshot["settings"].get("in_temp_dir") else []),
+                 *([f"触发：{reason}"] if reason else []),
+                 f"系统：{winsys.system()}  Python {platform.python_version()}；管理员权限：{admin_text}",
+                 location_line,
+                 *pkg_line,
                  # what a capture problem needs comes first: pasted in the group chat, only 500 characters arrive
                  *adapter_report(snapshot["settings"]["dumpcap"]),
                  f"抓包方式：{mode_text}",
                  *pktmon_line,
-                 f"dumpcap：{snapshot['settings']['dumpcap'] or '没有找到'}；Npcap：{ {True: '已安装', False: '未安装', None: '-'}[winsys.npcap_installed()]}",
+                 f"dumpcap：{dumpcap_path}；Npcap：{ {True: '已安装', False: '未安装', None: '-'}[winsys.npcap_installed()]}",
                  *([f"更新：新版本 {self.load_failed} 没能启动，用的是自带的 {__version__}"] if self.load_failed else []),
                  f"上报：{snapshot['capture']['state']} {self._redact_server(snapshot['capture']['error'] or '')}".rstrip(),
                  f"服务器：{reach}",
@@ -1653,11 +1668,15 @@ class App:
             lines.append(f"账号 {number}：{account['state']}{f'（{waits}）' if waits else ''} {role}；手机推送 {({'ntfy': '已绑定安卓', 'bark': '已绑定 iPhone'}.get(bark.get('kind'), '已绑定')) if bark.get('bound') else '未绑定'}"
                          + (f"（{bark['error']}）" if bark.get("error") else "")
                          + (f"，盟友手机 {len(bark['allies'])} 台" if bark.get("allies") else ""))
+        try:
+            lines.extend(self.window_diag() or ())
+        except Exception:
+            pass
         lines.append("最近日志：")
         lines += [f"  {datetime.fromtimestamp(line['time']):%H:%M:%S} {line['text']}" for line in snapshot["logs"][-60:]]
         return "\n".join(lines)
 
-    def send_diagnostics(self):
+    def send_diagnostics(self, reason=None):
         """Send the diagnostics to the administrator -> {"id"}; ValueError says why not.
 
         Any of the computer's tokens will do: a token the server refuses is no reason not to send.
@@ -1666,7 +1685,7 @@ class App:
             tokens = list(self.tokens)
         if not tokens:
             raise ValueError("还没有 Token，发不了：请复制诊断信息，粘贴发给管理员")
-        text = self.diagnostics()
+        text = self.diagnostics(reason=reason or "用户手动发送")
         if len(text) > DIAGNOSTICS_MAX:
             text = text[:DIAGNOSTICS_MAX]
         status = None

@@ -163,6 +163,80 @@ class PktMonUnitTests(unittest.TestCase):
         self.assertEqual(received, [(1000.5, 1, b"eth-frame"), (1001.5, 101, b"ip-frame")])
         self.assertTrue(closed_session.is_set())
 
+    def test_elevated_helper_buffers_packets_emitted_during_start_until_ready(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        pktmon_file = Path(folder.name) / "pktmon.exe"
+        pktmon_file.write_bytes(b"")
+
+        received = []
+
+        class EarlyPacketSession:
+            def __init__(self, on_packet, port=8001):
+                self.on_packet = on_packet
+                self.port = port
+
+            def start(self):
+                # Emit packets during the settle window before RECORD_READY is sent.
+                self.on_packet(2000.5, 1, b"early-frame-1")
+                self.on_packet(2001.5, 1, b"early-frame-2")
+
+            def check(self):
+                pass
+
+            def snapshot_stats(self):
+                return {"events": 2, "types": {"1": 2}, "tcp": 2, "dedup": 0, "truncated": 0, "dropped": 0}
+
+            def close(self):
+                pass
+
+        helper_threads = []
+
+        def fake_elevate(_exe, args):
+            cfg_path = args[args.index("--config") + 1]
+            thread = threading.Thread(target=winpktmon.run_helper, args=(cfg_path,), daemon=True)
+            helper_threads.append(thread)
+            thread.start()
+            return None
+
+        cap = winpktmon.PktMonCapture(
+            lambda at, lt, pkt: received.append((at, lt, pkt)),
+            state_dir=folder.name,
+            pktmon=str(pktmon_file),
+        )
+        with unittest.mock.patch.object(winpktmon, "is_admin", return_value=False), \
+             unittest.mock.patch.object(winpktmon, "_elevate", side_effect=fake_elevate), \
+             unittest.mock.patch.object(winpktmon, "PktMonSession", EarlyPacketSession):
+            cap.start(timeout=5)
+            deadline = time.monotonic() + 5
+            while len(received) < 2 and time.monotonic() < deadline:
+                time.sleep(0.02)
+            cap.check()
+            cap.close()
+        for t in helper_threads:
+            t.join(timeout=5)
+        self.assertEqual(received, [(2000.5, 1, b"early-frame-1"), (2001.5, 1, b"early-frame-2")])
+
+    def test_elevated_helper_early_exit_includes_error_log_detail(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        pktmon_file = Path(folder.name) / "pktmon.exe"
+        pktmon_file.write_bytes(b"")
+
+        def fake_elevate(_exe, args):
+            import json
+            cfg = json.loads(Path(args[args.index("--config") + 1]).read_text(encoding="utf-8"))
+            Path(cfg["error_log"]).write_text("PermissionError: blocked by policy\n", encoding="utf-8")
+            return 123
+
+        cap = winpktmon.PktMonCapture(lambda *_: None, state_dir=folder.name, pktmon=str(pktmon_file))
+        with unittest.mock.patch.object(winpktmon, "is_admin", return_value=False), \
+             unittest.mock.patch.object(winpktmon, "_elevate", side_effect=fake_elevate), \
+             unittest.mock.patch.object(winpktmon, "_process_exited", return_value=True), \
+             unittest.mock.patch.object(winpktmon, "_process_exit_code", return_value=5):
+            with self.assertRaisesRegex(RuntimeError, r"exited before connecting.*exit 5.*blocked by policy"):
+                cap.start(timeout=2)
+
     def test_app_capture_method_prefers_working_dumpcap_else_pktmon(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)

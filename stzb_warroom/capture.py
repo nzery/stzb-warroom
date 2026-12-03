@@ -328,14 +328,27 @@ class Capture:
         for thread in self.threads:
             thread.start()
         if not ready.wait(timeout) or self.process.poll() is not None:
+            timed_out = not ready.is_set()
+            code = self.process.poll()
             self.close()
-            raise RuntimeError("dumpcap did not start capturing: " + " | ".join(self.stderr))
+            detail = " | ".join(self.stderr)
+            code_text = None
+            if code is not None:
+                code_text = f"exit {code} (0x{code & 0xFFFFFFFF:08X})" if (code < 0 or code > 0xFFFF) else f"exit {code}"
+            if not detail:
+                detail = code_text or (f"timed out after {timeout}s (still running)" if timed_out else "no stderr")
+            elif code_text:
+                detail = f"{code_text}: {detail}"
+            raise RuntimeError("dumpcap did not start capturing: " + detail)
         try:
-            self.process.wait(settle)
+            code = self.process.wait(settle)
         except subprocess.TimeoutExpired:
             return
         self.close()
-        raise RuntimeError("dumpcap stopped: " + " | ".join(self.stderr))
+        detail = " | ".join(self.stderr) or (
+            f"exit {code} (0x{code & 0xFFFFFFFF:08X})" if (code < 0 or code > 0xFFFF) else f"exit {code}"
+        )
+        raise RuntimeError("dumpcap stopped: " + detail)
 
     def follow(self):
         """Capture on the adapter of the default route when the computer moved to another network.

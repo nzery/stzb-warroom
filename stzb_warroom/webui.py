@@ -250,6 +250,10 @@ class Window(ThreadingHTTPServer):
         self._window_diag_sent = False
         self._window_http_stage = None
         self._window_http_at = None
+        self._window_profile = None
+        self._last_exit_code = None
+        self._last_http_stage = None
+        self._window_diag = {"stale_cleaned": 0, "attempts": [], "boot_tail": [], "chrome_tail": [], "auto_reason": None}
 
     def handle_error(self, request, client_address):
         # Closing a timed-out Electron window or browser tab resets loopback sockets (WinError 10054).
@@ -283,6 +287,10 @@ class Window(ThreadingHTTPServer):
             return
         now = time.monotonic()
         with self.count_lock:
+            # Never race a second Electron process against a cold-starting main window on the same
+            # userData profile (otherwise both compete for Chromium's SingletonLock / GPUCache).
+            if self.opened_at is not None and not self.open_pages and now - self.opened_at < OPENING:
+                return
             if self.banner_seen is not None and now - self.banner_seen < BANNER_QUIET:
                 return
             if self.banner_tried is not None and now - self.banner_tried < BANNER_RETRY:
@@ -323,6 +331,8 @@ class Window(ThreadingHTTPServer):
         uac_grace = min(WINDOW_UAC_GRACE, timeout * 2)
         zero_grace = min(WINDOW_ZERO_EXIT_GRACE, timeout)
         zero_exited_at = None
+        self._last_exit_code = None
+        self._last_http_stage = None
         while not self.app.quit.is_set():
             with self.count_lock:
                 if self.open_pages:
@@ -333,12 +343,14 @@ class Window(ThreadingHTTPServer):
                 stage = self._window_http_stage if (http_at is not None and http_at >= started) else None
             code = process.poll() if process is not None else None
             if code is not None and code != 0:
+                self._last_exit_code, self._last_http_stage = code, stage
                 return False, self._format_exit(code, stage)
             now = time.monotonic()
             if code == 0:
                 if zero_exited_at is None:
                     zero_exited_at = now
                 if now - zero_exited_at >= zero_grace:
+                    self._last_exit_code, self._last_http_stage = 0, stage
                     return False, self._format_exit(0, stage)
             deadline = base_deadline
             if stage is not None and http_at is not None:
@@ -347,16 +359,76 @@ class Window(ThreadingHTTPServer):
                 deadline = max(deadline, started + timeout + uac_grace)
             remaining = deadline - now
             if remaining <= 0:
+                self._last_exit_code, self._last_http_stage = code, stage
                 return False, self._format_exit(code, stage)
             time.sleep(min(WINDOW_POLL_STEP, remaining))
         return True, None
 
-    def _auto_report_window_issue(self):
+    def _record_window_attempt(self, profile, mode, started_at, reason, code, stage, process=None):
+        if process is not None:
+            winsys.wait_window_logs(process, timeout=0.5)
+        boot_tail, chrome_tail = winsys.read_window_diag_logs(profile)
+        entry = {
+            "mode": mode,
+            "elapsed": round(max(0.0, time.monotonic() - started_at), 1),
+            "reason": reason,
+            "code": code,
+            "stage": stage or "未收到本地请求",
+            "procs": winsys.window_process_count(),
+            "locks": winsys.profile_lock_files(profile),
+        }
+        with self.count_lock:
+            self._window_diag["attempts"] = (self._window_diag["attempts"] + [entry])[-6:]
+            if boot_tail:
+                self._window_diag["boot_tail"] = boot_tail
+            if chrome_tail:
+                self._window_diag["chrome_tail"] = chrome_tail
+
+    def diag_lines(self):
+        """Detailed window environment & recovery lines appended to diagnostics."""
+        with self.count_lock:
+            mode = "浏览器回退" if self._browser_fallback else ("兼容模式" if self._safe_window else "普通模式")
+            profile = self._window_profile
+            stale_cleaned = self._window_diag["stale_cleaned"]
+            attempts = list(self._window_diag["attempts"])
+            boot_tail = list(self._window_diag["boot_tail"])
+            chrome_tail = list(self._window_diag["chrome_tail"])
+        info = winsys.window_install_info()
+        desktop = (self.app.settings.get("ui") or {}).get("desktop") is True
+        saved_safe = bool(self.app.window_safe()) if hasattr(self.app, "window_safe") else False
+        locks = winsys.profile_lock_files(profile) if profile else []
+        dir_text = f"存在({info['file_count']}项)" if info["exists"] else "不存在"
+        exe_text = f"{info['exe_size'] // 1024}KB" if isinstance(info["exe_size"], int) else "无"
+        lines = [
+            f"窗口状态：{mode}；兼容记忆={'是' if saved_safe else '否'}；桌面弹窗={'开' if desktop else '关'}；"
+            f"当前窗口进程={winsys.window_process_count()}（启动清理={stale_cleaned}）；"
+            f"目录={dir_text}/exe={exe_text}/热更新入口={'有' if info['has_bootstrap'] else '无'}；"
+            f"缺失={'、'.join(info['missing']) or '无'}；锁文件={'、'.join(locks) or '无'}"
+        ]
+        if attempts or boot_tail or chrome_tail:
+            lines.append("窗口诊断：")
+            for idx, item in enumerate(attempts, 1):
+                lock_text = "、".join(item["locks"]) or "无"
+                lines.append(
+                    f"  尝试 {idx}（{item['mode']}，{item['elapsed']:.1f}s）：{item['reason']}；"
+                    f"HTTP={item['stage']}；窗口进程={item['procs']}；锁文件={lock_text}"
+                )
+            if boot_tail:
+                lines.append("  启动追踪：" + " -> ".join(boot_tail[-8:]))
+            elif attempts:
+                lines.append("  启动追踪：无（进程未进入热更新 main.js，或为旧完整包）")
+            if chrome_tail:
+                for line in chrome_tail[-6:]:
+                    lines.append(f"  内核日志：{line}")
+        return lines
+
+    def _auto_report_window_issue(self, reason=None):
         """Send diagnostics once per launch when the Electron window failed to render."""
         with self.count_lock:
             if self._window_diag_sent:
                 return
             self._window_diag_sent = True
+            self._window_diag["auto_reason"] = reason
         with self.app.lock:
             has_tokens = bool(self.app.tokens)
         if not has_tokens:
@@ -364,7 +436,10 @@ class Window(ThreadingHTTPServer):
 
         def send():
             try:
-                self.app.send_diagnostics()
+                try:
+                    self.app.send_diagnostics(reason=f"自动上报（{reason}）" if reason else "自动上报（窗口异常）")
+                except TypeError:
+                    self.app.send_diagnostics()
             except Exception:
                 pass
 
@@ -383,23 +458,26 @@ class Window(ThreadingHTTPServer):
             use_safe = self._safe_window
             self._window_http_stage = None
             self._window_http_at = None
+            self._window_profile = Path(profile)
         if use_browser:
             browser(self.url)
             return
         missing = winsys.window_missing_files()
         if missing:
+            cause = "可能程序未解压直接运行导致文件被清理" if winsys.running_from_temp() else "可能压缩包未完整解压或文件被安全软件误删，请重新解压完整包"
             self.app.log(
-                f"内置窗口缺少必要文件（{'、'.join(missing)}），可能程序未解压直接运行导致文件被清理，已改用系统默认浏览器打开",
+                f"内置窗口缺少必要文件（{'、'.join(missing)}），{cause}，已改用系统默认浏览器打开",
                 "warn",
             )
             with self.count_lock:
                 self._browser_fallback = True
                 self.opened_at = None
             browser(self.url)
-            self._auto_report_window_issue()
+            self._auto_report_window_issue(f"窗口缺少必要文件：{'、'.join(missing)}")
             return
         on_log = lambda line: self.app.log(f"窗口输出：{line}", "warn")
         extra = SAFE_WINDOW_ARGS if use_safe else ()
+        first_started = time.monotonic()
         try:
             process = launcher(self.url, profile, extra_args=extra, on_log=on_log)
         except OSError as exc:
@@ -408,7 +486,7 @@ class Window(ThreadingHTTPServer):
                 self._browser_fallback = True
                 self.opened_at = None
             browser(self.url)
-            self._auto_report_window_issue()
+            self._auto_report_window_issue(f"窗口启动失败：{exc}")
             return
         if process is None:
             return  # launcher already fell back to the system browser
@@ -418,9 +496,18 @@ class Window(ThreadingHTTPServer):
             ok, reason = self._wait_window_ready(process, attempt, first_timeout)
             if ok:
                 return
+            first_code = self._last_exit_code
+            first_stage = self._last_http_stage
+            first_reason = reason
+            self._record_window_attempt(
+                profile, "兼容" if use_safe else "普通", first_started, reason, first_code, first_stage, process
+            )
             if not use_safe:
                 self.app.log(f"内置窗口未能正常显示（{reason}），正在尝试兼容模式重新打开", "warn")
                 close_all(wait=True)
+                cleaned = winsys.cleanup_stale_windows()
+                if cleaned:
+                    self.app.log(f"已清理 {cleaned} 个残留窗口进程", "warn")
                 self._clear_window_cache(profile)
                 with self.count_lock:
                     if self._window_attempt != attempt or self.open_pages or self.app.quit.is_set():
@@ -428,33 +515,42 @@ class Window(ThreadingHTTPServer):
                     self.opened_at = time.monotonic()
                     self._window_http_stage = None
                     self._window_http_at = None
+                retry_started = time.monotonic()
                 try:
                     retry_proc = launcher(self.url, profile, extra_args=SAFE_WINDOW_ARGS, on_log=on_log)
                 except OSError as exc:
                     retry_proc, reason = None, str(exc)
+                    self._record_window_attempt(profile, "兼容", retry_started, reason, None, None)
                 else:
                     if retry_proc is None:
                         return
                     retry_timeout = min(WINDOW_RETRY_TIMEOUT, WINDOW_READY_TIMEOUT)
                     ok2, reason = self._wait_window_ready(retry_proc, attempt, retry_timeout)
                     if ok2:
-                        with self.count_lock:
-                            if self.open_pages:
-                                self._safe_window = True
-                        if hasattr(self.app, "set_window_safe"):
-                            self.app.set_window_safe(True)
+                        # Do not permanently disable GPU when the first failure was only a stale
+                        # single-instance process (exit 0) rather than a GPU/render failure.
+                        if first_code != 0:
+                            with self.count_lock:
+                                if self.open_pages:
+                                    self._safe_window = True
+                            if hasattr(self.app, "set_window_safe"):
+                                self.app.set_window_safe(True)
                         self.app.log("已以兼容模式打开窗口")
-                        self._auto_report_window_issue()
+                        self._auto_report_window_issue(f"兼容模式恢复，首次失败：{first_reason}")
                         return
+                    self._record_window_attempt(
+                        profile, "兼容", retry_started, reason, self._last_exit_code, self._last_http_stage, retry_proc
+                    )
             self.app.log(f"内置窗口未能正常显示（{reason}），已改用系统默认浏览器打开", "warn")
             close_all(wait=True)
+            winsys.cleanup_stale_windows()
             with self.count_lock:
                 if self._window_attempt != attempt or self.open_pages or self.app.quit.is_set():
                     return
                 self._browser_fallback = True
                 self.opened_at = None
             browser(self.url)
-            self._auto_report_window_issue()
+            self._auto_report_window_issue(f"回退浏览器，原因：{reason}")
 
         threading.Thread(target=watch, name="window-watch", daemon=True).start()
 
@@ -727,7 +823,12 @@ def run(server, state_dir, background, show, stay=False):
     app = App(server, state_dir)
     window = Window(app)
     app.window_open = window.is_open
+    app.window_diag = window.diag_lines
     profile = state_dir / "window"
+    stale = winsys.cleanup_stale_windows()
+    if stale:
+        window._window_diag["stale_cleaned"] = stale
+        app.log(f"启动前清理了 {stale} 个残留窗口进程", "warn")
     window.opener = (lambda: window._open_with_recovery(profile)) if show is None else (lambda: show(window.url, profile))
     def open_banner_window():
         with window.count_lock:
