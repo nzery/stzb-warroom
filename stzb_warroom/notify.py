@@ -32,14 +32,14 @@ def plain(value):
     return CONTROL.sub("", str(value or ""))
 
 
-def render(notice, color, label=False):
+def render(notice, color):
     """14:03:21 [敌袭] title, then the body lines indented; coloured by level."""
     level = notice.get("level") if notice.get("level") in STYLES else "info"
     tag_style, text_style = STYLES[level] if color else ("", "")
     reset = RESET if color else ""
     stamp = notice.get("time") if isinstance(notice.get("time"), (int, float)) else time.time()
     clock = datetime.fromtimestamp(stamp, GAME_TZ).strftime("%H:%M:%S")
-    title = (f"[{notice.get('role')}] " if label and notice.get("role") else "") + plain(notice.get("title"))
+    title = plain(notice.get("title"))
     lines = [f"{clock} {tag_style}[{plain(notice.get('tag') or '通知')}]{reset} {text_style}{title}{reset}"]
     lines += [f"{' ' * 9}{text_style}{line.strip()}{reset}" for line in plain(notice.get("body")).splitlines()
               if line.strip()]
@@ -102,9 +102,9 @@ class Follower:
     check); until then the stream is not asked, it would only be refused (403). None: always ask.
     """
 
-    def __init__(self, server, token, path, color=False, label=False, show=None, warn=say, ready=None, role=None,
+    def __init__(self, server, token, path, color=False, show=None, warn=say, ready=None, role=None,
                  seed=None):
-        self.server, self.token, self.path, self.color, self.label = server, token, Path(path), color, label
+        self.server, self.token, self.path, self.color = server, token, Path(path), color
         self.show, self.warn, self.ready, self.role = show or self.print, warn, ready, role
         self.problem = None  # the last problem reported, until the stream opens again
         self.rejected = False  # the token was refused (401)
@@ -125,7 +125,7 @@ class Follower:
         if notice.get("hidden"):  # a recall: only the window uses what it names
             return
         with LOCK:
-            print(render(notice, self.color, self.label), flush=True)
+            print(render(notice, self.color), flush=True)
 
     def save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -245,7 +245,7 @@ UNKNOWN = object()  # roles_for: the token's roles not known yet
 ROLES_EVERY = 5  # seconds between two looks at the roles to follow (the window checks the server every minute)
 
 
-def follow_roles(server, token, state_dir, stop, roles_for, label, ready, options, every=ROLES_EVERY):
+def follow_roles(server, token, state_dir, stop, roles_for, ready, options, every=ROLES_EVERY):
     """Follow each role `roles_for(token)` lists (the server's ``roles``: the token's current role and
     any other it plays now), one Follower each, started and stopped as the list changes; when it is
     None (a server without ``roles``), the token's current role only, as before. UNKNOWN: waits."""
@@ -267,7 +267,7 @@ def follow_roles(server, token, state_dir, stop, roles_for, label, ready, option
                     if role in running:
                         continue
                     path = legacy if role is None else Path(state_dir) / f"notify-{key}-{role}.json"
-                    follower = Follower(server, token, path, label=label, ready=ready, role=role,
+                    follower = Follower(server, token, path, ready=ready, role=role,
                                         seed=legacy if role is not None and index == 0 else None, **options)
                     own = threading.Event()
                     running[role] = (own, follower)
@@ -291,7 +291,7 @@ def start(server, tokens, state_dir, stop, prompt_for=lambda _token: ask_termina
     for token in tokens:
         token_options = {**options, "show": show_for(token)} if show_for else options
         threads.append(threading.Thread(target=follow_roles, daemon=True, args=(
-            server, token, state_dir, stop, roles_for, len(tokens) > 1, ready_for(token), token_options)))
+            server, token, state_dir, stop, roles_for, ready_for(token), token_options)))
         threading.Thread(target=follow_prompts, args=(server, token, stop, prompt_for(token), on_relogin), daemon=True).start()
     for thread in threads:
         thread.start()

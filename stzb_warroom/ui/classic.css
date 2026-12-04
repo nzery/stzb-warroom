@@ -206,7 +206,6 @@ nav { display: grid; gap: 4px; }
   border: 1px solid var(--line); background: var(--panel); color: var(--text); }
 .notice .body.view .vtable tr:hover .row-copy { display: block; }
 .notice .body.view .vtable .row-copy:hover { color: var(--gold); border-color: var(--gold); }
-.notice .who { color: var(--gold); font-weight: 400; margin-right: 6px; }
 
 /* accounts */
 .account-list { display: grid; gap: 14px; margin-bottom: 16px; }

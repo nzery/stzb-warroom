@@ -712,8 +712,8 @@ class NotifyTests(unittest.TestCase):
 
     def test_render_tags_colours_and_strips_control_characters(self):
         text = render({"time": 1790000000, "tag": "敌袭", "level": "alarm", "title": "x\033[2J",
-                       "body": "a\n\nb", "role": 7}, color=False, label=True)
-        self.assertEqual(text, "\a" + "22:13:20 [敌袭] [7] x[2J\n         a\n         b")
+                       "body": "a\n\nb", "role": 7}, color=False)
+        self.assertEqual(text, "\a" + "22:13:20 [敌袭] x[2J\n         a\n         b")
 
     def test_a_hidden_notice_is_not_printed(self):
         # a recall (2026-10-16 user): only the window uses the armies it names
@@ -743,7 +743,7 @@ class NotifyTests(unittest.TestCase):
                 return io.BytesIO(b"".join(lines))
 
         server = Server()
-        follower = Follower(server, "t", Path(folder.name) / "c.json", False, False)
+        follower = Follower(server, "t", Path(folder.name) / "c.json", False)
         follower.follow_once(threading.Event())
         self.assertIn("notify=1", server.path)
         self.assertEqual(json.loads((Path(folder.name) / "c.json").read_text()), {"epoch": "e", "after": 12})
@@ -899,7 +899,7 @@ class NotifyTests(unittest.TestCase):
 
         listed, stop = [UNKNOWN], threading.Event()
         runner = threading.Thread(target=follow_roles, args=(Server(), "t", state, stop, lambda _t: listed[0],
-                                                             False, None, {"warn": lambda _t: None}, 0.01))
+                                                             None, {"warn": lambda _t: None}, 0.01))
         runner.start()
         time.sleep(0.1)
         self.assertEqual(opened, [])  # the roles not known yet: nothing asked
@@ -933,7 +933,7 @@ class NotifyTests(unittest.TestCase):
             def open(self, path, token, timeout):
                 opened.append(path)
                 raise refuse(401)
-        follow_roles(Server(), "t", Path(folder.name), stop, lambda _t: None, False, None,
+        follow_roles(Server(), "t", Path(folder.name), stop, lambda _t: None, None,
                      {"warn": lambda _t: None}, 0.01)  # returns: the token was refused
         self.assertEqual(opened, ["/v1/state/events?after=latest", "/v1/state/stream?after=10&notify=1&epoch=e"])
 
@@ -958,7 +958,7 @@ class NotifyTests(unittest.TestCase):
             if len(rounds) == 60:
                 stop.set()
             return list(listed)
-        follow_roles(Server(), "t", Path(folder.name), stop, roles, False, None, {"warn": lambda _t: None}, 0.001)
+        follow_roles(Server(), "t", Path(folder.name), stop, roles, None, {"warn": lambda _t: None}, 0.001)
         self.assertEqual(opened, ["/v1/state/events?after=latest&role=9"] * 2)
 
     def test_prompts_are_shown_and_answered(self):

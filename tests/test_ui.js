@@ -363,11 +363,16 @@ async function main() {
   // the place tapped last stays above all, whichever account tapped it (2026-10-17 user)
   nodes.get('notice-list').dataset = {};
   vm.runInContext(`colWidths = () => {}; S.hiddenBefore = 0; S.filter = 'all'`, context);
-  vm.runInContext(`S.tapped = { role: 8, place: '5' }; S.notices = [
+  vm.runInContext(`S.data = { tokens: [
+    { state: 'ok', role: { id: 7, label: '角色甲 · 盟 · 1区' }, roles: [{ id: 7, name: '角色甲（1区）' }, { id: 9, name: '角色丙（2区）' }] },
+    { state: 'ok', role: { id: 8, label: '角色乙 · 盟 · 1区' }, roles: [{ id: 8, name: '角色乙（1区）' }] },
+  ] }; S.tapped = { role: 8, place: '5' }; S.notices = [
     { seq: 1, role: 7, tapped: '9', level: 'info', title: '甲点开', view: { blocks: [] } },
     { seq: 2, role: 8, tapped: '5', level: 'info', title: '乙点开', view: { blocks: [] } }]; renderNotices();`, context);
   const noticeHtml = vm.runInContext(`document.getElementById('notice-list').innerHTML`, context);
   assert.ok(noticeHtml.indexOf('乙点开') < noticeHtml.indexOf('其他通知') && noticeHtml.indexOf('其他通知') < noticeHtml.indexOf('甲点开'), noticeHtml);
+  assert.ok(!noticeHtml.includes('class="who"') && !noticeHtml.includes('角色甲') && !noticeHtml.includes('角色乙'), noticeHtml);
+  assert.ok(noticeHtml.includes('<div class="title">乙点开</div>') && noticeHtml.includes('<div class="title">甲点开</div>'), noticeHtml);
   // settings & checks reflect built-in Windows PktMon capture cleanly without requiring Wireshark
   vm.runInContext(`renderSettings({ server: 'https://api.example', settings: { autostart: false, autostart_available: false,
     keep_running: true, dumpcap: null, dumpcap_picked: null, pktmon: true, capture_mode: 'pktmon', windows: true } });
