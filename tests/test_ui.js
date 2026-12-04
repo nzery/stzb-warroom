@@ -6,10 +6,20 @@ const path = require('node:path');
 
 const ui = path.join(__dirname, '../stzb_warroom/ui');
 const html = fs.readFileSync(path.join(ui, 'index.html'), 'utf8');
-const nodes = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => [match[1], {
-  addEventListener() {}, classList: { add() {}, remove() {}, toggle() {} }, closest() { return {}; }, querySelectorAll() { return []; },
-  attrs: {}, dataset: {}, getAttribute(name) { return this.attrs[name] ?? null; }, setAttribute(name, value) { this.attrs[name] = value; },
-}]));
+const nodes = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => {
+  const classes = new Set();
+  return [match[1], {
+    addEventListener() {},
+    classList: {
+      add(c) { classes.add(c); },
+      remove(c) { classes.delete(c); },
+      toggle(c, force) { const on = force === undefined ? !classes.has(c) : Boolean(force); on ? classes.add(c) : classes.delete(c); return on; },
+      contains(c) { return classes.has(c); },
+    },
+    closest() { return {}; }, querySelectorAll() { return []; },
+    attrs: {}, dataset: {}, getAttribute(name) { return this.attrs[name] ?? null; }, setAttribute(name, value) { this.attrs[name] = value; },
+  }];
+}));
 assert.equal(nodes.has('quit'), false);
 let resolveFetch;
 let requests = 0;
@@ -425,6 +435,49 @@ async function main() {
     });
   `, context);
   assert.ok(nodes.get('checks').innerHTML.includes('连接异常'), nodes.get('checks').innerHTML);
+  // ok account + stray unlogged account: stays ok (no red cross) in checks, no misleading login banner,
+  // hides one-click add button, and shows expiration countdown
+  const expireAt = Math.floor(Date.now() / 1000) + 5 * 3600 + 20 * 60;
+  vm.runInContext(`
+    S.page = 'overview'; S.accountsKey = '';
+    S.data = {
+      capture: { state: 'running', since: 1 },
+      stats: { uploaded: 10, pending: 0, uploaded_at: 1, connections: 1 },
+      phone: { running: true, waiting: false, exits: [] },
+      settings: { capture_mode: 'dumpcap', dumpcap: 'C:/Wireshark/dumpcap.exe' },
+      hints: [],
+      tokens: [
+        { token: 'sta_…1111', state: 'ok', name: '邀请加入', role: { id: 101, label: '甲 · 某盟 · X1' }, bark: { bound: false } },
+        { token: 'sta_…2222', state: 'pending', name: '邀请加入',
+          pending: { label: '还没登录游戏', title: '还没登录游戏', text: '直接登录游戏即可。', expires_at: ${expireAt} } },
+      ],
+    };
+    renderChecks(S.data); renderBanners(S.data); renderAccounts(S.data); renderOverview(S.data);
+  `, context);
+  const okChecks = nodes.get('checks').innerHTML;
+  assert.ok(!okChecks.includes('check-row bad'), okChecks);
+  assert.ok(okChecks.includes('甲 正常') && okChecks.includes('sta_…2222 还没登录游戏'), okChecks);
+  assert.equal(nodes.get('banners').innerHTML, '', 'no banner when an ok account already exists alongside an unlogged one');
+  assert.equal(nodes.get('add-public').classList.contains('hidden'), true, 'hide one-click join while an unbound account exists');
+  const strayCard = nodes.get('account-list').innerHTML;
+  assert.ok(strayCard.includes('可忽略此项') && strayCard.includes('自动失效，倒计时结束后即可删除') && strayCard.includes(`data-expire-at="${expireAt}"`), strayCard);
+  assert.ok(nodes.get('ov-accounts').innerHTML.includes('新账号（待登录游戏）'), nodes.get('ov-accounts').innerHTML);
+  // removing the unlogged account brings back the one-click button
+  vm.runInContext(`S.data.tokens = [S.data.tokens[0]]; S.accountsKey = ''; renderAccounts(S.data);`, context);
+  assert.equal(nodes.get('add-public').classList.contains('hidden'), false, 'show one-click join once no unbound account remains');
+  // ok + invalid still flags red cross in checks
+  vm.runInContext(`
+    renderChecks({
+      tokens: [
+        { token: 'sta_…1111', state: 'ok', role: { id: 101, label: '甲' } },
+        { token: 'sta_…3333', state: 'invalid' },
+      ],
+      settings: { capture_mode: 'dumpcap', dumpcap: 'C:/Wireshark/dumpcap.exe' },
+      capture: { state: 'running', error: null },
+      stats: { connections: 1 },
+    });
+  `, context);
+  assert.ok(nodes.get('checks').innerHTML.includes('check-row bad'), nodes.get('checks').innerHTML);
   console.log('UI startup and refresh regression checks passed');
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

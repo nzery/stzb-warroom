@@ -87,6 +87,15 @@ const ACCOUNT_STATES = {
 // approved by its first login, nobody approves it).
 const accountState = (a) => (a.state === 'pending' && a.pending
   ? [a.pending.label || '等待核验', 'warn'] : ACCOUNT_STATES[a.state] || ['', '']);
+const isNeedLogin = (a) => a.state === 'no_role' || (a.state === 'pending' && a.pending?.label === '还没登录游戏');
+const accountDisplay = (a) => (a.role ? roleName(a.role.label) : (a.name && a.name !== '邀请加入' ? a.name : a.token));
+function expireCountdownText(expiresAt) {
+  const left = Math.max(0, Math.floor(expiresAt - Date.now() / 1000));
+  if (left <= 0) return '即将自动失效，失效后即可在此删除';
+  const h = Math.floor(left / 3600), m = Math.floor((left % 3600) / 60);
+  const dur = h > 0 ? `${h} 小时${m ? ` ${m} 分钟` : ''}` : m > 0 ? `${m} 分钟` : '不到 1 分钟';
+  return `未登录游戏将在 ${dur} 后自动失效，倒计时结束后即可删除`;
+}
 const LOGIN_STEPS = '直接登录游戏即可（如果已在游戏里，彻底退出重登一次）';
 
 const S = {
@@ -371,6 +380,10 @@ function tickBanners() {
     const left = Math.max(0, Math.ceil(Number(el.dataset.restartAt) - Date.now() / 1000));
     el.textContent = left;
   }
+  for (const el of document.querySelectorAll('[data-expire-at]')) {
+    const text = expireCountdownText(Number(el.dataset.expireAt));
+    if (el.textContent !== text) el.textContent = text;
+  }
 }
 function closeBanner(id) {
   S.dismissed.add(id);
@@ -393,20 +406,20 @@ function renderBanners(d) {
     parts.push(banner('warn', 'user', `<b>${esc(asking[0].confirm.title)}</b>：${esc(asking.map((a) => a.role ? roleName(a.role.label) : a.name || a.token).join('、'))}。到“账号”页回答是不是你本人。`,
       '<button class="btn primary" data-goto="accounts">去回答</button>'));
   }
-  const isNeedLogin = (a) => a.state === 'no_role' || (a.state === 'pending' && a.pending?.label === '还没登录游戏');
+  const hasOk = d.tokens.some((a) => a.state === 'ok');
   const waiting = d.tokens.filter((a) => ['pending', 'no_role', 'problem'].includes(a.state));
   const needLoginOnly = waiting.length > 0 && waiting.every(isNeedLogin);
   const captureBlocked = d.capture.state === 'error' || d.capture.state === 'starting';
-  if (needLoginOnly) {
+  if (needLoginOnly && !hasOk) {
     if (!captureBlocked && (S.page !== 'notices' || S.notices.some((n) => n.seq > S.hiddenBefore && !n.hidden))) {
       parts.push(banner('info', 'play',
         '<b>账号已就绪</b>：直接登录一次游戏就能开始用（已在游戏里请重登一次）。',
-        '<button class="btn primary" data-goto="accounts">查看状态</button>'));
+        S.page === 'accounts' ? '' : '<button class="btn primary" data-goto="accounts">查看状态</button>'));
     }
-  } else if (waiting.length) {
+  } else if (!needLoginOnly && waiting.length) {
     parts.push(banner(waiting.some((a) => a.state === 'problem') ? 'error' : 'warn', 'user',
-      `<b>账号还不能收通知</b>：${waiting.map((a) => `${esc(a.role ? roleName(a.role.label) : a.name || a.token)} ${esc(accountState(a)[0])}`).join('；')}`,
-      '<button class="btn primary" data-goto="accounts">去看看</button>'));
+      `<b>账号还不能收通知</b>：${waiting.map((a) => `${esc(accountDisplay(a))} ${esc(accountState(a)[0])}`).join('；')}`,
+      S.page === 'accounts' ? '' : '<button class="btn primary" data-goto="accounts">去看看</button>'));
   }
   if (!d.tokens.length && S.page !== 'notices') {
     parts.push(banner('info', 'user', '点一下「一键生成账号」，再登录游戏就能开始用。',
@@ -510,7 +523,8 @@ function renderOverview(d) {
       : `<span class="push ok">推送到${b.kind === 'ntfy' ? '安卓' : ' iPhone'}</span>`;
     const muted = a.state !== 'invalid' && a.local_notify === false ? '<span class="push">本机已静默</span>' : '';
     const sub = [push, muted].filter(Boolean).join('');
-    return `<div class="mini ov-account"><div class="main-text"><b>${esc(a.role ? roleName(a.role.label) : a.name || a.token)}</b>${sub ? `<div class="sub-line">${sub}</div>` : ''}</div><span class="state ${cls}">${label}</span></div>`;
+    const labelName = a.role ? roleName(a.role.label) : (a.name && a.name !== '邀请加入' ? a.name : '新账号（待登录游戏）');
+    return `<div class="mini ov-account"><div class="main-text"><b>${esc(labelName)}</b>${sub ? `<div class="sub-line">${sub}</div>` : ''}</div><span class="state ${cls}">${label}</span></div>`;
   });
   if (d.tokens.length && phone.running && !phone.waiting && !phone.enroll) {
     const [text, cls] = pipes ? [`手机正在经这台电脑玩：${pipes} 条游戏连接`, 'ok'] : problems.length ? [problems[0], 'warn'] : ['没有手机经这台电脑玩', ''];
@@ -715,7 +729,6 @@ function noticesEmpty() {
   if (tokens.every((a) => a.state === 'checking')) {
     return '<div class="card guide-card"><h3>正在准备账号…</h3><p>正在连接服务器确认账号状态，请稍候。</p></div>';
   }
-  const isNeedLogin = (a) => a.state === 'no_role' || (a.state === 'pending' && a.pending?.label === '还没登录游戏');
   if (tokens.every(isNeedLogin)) {
     return `<div class="card guide-card">
       <h3>最后一步：登录一次游戏</h3>
@@ -777,16 +790,24 @@ function renderAccounts(d) {
   const key = JSON.stringify(d.tokens);
   if (key === S.accountsKey) return;
   S.accountsKey = key;
+  const hasOk = d.tokens.some((a) => a.state === 'ok');
+  const hasNeedLogin = d.tokens.some(isNeedLogin);
+  $('add-public')?.classList.toggle('hidden', hasNeedLogin);
   $('account-list').innerHTML = d.tokens.map((a, index) => {
     const [label, cls] = accountState(a);
     const role = a.role ? a.role.label : '';
     const title = a.state === 'invalid' ? '无效的 Token' : a.role ? roleName(role) : (a.name && a.name !== '邀请加入' ? a.name : '新账号（待登录游戏）');
+    const expireAt = Number(a.pending?.expires_at) || 0;
+    const expireSpan = expireAt > 0
+      ? `<span data-expire-at="${expireAt}">${esc(expireCountdownText(expireAt))}</span>`
+      : '超过 24 小时未登录游戏会自动失效，失效后即可删除';
     let problem = '';
     if (a.state === 'problem') problem = `<div class="account-problem"><b>${esc(a.problem.title)}</b><br>${esc(a.problem.text)}</div>`;
     else if (a.state === 'invalid') problem = '<div class="account-problem">服务器不认这个 Token（可能复制错了，或已被管理员停用）。这个账号的数据不会上传。请找管理员要正确的 Token，删掉这个后重新添加。</div>';
-    else if (a.state === 'pending' && a.pending) problem = `<div class="account-problem warn"><b>${esc(a.pending.title)}</b><br>${esc(a.pending.text)}</div>`;
+    else if (a.state === 'pending' && a.pending && hasOk && isNeedLogin(a)) problem = `<div class="account-problem warn"><b>${esc(a.pending.title)}</b><br>当前已有正常运行的账号。若你只玩 1 个网易账号，可忽略此项（不影响正常使用），${expireSpan}。若要在同电脑多开另一个网易账号，登录该账号即可绑定。</div>`;
+    else if (a.state === 'pending' && a.pending) problem = `<div class="account-problem warn"><b>${esc(a.pending.title)}</b><br>${esc(a.pending.text)}${expireAt > 0 ? `<br><span class="muted">${expireSpan}。</span>` : ''}</div>`;
     else if (a.state === 'pending') problem = '<div class="account-problem warn">这个账号正在等待确认，通过后自动开始接收通知和推送。</div>';
-    else if (a.state === 'no_role') problem = '<div class="account-problem warn">还没收到这个账号的游戏登录。' + LOGIN_STEPS + '。若只是切同一网易账号下的其他角色，无需新建账号，直接登录即可自动共用原账号。</div>';
+    else if (a.state === 'no_role') problem = `<div class="account-problem warn">还没收到这个账号的游戏登录。${LOGIN_STEPS}。若只是切同一网易账号下的其他角色，无需新建账号，直接登录即可自动共用原账号。</div>`;
     // A new device of this account asks whether it is the player's (the server's words, 2026-11-12).
     // A new computer joining may be an internet cafe's (the server's `temp`): 是我，临时用.
     if (a.confirm) problem = `<div class="account-problem warn"><b>${esc(a.confirm.title)}</b><br>${esc(a.confirm.text)}
@@ -1529,12 +1550,20 @@ function renderChecks(d) {
   const accounts = d.tokens;
   const offline = accounts.length && accounts.every((a) => a.state === 'offline');
   const serverOk = !offline && accounts.some((a) => a.state !== 'checking');
+  const hasOk = accounts.some((a) => a.state === 'ok');
+  const accountOk = accounts.length
+    ? (hasOk && accounts.every((a) => a.state === 'ok' || isNeedLogin(a)) ? true
+      : accounts.every((a) => a.state === 'checking') ? null : false)
+    : false;
+  const accountText = accounts.length
+    ? accounts.map((a) => `${accountDisplay(a)} ${accountState(a)[0]}`).join('；')
+    : '还没有添加账号';
   const mode = d.settings.capture_mode || (d.settings.dumpcap ? 'dumpcap' : 'none');
   const netText = mode === 'pktmon' ? 'Windows 内置抓包（无需 Wireshark）'
     : d.settings.dumpcap || '没有找到可用的抓包组件（Wireshark）';
   const rows = [
     row(serverOk ? true : offline ? false : null, '服务器', offline ? '连接异常' : serverOk ? '已连接' : '未检查'),
-    row(accounts.length ? accounts.every((a) => a.state === 'ok') : false, '账号', accounts.length ? accounts.map((a) => `${a.token} ${accountState(a)[0]}`).join('；') : '还没有添加账号'),
+    row(accountOk, '账号', accountText),
     row(mode !== 'none', '网络组件', netText),
     row(d.capture.state === 'running' ? true : d.capture.state === 'error' ? false : null, '上报', d.capture.state === 'running' ? '运行中' : d.capture.error || '未运行'),
     row(d.stats.connections > 0 ? true : null, '连接', d.stats.connections > 0 ? `${d.stats.connections} 条` : '最近 5 分钟没有看到游戏连接（没在玩游戏时正常）'),
@@ -2066,6 +2095,17 @@ document.addEventListener('click', async (event) => {
   if (!button) return;
   if (button.dataset.confirm && !confirm(button.dataset.confirm)) return;
   const action = button.dataset.action;
+  if (action === 'join_public') {
+    const tokens = S.data?.tokens || [];
+    if (tokens.some(isNeedLogin)) {
+      toast('已有还没登录游戏的账号，直接登录游戏绑定即可，无需重复生成', true);
+      return;
+    }
+    if (tokens.some((a) => a.state === 'ok')
+        && !confirm('当前已有正常运行的账号。同一网易账号的不同区角色共用这 1 个账号，直接登录切换即可，无需再添加。\n\n只有要在同一台电脑上登录第二个不同的网易账号时，才需要再生成一个。确定要添加新账号吗？')) {
+      return;
+    }
+  }
   const extra = button.dataset.index !== undefined ? { index: Number(button.dataset.index) } : {};
   if (button.dataset.answer) extra.answer = button.dataset.answer;
   if (button.dataset.device) extra.device = Number(button.dataset.device);
