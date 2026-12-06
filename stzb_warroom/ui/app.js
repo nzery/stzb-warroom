@@ -1192,8 +1192,7 @@ function pushBlock(a, index, os) {
       勾选“使用其他服务器”填 <code>${esc(ntfy.server)}</code> ${copyLink(ntfy.server, '复制')}</p>` : '';
     return `${sub}<div class="row-actions"><span class="token-text">已绑定 ${esc(a.bark.address)}</span></div>
       <div class="row-actions"><button class="btn ghost small" data-action="bark_test" data-index="${index}">发测试推送</button>
-      <button class="btn ghost small" data-action="bark_unbind" data-index="${index}" data-confirm="解绑后这台${phone}不再收到推送，确定吗？">解绑</button></div>
-      ${a.bark.ally_help ? '<p class="small-note muted">盟友没有电脑？上面“手机”选“盟友手机”，你的推送也发给他。</p>' : ''}`;
+      <button class="btn ghost small" data-action="bark_unbind" data-index="${index}" data-confirm="解绑后这台${phone}不再收到推送，确定吗？">解绑</button></div>`;
   }
   const sources = reusablePushSources(index, os);
   const reuse = sources.length
@@ -1206,45 +1205,6 @@ function pushBlock(a, index, os) {
   }
   return `${reuse}<form class="inline-form phone-bark" data-bark-form="${index}"><input type="text" data-bark-input="${index}" spellcheck="false" autocomplete="off" placeholder="粘贴 Bark 里的地址：https://api.day.app/…">
     <button class="btn ${sources.length ? '' : 'primary'}" type="submit">绑定</button></form>`;
-}
-// An ally's phones (no computer of their own): the server's texts, one line each, a form to add one.
-// An Android one is subscribed by hand in ntfy: its server and topic (no QR code: 2026-11-22 players,
-// ntfy has nowhere to scan one).
-function allyCard(a, index) {
-  const bark = a.bark;
-  if (!bark || !bark.ally_help) {
-    return { html: '<p class="muted">服务器还不支持盟友手机，请稍后再试。</p>' };
-  }
-  const allies = bark.allies || [];
-  const help = bark.ally_help;
-  const max = bark.ally_max || 3;
-  const shownId = S.allyShown && S.allyShown.role === a.role.id ? S.allyShown.id : null;
-  const shown = allies.find((x) => x.id === shownId && x.kind === 'ntfy');
-  const rows = allies.map((x) => `<div class="ally-row${x.id === shownId ? ' active' : ''}">
-      <span class="ally-name">${esc(x.name || '未命名')}</span>
-      <span class="token-text">${x.kind === 'ntfy' ? '安卓' : 'iPhone'} ${esc(x.address)}</span>
-      ${x.error ? `<span class="ally-bad" title="${esc(x.error)}">上一条没送达</span>` : ''}
-      <span class="ally-actions">${x.kind === 'ntfy' ? `<button class="link" data-ally-op="show" data-ally-id="${esc(x.id)}">订阅方法</button>` : ''}
-        <button class="link" data-ally-op="test" data-ally-id="${esc(x.id)}">发测试推送</button>
-        <button class="link" data-ally-op="remove" data-ally-id="${esc(x.id)}" data-confirm="删掉后这台手机不再收到你的推送，确定吗？">删除</button></span></div>`).join('');
-  let how = '';
-  if (shown) {
-    const n = S.allyShown.android || shown.android || {};
-    how = `<div class="ally-how"><b>${esc(shown.name || '这台安卓手机')}的订阅方法</b><ol>${(n.steps || []).map((t) => `<li>${esc(t)}</li>`).join('')}</ol>
-      <p class="phone-sub">服务器 <code>${esc(n.server || '')}</code> ${copyLink(n.server || '', '复制')}，主题 <code>${esc(n.topic || '')}</code> ${copyLink(n.topic || '', '复制')}</p>
-      ${n.note ? `<p class="small-note muted">${esc(n.note)}</p>` : ''}</div>`;
-  }
-  const form = allies.length >= max ? `<p class="muted">已经 ${allies.length} 台，最多 ${max} 台；要加新的先删掉一台。</p>`
-    : `<form class="inline-form ally-form" data-ally-form="${index}">
-        <input type="text" class="ally-name-input" data-ally-name maxlength="12" spellcheck="false" autocomplete="off" placeholder="盟友名字">
-        <input type="text" data-ally-address spellcheck="false" autocomplete="off" placeholder="粘贴盟友 Bark 里的地址：https://api.day.app/…">
-        <button class="btn primary" type="submit">添加 iPhone</button>
-        <button class="btn" type="button" data-ally-ntfy="${index}">添加安卓手机</button></form>
-      <p class="small-note muted">${esc(help.bark || '')}<br>${esc(help.ntfy || '')}</p>`;
-  return {
-    html: `<h3>盟友手机（${allies.length}/${max}）</h3><p>${esc(help.text || '')}</p>
-      ${rows ? `<div class="ally-list">${rows}</div>` : ''}${how}${form}`,
-  };
 }
 
 // The step's screenshots (the server's `pics`), the window's own files: only the names it has, so
@@ -1319,7 +1279,7 @@ function renderPhone(d) {
   const view = S.phone;
   const accounts = personalAccounts();
   const account = personalAccount();
-  const os = S.phoneOs;
+  const os = S.phoneOs === 'iphone' || S.phoneOs === 'android' ? S.phoneOs : null;
   const forwarding = phoneForwarding(p.exits);
   const problems = phoneProblems(p, forwarding.problems).join('');
   if (S.phoneProblems !== problems) { S.phoneProblems = problems; $('phone-status').innerHTML = problems; }
@@ -1330,7 +1290,7 @@ function renderPhone(d) {
   watchPhone(S.page === 'phone' && Boolean(account) && step?.check === 'connect');
   const qrPart = step && PHONE_QR[step.show] ? step.show : null;
   const { key: _drawn, ...shown } = view;
-  const key = JSON.stringify([shown, accounts.map(({ a }) => [a.role.id, a.bark?.bound, a.bark?.kind, a.bark?.address]), account?.a.role.id, account?.a.bark, os, pipes, S.phoneStep, S.phoneSeen, S.allyShown?.id]);
+  const key = JSON.stringify([shown, accounts.map(({ a }) => [a.role.id, a.bark?.bound, a.bark?.kind, a.bark?.address]), account?.a.role.id, account?.a.bark, os, pipes, S.phoneStep, S.phoneSeen]);
   if (key === view.key) return;
   const box = $('phone-box');
   if (!account) {
@@ -1349,21 +1309,17 @@ function renderPhone(d) {
   if (qrPart && !(view.parts || {})[qrPart] && !view.loading && !view.error && !view.problem) { loadPhone(qrPart); return; }
   view.key = key;
   const typed = [...document.querySelectorAll('#phone-box [data-bark-input]')].map((input) => input.value)[0] || '';
-  const allyTyped = ['data-ally-name', 'data-ally-address'].map((attr) => [...document.querySelectorAll(`#phone-box [${attr}]`)][0]?.value || '');
   const chips = (name, items) => `<div class="vfilter"><span>${name}</span><div class="chips">${items}</div></div>`;
   const who = accounts.length > 1 ? chips('账号', accounts.map(({ a }) =>
     `<button class="chip${a.role.id === account.a.role.id ? ' active' : ''}" data-phone-role="${esc(a.role.id)}">${esc(roleName(a.role.label))}</button>`).join('')) : '';
-  const phones = chips('手机', [['iphone', 'iPhone'], ['android', '安卓'], ['ally', '盟友手机']].map(([id, label]) =>
+  const phones = chips('手机', [['iphone', 'iPhone'], ['android', '安卓']].map(([id, label]) =>
     `<button class="chip${os === id ? ' active' : ''}" data-phone-os="${id}">${label}</button>`).join(''));
   const dots = steps.length ? `<div class="phone-dots">${steps.map((st, i) => `<button class="phone-dot${i === at ? ' active' : ''}${i < at ? ' done' : ''}" data-phone-step="${i}" title="${esc(st.title)}">${i + 1}</button>`).join('')}</div>` : '';
-  const multiNote = accounts.length > 1 && os !== 'ally'
+  const multiNote = accounts.length > 1
     ? '<p class="phone-multi-note muted">同一台电脑的多个账号共用一个手机节点即可，无需每个号都重复扫码；只需在第 1 步给每个账号绑定推送。</p>' : '';
   const bar = `<div class="phone-bar">${who}${phones}${dots}</div>${multiNote}`;
   let body;
-  if (os === 'ally') {
-    const card = allyCard(account.a, account.index);
-    body = `<div class="card phone-step single"><div class="phone-step-body"><div class="phone-step-text">${card.html}</div></div></div>`;
-  } else if (view.error) body = banner('warn', 'info', `${esc(view.error)}`, '<button class="btn" data-phone-retry="1">重试</button>');
+  if (view.error) body = banner('warn', 'info', `${esc(view.error)}`, '<button class="btn" data-phone-retry="1">重试</button>');
   else if (view.problem) body = banner('warn', 'info', esc(view.problem));
   else if (!view.guide) body = '<div class="card empty">正在读取…</div>';
   else if (!os) body = `<div class="card guide-card">
@@ -1372,7 +1328,6 @@ function renderPhone(d) {
     <div class="row-actions">
       <button class="btn primary" type="button" data-phone-os="iphone">我是 iPhone</button>
       <button class="btn primary" type="button" data-phone-os="android">我是安卓手机</button>
-      <button class="btn ghost" type="button" data-phone-os="ally">帮盟友收推送</button>
     </div></div>`;
   else if (!step) body = banner('warn', 'info', '服务器还没有这种手机的步骤，请稍后再试。');
   else {
@@ -1400,31 +1355,6 @@ function renderPhone(d) {
   }
   box.innerHTML = bar + body;
   document.querySelectorAll('#phone-box [data-bark-input]').forEach((input) => { input.value = typed; });
-  ['data-ally-name', 'data-ally-address'].forEach((attr, i) => {
-    const input = [...document.querySelectorAll(`#phone-box [${attr}]`)][0];
-    if (input) input.value = allyTyped[i];
-  });
-}
-
-// What the server answered an ally's add / show: which one to show, with its QR code.
-function allyShow(account, reply, id) {
-  const ally = (reply && reply.allies || []).find((x) => x.id === id);
-  S.allyShown = ally && ally.kind === 'ntfy' ? { role: account.a.role.id, id, android: ally.android } : null;
-}
-
-async function allyAdd(button, payload) {
-  const account = personalAccount();
-  if (!account) return;
-  const before = new Set(((account.a.bark || {}).allies || []).map((x) => x.id));
-  const name = [...document.querySelectorAll('#phone-box [data-ally-name]')][0]?.value || '';
-  try {
-    const reply = await withBusy(button, '添加中', () => act('bark_ally', { index: account.index, op: 'add', name, ...payload }));
-    const added = (reply && reply.allies || []).find((x) => !before.has(x.id));
-    allyShow(account, reply, added && added.id);
-    document.querySelectorAll('#phone-box [data-ally-name], #phone-box [data-ally-address]').forEach((input) => { input.value = ''; });
-    toast(payload.kind === 'ntfy' ? '已添加，把主题和服务器地址发给盟友，在 ntfy 里手动订阅' : '已添加，盟友手机应该收到了一条测试通知');
-    renderPhone(S.data);
-  } catch { /* act said why */ }
 }
 
 
@@ -1485,24 +1415,6 @@ async function phoneClick(event) {
     if (confirm('让这个账号原有的手机节点和订阅失效？已导入的手机需要重新扫码。')) {
       loadPhone(refresh.dataset.phoneRefresh, true, true);
     }
-    return true;
-  }
-  const allyNtfy = event.target.closest('[data-ally-ntfy]');
-  if (allyNtfy) { await allyAdd(allyNtfy, { kind: 'ntfy' }); return true; }
-  const allyOp = event.target.closest('[data-ally-op]');
-  if (allyOp) {
-    const account = personalAccount();
-    if (!account || (allyOp.dataset.confirm && !confirm(allyOp.dataset.confirm))) return true;
-    const { allyOp: op, allyId: id } = allyOp.dataset;
-    if (op === 'show' && S.allyShown?.id === id) { S.allyShown = null; renderPhone(S.data); return true; }
-    try {
-      const reply = await withBusy(allyOp, '', () => act('bark_ally', { index: account.index, op, id }));
-      if (op === 'show') allyShow(account, reply, id);
-      if (op === 'remove' && S.allyShown?.id === id) S.allyShown = null;
-      if (op === 'test') toast('已发送测试推送，问问盟友有没有收到');
-      if (op === 'remove') toast('已删除这台盟友手机');
-      renderPhone(S.data);
-    } catch { /* act said why */ }
     return true;
   }
   if (event.target.closest('[data-phone-retry]')) { S.phone.error = null; renderPhone(S.data); return true; }
@@ -2022,7 +1934,7 @@ document.addEventListener('click', async (event) => {
       S.personalRole = Number(goto.dataset.gotoRole);
       store.set('personalRole', S.personalRole);
       for (const name of PERSONAL) S.personal[name] = { query: {} };
-      if (S.phoneOs === 'ally') {
+      if (S.phoneOs !== 'iphone' && S.phoneOs !== 'android') {
         const picked = personalAccounts().find(({ a }) => a.role.id === S.personalRole);
         const kind = picked?.a.bark?.kind;
         S.phoneOs = kind === 'ntfy' ? 'android' : kind === 'bark' ? 'iphone' : '';
@@ -2129,8 +2041,6 @@ document.addEventListener('submit', async (event) => {
     view.query = { [form.dataset.psearch]: form.querySelector('input').value.trim(), page: 1, ...(show ? { show } : {}) };
     if (personalAsked(view)) loadPersonal(S.page);
     else { view.seq = (view.seq || 0) + 1; view.data = null; view.error = null; view.loading = false; renderPersonal(S.page); }
-  } else if (form.dataset.allyForm !== undefined) {
-    await allyAdd(form.querySelector('button[type="submit"]'), { address: form.querySelector('[data-ally-address]').value });
   } else if (form.dataset.barkForm !== undefined) {
     const index = Number(form.dataset.barkForm);
     const input = form.querySelector('input');

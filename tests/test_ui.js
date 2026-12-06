@@ -167,22 +167,11 @@ async function main() {
     android: { server: 'https://ntfy.example', topic: 'abcd1234', qr: '<svg xmlns="http://www.w3.org/2000/svg"></svg>' } }; });`, context);
   phone = at(0);
   assert.ok(!phone.includes('<img') && phone.includes('data-copy-text="abcd1234"') && phone.includes('右下角“+”'), phone);
-  // an ally's phones: the server's texts, names escaped; an Android one subscribed by hand (no QR code)
-  vm.runInContext(`S.data.tokens.forEach((t) => { t.bark = { bound: false, ally_max: 3,
-      ally_help: { text: '帮<盟友>', bark: 'iPhone：', ntfy: '安卓：' },
-      allies: [{ id: 'a1', name: '<b>老王</b>', kind: 'bark', address: 'https://api.day.app/ABCD…', error: 'down' },
-               { id: 'a2', name: '', kind: 'ntfy', address: 'https://ntfy.example/abcd…',
-                 android: { server: 'https://ntfy.example', topic: 'abcd1234', link: 'ntfy://x', qr: null, steps: ['装 <ntfy>'], note: '只发给他' } }] }; });
-    S.phoneOs = 'ally'; S.allyShown = null; renderPhone(S.data);`, context);
+  // legacy saved phoneOs='ally' falls back to the phone chooser without showing any ally phone UI
+  vm.runInContext(`S.phoneOs = 'ally'; S.data.tokens.forEach((t) => { t.bark = { bound: false }; }); renderPhone(S.data);`, context);
   phone = nodes.get('phone-box').innerHTML;
-  assert.ok(phone.includes('盟友手机（2/3）') && phone.includes('帮&lt;盟友&gt;') && phone.includes('&lt;b&gt;老王') && phone.includes('上一条没送达'), phone);
-  assert.ok(phone.includes('data-ally-form') && phone.includes('data-ally-ntfy') && !phone.includes('<img') && !phone.includes('ally-how'), phone);
-  vm.runInContext(`S.allyShown = { role: 7, id: 'a2', android: { ...S.data.tokens[0].bark.allies[1].android, qr: '<svg xmlns="http://www.w3.org/2000/svg"></svg>' } }; renderPhone(S.data);`, context);
-  phone = nodes.get('phone-box').innerHTML;
-  assert.ok(!phone.includes('<img') && phone.includes('装 &lt;ntfy&gt;') && phone.includes('data-copy-text="abcd1234"'), phone);
-  vm.runInContext(`S.data.tokens.forEach((t) => { t.bark.allies.push({ id: 'a3', name: '三', kind: 'bark', address: 'x' }); }); renderPhone(S.data);`, context);
-  assert.ok(!nodes.get('phone-box').innerHTML.includes('data-ally-form'), 'three at most: no form');
-  vm.runInContext(`S.phoneOs = 'android'; S.allyShown = null; S.data.tokens.forEach((t) => { t.bark = { bound: false }; }); renderPhone(S.data);`, context);
+  assert.ok(phone.includes('选择你的手机') && !phone.includes('盟友手机') && !phone.includes('帮盟友收推送'), phone);
+  vm.runInContext(`S.phoneOs = 'android'; renderPhone(S.data);`, context);
   // A waiting route must not override a game actually going through this computer.
   vm.runInContext(`S.data.phone.exits = ['busy', 'busy', 'unreachable', 'online'].map((state) => ({ state })); renderPhone(S.data);`, context);
   const warnings = nodes.get('phone-status').innerHTML;

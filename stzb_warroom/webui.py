@@ -597,7 +597,7 @@ class Window(ThreadingHTTPServer):
     def act(self, action, body):
         app = self.app
         index = body.get("index")
-        if action in ("remove_token", "chat_use", "bark_bind", "ntfy_bind", "bark_copy", "bark_unbind", "bark_test", "bark_ally", "set_local_notify", "personal", "export_players", "export", "phone", "phone_status", "rejoin_answer", "stop_computer") and type(index) is not int:
+        if action in ("remove_token", "chat_use", "bark_bind", "ntfy_bind", "bark_copy", "bark_unbind", "bark_test", "set_local_notify", "personal", "export_players", "export", "phone", "phone_status", "rejoin_answer", "stop_computer") and type(index) is not int:
             raise ValueError("没有这个账号")
         if action == "bark_copy" and type(body.get("source")) is not int:
             raise ValueError("没有这个账号")
@@ -619,8 +619,6 @@ class Window(ThreadingHTTPServer):
             "set_local_notify": lambda: app.set_local_notify(int(index), body.get("enabled")),
             "rejoin_answer": lambda: app.rejoin_answer(int(index), body.get("answer")),
             "stop_computer": lambda: app.stop_computer(int(index), body.get("device")),
-            "bark_ally": lambda: app.bark_ally(int(index), body.get("op"), body.get("id"), body.get("name"),
-                                               body.get("address"), body.get("kind")),
             "set_setting": lambda: app.set_setting(body.get("name"), body.get("value")),
             "banner_test": app.banner_test,
             "set_ui": lambda: app.set_ui(body.get("key"), body.get("value")),
