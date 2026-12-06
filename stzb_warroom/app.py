@@ -68,6 +68,7 @@ HINTS = (  # what a player can do about a capture failure, from its text
     ("another capture process", "已经有一个程序在上报（可能是另一个窗口），先关掉它。"),
     ("401", "所有 Token 都无效：到“账号”检查 Token。"),
     ("pktmon uac cancelled", "未授予管理员权限：点“重试”，在弹出的系统权限提示中点“是”即可开始上报（也可以到“设置”安装 Wireshark 后免弹窗运行）。"),
+    ("pktmon elevate failed: WinError 5", "系统拒绝了管理员权限提升：请右键程序选“以管理员身份运行”，或到“设置”安装 Wireshark（勾选 Npcap）后免弹窗运行。"),
     ("pktmon", "Windows 内置抓包没能启动：点“重试”并在系统权限提示中点“是”；如果反复失败，可以到“设置”安装 Wireshark。"),
     ("dumpcap not found", "没有找到可用的抓包组件：当前系统不支持免安装抓包，请到“设置”里安装 Wireshark 或手动选择 dumpcap.exe。"),
     ("no adapter found", "没有找到正在上网的网卡：确认这台电脑能上网，再点重试。"),
@@ -171,6 +172,7 @@ class App:
         self.quit = threading.Event()
         self.poke = threading.Event()  # look at the accounts now
         self.exit_said = {}  # (event, relay) -> when the phone exit last said it in the log
+        self.exit_connected = set()  # relay hosts already logged as connected (suppress silent reconnect spam)
         self.settings = self._read_settings()
         self.updated = None  # what this version brought, in the run that shows it (_updated)
         # Only what the player added in the window; ST_CLIENT_TOKEN where there is no vault
@@ -254,6 +256,7 @@ class App:
                              "dumpcap": self.find_dumpcap()[0], "dumpcap_picked": self._picked(),
                              "pktmon": bool(self.find_pktmon()), "capture_mode": capture_mode,
                              "in_temp_dir": winsys.running_from_temp(),
+                             "window_missing": bool(winsys.window_missing_files()),
                              "windows": winsys.WINDOWS},
                 "update": update,
                 "load_failed": self.load_failed,
@@ -1069,6 +1072,7 @@ class App:
                 wake.set()
             relay.sync_scoped(session.get("node_exits", {}), {})
             exits, session["exits"] = session.get("exits") or [], []
+            self.exit_connected.clear()
         for exit_ in exits:
             exit_.close()
         self.touch()
@@ -1092,8 +1096,14 @@ class App:
         key = (event, host)
         now = time.monotonic()
         with self.lock:
-            if event in ("relay_unreachable", "relay_refused", "relay_busy") and now - self.exit_said.get(key, -3600) < 600:
-                return  # retried every few minutes: said once in ten
+            if event == "relay_connected":
+                if host in self.exit_connected:
+                    return  # silent reconnect after transient drop: keep recent logs clean
+                self.exit_connected.add(host)
+            elif event in ("relay_unreachable", "relay_refused", "relay_busy"):
+                self.exit_connected.discard(host)
+                if now - self.exit_said.get(key, -3600) < 600:
+                    return  # retried every few minutes: said once in ten
             self.exit_said[key] = now
         self.log(text[1], text[0])
         self.touch()

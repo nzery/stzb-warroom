@@ -745,10 +745,15 @@ class AppTests(unittest.TestCase):
 
     def test_the_exits_say_a_failing_relay_once_in_a_while(self):
         app = self.app()
+        # Silent reconnects after an already-logged relay_connected do not spam recent logs.
+        app._exit_log(event="relay_connected", relay="https://r.example")
+        app._exit_log(event="relay_connected", relay="https://r.example")
         for _ in range(3):
             app._exit_log(event="relay_unreachable", relay="https://r.example", error="x")
+        app._exit_log(event="relay_connected", relay="https://r.example")
         app._exit_log(event="game_check", ok=False)
         texts = [line["text"] for line in app.logs]
+        self.assertEqual(sum("手机中转：已连接" in t for t in texts), 2)
         self.assertEqual(sum("暂时连不上" in t for t in texts), 1)
         self.assertTrue(any("拦下" in t for t in texts))
 
@@ -1712,7 +1717,9 @@ class PageServerTests(unittest.TestCase):
             return {"id": 3}
 
         with unittest.mock.patch.object(winsys, "window_missing_files", return_value=["icudtl.dat"]), \
+             unittest.mock.patch.object(winsys, "running_from_temp", return_value=False), \
              unittest.mock.patch.object(self.app, "send_diagnostics", side_effect=fake_send):
+            self.assertTrue(self.app.snapshot()["settings"]["window_missing"])
             self.window._open_with_recovery(
                 self.app.state_dir / "window",
                 launcher=lambda *a, **kw: launches.append(a),
@@ -1724,6 +1731,22 @@ class PageServerTests(unittest.TestCase):
         self.assertEqual(browser_urls, [self.window.url])
         self.assertTrue(self.window._browser_fallback)
         self.assertIn("icudtl.dat", diag_texts[0])
+
+    def test_missing_window_files_in_temp_dir_skips_auto_diagnostics(self):
+        browser_urls = []
+        sent = []
+        with unittest.mock.patch.object(winsys, "window_missing_files", return_value=["stzb-window.exe"]), \
+             unittest.mock.patch.object(winsys, "running_from_temp", return_value=True), \
+             unittest.mock.patch.object(self.app, "send_diagnostics", side_effect=lambda **kw: sent.append(kw) or {"id": 4}):
+            self.window._open_with_recovery(
+                self.app.state_dir / "window",
+                launcher=lambda *a, **kw: self.fail("should not launch"),
+                browser=browser_urls.append,
+                close_all=lambda wait=False: None,
+            )
+            time.sleep(0.05)
+        self.assertEqual(browser_urls, [self.window.url])
+        self.assertEqual(sent, [])
 
     def test_keep_banner_waits_while_main_window_is_cold_starting(self):
         opened = []
@@ -1896,6 +1919,47 @@ class PageServerTests(unittest.TestCase):
             ok2, reason2 = self.window._wait_window_ready(ZeroExitProc(), attempt2, 5.0)
         self.assertFalse(ok2)
         self.assertIn("退出码 0", reason2)
+
+        # Exit 0 (single-instance handoff) with active local HTTP progress waits for the live window instead of killing it.
+        with self.window.count_lock:
+            self.window._window_attempt += 1
+            attempt3 = self.window._window_attempt
+        threading.Timer(0.02, self.window.note_http_progress, ("/ui/app.js",)).start()
+        threading.Timer(0.12, self.window.page_open, ("existing-page",)).start()
+        with unittest.mock.patch.object(webui, "WINDOW_POLL_STEP", 0.02), \
+             unittest.mock.patch.object(webui, "WINDOW_ZERO_EXIT_GRACE", 0.05), \
+             unittest.mock.patch.object(webui, "WINDOW_PROGRESS_GRACE", 0.4):
+            ok3, reason3 = self.window._wait_window_ready(ZeroExitProc(), attempt3, 1.0)
+        self.assertTrue(ok3)
+        self.assertIsNone(reason3)
+        self.window.page_gone("existing-page")
+
+    def test_remembered_safe_mode_cold_start_keeps_full_ready_timeout(self):
+        observed_timeouts = []
+        done = threading.Event()
+        self.window._safe_window = True
+
+        class DummyProc:
+            def poll(self):
+                return None
+
+        def fake_wait(proc, attempt, timeout):
+            observed_timeouts.append(timeout)
+            done.set()
+            return True, None
+
+        with unittest.mock.patch.object(webui, "WINDOW_READY_TIMEOUT", 35), \
+             unittest.mock.patch.object(webui, "WINDOW_RETRY_TIMEOUT", 20), \
+             unittest.mock.patch.object(winsys, "window_missing_files", return_value=[]), \
+             unittest.mock.patch.object(self.window, "_wait_window_ready", side_effect=fake_wait):
+            self.window._open_with_recovery(
+                self.app.state_dir / "window",
+                launcher=lambda *a, **kw: DummyProc(),
+                browser=lambda _u: None,
+                close_all=lambda wait=False: None,
+            )
+            self.assertTrue(done.wait(2))
+        self.assertEqual(observed_timeouts, [35])
 
     def test_only_the_ui_folder_is_served(self):
         self.assertEqual(self.request("GET", "/ui/app.css")[0], 200)

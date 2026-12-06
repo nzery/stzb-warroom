@@ -47,12 +47,12 @@ from .update import version
 
 UI = Path(__file__).resolve().parent / "ui"
 TITLE = "工作台"  # the page's <title>, which names the window; plain so it passes for office software (2026-10-29 user)
-OPENING = 25  # seconds a window may take to open (Electron starting) before another is opened
-WINDOW_READY_TIMEOUT = 20  # seconds to wait for Electron cold start before retrying in safe mode / browser
-WINDOW_RETRY_TIMEOUT = 15  # seconds to wait for safe-mode retry (files already warm in OS cache)
+OPENING = 35  # seconds a window may take to open (Electron cold start) before another is opened
+WINDOW_READY_TIMEOUT = 35  # seconds to wait for Electron cold start before retrying in safe mode / browser
+WINDOW_RETRY_TIMEOUT = 20  # seconds to wait for safe-mode retry (files already warm in OS cache)
 WINDOW_PROGRESS_GRACE = 10  # extra seconds granted once Electron starts fetching local page assets
 WINDOW_UAC_GRACE = 25  # extra seconds while PktMon's UAC elevation prompt may hold the desktop
-WINDOW_ZERO_EXIT_GRACE = 3  # seconds to wait for an existing window after single-instance exit 0
+WINDOW_ZERO_EXIT_GRACE = 6  # seconds to wait for an existing window after single-instance exit 0
 WINDOW_POLL_STEP = 0.25
 SAFE_WINDOW_ARGS = (
     "--disable-gpu",
@@ -346,17 +346,21 @@ class Window(ThreadingHTTPServer):
                 self._last_exit_code, self._last_http_stage = code, stage
                 return False, self._format_exit(code, stage)
             now = time.monotonic()
-            if code == 0:
-                if zero_exited_at is None:
-                    zero_exited_at = now
-                if now - zero_exited_at >= zero_grace:
-                    self._last_exit_code, self._last_http_stage = 0, stage
-                    return False, self._format_exit(0, stage)
             deadline = base_deadline
             if stage is not None and http_at is not None:
                 deadline = max(deadline, min(started + timeout + progress_grace, http_at + progress_grace))
             if self._pktmon_starting():
                 deadline = max(deadline, started + timeout + uac_grace)
+            if code == 0:
+                if zero_exited_at is None:
+                    zero_exited_at = now
+                zero_deadline = zero_exited_at + zero_grace
+                if stage is not None and http_at is not None:
+                    # An existing window already started loading local assets after single-instance handoff.
+                    zero_deadline = max(zero_deadline, min(deadline, http_at + progress_grace))
+                if now >= zero_deadline:
+                    self._last_exit_code, self._last_http_stage = 0, stage
+                    return False, self._format_exit(0, stage)
             remaining = deadline - now
             if remaining <= 0:
                 self._last_exit_code, self._last_http_stage = code, stage
@@ -464,7 +468,8 @@ class Window(ThreadingHTTPServer):
             return
         missing = winsys.window_missing_files()
         if missing:
-            cause = "可能程序未解压直接运行导致文件被清理" if winsys.running_from_temp() else "可能压缩包未完整解压或文件被安全软件误删，请重新解压完整包"
+            in_temp = winsys.running_from_temp()
+            cause = "可能程序未解压直接运行导致文件被清理" if in_temp else "可能压缩包未完整解压或文件被安全软件误删，请重新解压完整包"
             self.app.log(
                 f"内置窗口缺少必要文件（{'、'.join(missing)}），{cause}，已改用系统默认浏览器打开",
                 "warn",
@@ -473,7 +478,8 @@ class Window(ThreadingHTTPServer):
                 self._browser_fallback = True
                 self.opened_at = None
             browser(self.url)
-            self._auto_report_window_issue(f"窗口缺少必要文件：{'、'.join(missing)}")
+            if not in_temp:
+                self._auto_report_window_issue(f"窗口缺少必要文件：{'、'.join(missing)}")
             return
         on_log = lambda line: self.app.log(f"窗口输出：{line}", "warn")
         extra = SAFE_WINDOW_ARGS if use_safe else ()
@@ -492,7 +498,8 @@ class Window(ThreadingHTTPServer):
             return  # launcher already fell back to the system browser
 
         def watch():
-            first_timeout = min(WINDOW_RETRY_TIMEOUT, WINDOW_READY_TIMEOUT) if use_safe else WINDOW_READY_TIMEOUT
+            # Cold-starting Electron (even with remembered safe mode) still needs the full cold-start timeout.
+            first_timeout = WINDOW_READY_TIMEOUT
             ok, reason = self._wait_window_ready(process, attempt, first_timeout)
             if ok:
                 return

@@ -422,6 +422,8 @@ function renderBanners(d) {
   }
   if (d.settings?.in_temp_dir) {
     parts.push(banner('warn', 'alert', '<b>检测到程序正在压缩包临时目录中运行</b>：关闭压缩软件后文件会被清理，可能导致窗口打不开且开机启动无效。请先把整个压缩包解压到固定文件夹（如 D:\\率土战局）后再运行。'));
+  } else if (d.settings?.window_missing) {
+    parts.push(banner('warn', 'alert', '<b>内置窗口缺少必要文件</b>：已自动改用浏览器打开，上报和通知不受影响。如需恢复独立窗口，请重新完整解压安装包，并将解压目录加入杀毒软件白名单。'));
   }
   for (const hint of d.hints) {
     if (!S.dismissed.has(hint.id)) parts.push(banner('warn', 'info', esc(hint.text), '', hint.id));
@@ -703,8 +705,9 @@ function noticesEmpty() {
   if (cap.state === 'error' && !allInvalid) {
     const errText = cap.error || '';
     const isUac = errText.includes('pktmon uac cancelled');
+    const isElevateDenied = errText.includes('pktmon elevate failed: WinError 5');
     const needWireshark = errText.includes('dumpcap not found');
-    const title = isUac ? '需要允许一次系统权限才能开始上报' : '上报还没启动';
+    const title = isUac ? '需要允许一次系统权限才能开始上报' : isElevateDenied ? '系统拒绝了管理员权限提升' : '上报还没启动';
     const desc = isUac
       ? '刚才未授予管理员权限，程序还不能读取游戏数据。点下方「重试（允许权限）」，在弹出的系统窗口中点「是」即可；不想每次确认也可以安装 Wireshark。'
       : esc(cap.hint || errText || '网络组件启动失败，请重试。');
