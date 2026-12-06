@@ -310,7 +310,7 @@ function render() {
 
 function captureView(d) {
   const c = d.capture;
-  if (!d.tokens.length) return { cls: 'idle', icon: 'user', title: '还没有添加账号', desc: '点“一键生成账号”，再登录游戏就能用。', dot: '', side: '未开始' };
+  if (!d.tokens.length) return { cls: 'idle', icon: 'user', title: '还没有添加账号', desc: '点“一键加入”，再登录游戏就能用。', dot: '', side: '未开始' };
   switch (c.state) {
     case 'running': if (d.phone?.blind) return { cls: 'wait', icon: 'alert', title: '手机的游戏数据没有抓到', desc: '手机正在经这台电脑玩游戏，但电脑没抓到数据，战报不会上传。点“重新抓包”试试；开着 VPN 或代理的话先关掉。', dot: 'wait', side: '没抓到数据' };
       if (c.lost) return { cls: 'wait', icon: 'alert', title: '换网络后没抓到游戏数据', desc: '电脑刚换了网络，之后没再抓到游戏数据，通知和战报都会中断。还在玩的话点“重新抓包”；没在玩可以不管，这条提示过几分钟会消失。', dot: 'wait', side: '没抓到数据' };
@@ -411,8 +411,8 @@ function renderBanners(d) {
       S.page === 'accounts' ? '' : '<button class="btn primary" data-goto="accounts">去看看</button>'));
   }
   if (!d.tokens.length && S.page !== 'notices') {
-    parts.push(banner('info', 'user', '点一下「一键生成账号」，再登录游戏就能开始用。',
-      '<button class="btn primary" data-action="join_public">一键生成账号</button>'));
+    parts.push(banner('info', 'user', '点一下「一键加入」，再登录游戏就能开始用。',
+      '<button class="btn primary" data-action="join_public">一键加入</button>'));
   }
   // On the overview the status card says it already.
   if (d.capture.state === 'error' && S.page !== 'overview' && !(invalid.length && invalid.length === d.tokens.length)) {
@@ -486,7 +486,7 @@ function renderOverview(d) {
     ? '<button class="btn primary" data-action="start">重试（允许权限）</button><button class="btn" data-action="open_installer">或安装 Wireshark</button>'
     : view.cls === 'err'
     ? '<button class="btn primary" data-action="start">重试</button>'
-    : !d.tokens.length ? '<button class="btn primary" data-action="join_public">一键生成账号</button><button class="btn ghost" data-goto="accounts">手动输入</button>'
+    : !d.tokens.length ? '<button class="btn primary" data-action="join_public">一键加入</button><button class="btn ghost" data-goto="accounts">手动输入</button>'
     : view.cls === 'wait' && d.capture.state === 'running' ? '<button class="btn primary" data-action="restart_capture">重新抓包</button>'
     : view.cls === 'idle' ? '<button class="btn primary" data-action="start">开始上报</button>' : '';
   if ($('hero-actions').dataset.html !== actions) { $('hero-actions').innerHTML = actions; $('hero-actions').dataset.html = actions; }
@@ -679,8 +679,8 @@ function noticesEmpty() {
   if (!tokens.length) {
     const pktmon = S.data.settings?.capture_mode === 'pktmon';
     const step1 = pktmon
-      ? '点下方<b>「一键生成账号」</b>（免邀请码；随后系统弹出权限提示时点<b>「是」</b>即可开始上报）。'
-      : '点下方<b>「一键生成账号」</b>（免邀请码）。';
+      ? '点下方<b>「一键加入」</b>（随后系统弹出权限提示时点<b>「是」</b>即可开始上报）。'
+      : '点下方<b>「一键加入」</b>。';
     return `<div class="card guide-card">
       <h3>两步开始使用</h3>
       <ol class="guide-steps">
@@ -689,8 +689,8 @@ function noticesEmpty() {
       </ol>
       <p>之后在游戏里点开地块或收到敌袭，这里就会自动显示敌军阵容和推荐队伍。</p>
       <div class="row-actions">
-        <button class="btn primary" type="button" data-action="join_public">一键生成账号</button>
-        <button class="btn ghost" type="button" data-goto="accounts">有邀请码或 Token</button>
+        <button class="btn primary" type="button" data-action="join_public">一键加入</button>
+        <button class="btn ghost" type="button" data-goto="accounts">手动输入 Token</button>
       </div>
     </div>`;
   }
@@ -854,7 +854,7 @@ function renderAccounts(d) {
       ${boundRolesHtml}${problem}${temporary}${computers}
       <div class="account-actions">${site}${a.removable ? `<button class="btn ghost small danger-text" data-action="remove_token" data-index="${index}" data-confirm="${
         a.computer && a.computer.kind !== 'own' ? '在这台电脑上删除这个账号？这台电脑会停用，别的电脑照常。' : '删除这个账号？'}">删除账号</button>` : ''}</div></div>`;
-  }).join('') || '<div class="card empty">还没有账号。直接点下面的“一键生成账号”即可使用，无需邀请码。</div>';
+  }).join('') || '<div class="card empty">还没有账号。直接点下面的“一键加入”即可使用。</div>';
 }
 
 // The notice settings: the page as the server gives it (texts and all), the same for every account.
@@ -864,9 +864,9 @@ function renderPrefs(d) {
   if (key === S.prefsKey) return;
   S.prefsKey = key;
   if (!d.tokens.length) {
-    $('prefs').innerHTML = `<div class="card guide-card"><h3>先生成账号，再设置提醒</h3>
-      <p>点下方「一键生成账号」，就能自定义要收哪些通知和手机推送。</p>
-      <div class="row-actions"><button class="btn primary" type="button" data-action="join_public">一键生成账号</button></div></div>`;
+    $('prefs').innerHTML = `<div class="card guide-card"><h3>先一键加入，再设置提醒</h3>
+      <p>点下方「一键加入」，就能自定义要收哪些通知和手机推送。</p>
+      <div class="row-actions"><button class="btn primary" type="button" data-action="join_public">一键加入</button></div></div>`;
     return;
   }
   if (!p.groups) {
@@ -980,9 +980,9 @@ function renderPersonal(page) {
       ? `<div class="card guide-card"><h3>先登录一次游戏</h3>
           <p>直接打开并登录《率土之滨》（已在游戏里请退出重登），认出角色后就能查看。</p>
           <div class="row-actions"><button class="btn ghost" type="button" data-goto="accounts">查看账号状态</button></div></div>`
-      : `<div class="card guide-card"><h3>先生成账号</h3>
-          <p>点下方「一键生成账号」，登录一次游戏后就能查看。</p>
-          <div class="row-actions"><button class="btn primary" type="button" data-action="join_public">一键生成账号</button></div></div>`;
+      : `<div class="card guide-card"><h3>先一键加入</h3>
+          <p>点下方「一键加入」，登录一次游戏后就能查看。</p>
+          <div class="row-actions"><button class="btn primary" type="button" data-action="join_public">一键加入</button></div></div>`;
     return;
   }
   const d = view.data;
@@ -1303,9 +1303,9 @@ function renderPhone(d) {
       ? `<div class="card guide-card"><h3>先登录一次游戏</h3>
           <p>直接登录一次《率土之滨》（已在游戏里请退出重登），认出角色后就能在这里绑定手机推送或设置用手机玩。</p>
           <div class="row-actions"><button class="btn ghost" type="button" data-goto="accounts">查看账号状态</button></div></div>`
-      : `<div class="card guide-card"><h3>先生成账号，再设置手机</h3>
-          <p>点下方「一键生成账号」，登录一次游戏后就能绑定手机推送和用手机玩。</p>
-          <div class="row-actions"><button class="btn primary" type="button" data-action="join_public">一键生成账号</button></div></div>`;
+      : `<div class="card guide-card"><h3>先一键加入，再设置手机</h3>
+          <p>点下方「一键加入」，登录一次游戏后就能绑定手机推送和用手机玩。</p>
+          <div class="row-actions"><button class="btn primary" type="button" data-action="join_public">一键加入</button></div></div>`;
     return;
   }
   if (view.role !== account.a.role.id || (!view.guide && view.problem === undefined && !view.error && !view.loading)) { loadPhone(); return; }
@@ -2015,7 +2015,7 @@ document.addEventListener('click', async (event) => {
   try {
     const result = await withBusy(button, '', () => act(action, extra));
     if (MESSAGES[action]) toast(MESSAGES[action]);
-    if (action === 'join_public') toast((result && result.joined) || '已生成账号');
+    if (action === 'join_public') toast((result && result.joined) || '已一键加入');
     if (action === 'rejoin_answer') { toast((result && result.text) || '已回答'); S.accountsKey = ''; }
     if (action === 'stop_computer') { toast((result && result.text) || '已停用'); S.accountsKey = ''; }
     if (action === 'remove_token' || action === 'join_public') S.accountsKey = '';

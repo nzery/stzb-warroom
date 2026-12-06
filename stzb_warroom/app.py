@@ -477,10 +477,10 @@ class App:
         try:
             new = tokens_in(text) or client_tokens(text)
         except SystemExit:
-            raise ValueError("请粘贴同盟发的邀请码（stj_ 开头）或管理员发给你的 Token（sta_ 开头）")
+            raise ValueError("请粘贴管理员发给你的 Token（sta_ 开头）")
         bad = [token for token in new if not token.startswith("sta_") or len(token) != 47]
         if bad:
-            raise ValueError("Token 应该是 sta_ 开头的 47 个字符（邀请码是 stj_ 开头的 26 个字符），请检查有没有复制完整")
+            raise ValueError("Token 应该是 sta_ 开头的 47 个字符，请检查有没有复制完整")
         with self.lock:
             added = [token for token in new if token not in self.tokens]
             self.tokens = list(dict.fromkeys(self.tokens + new))
@@ -489,7 +489,7 @@ class App:
                 self._prefs_due(add=added)
         self.log(f"已添加 Token {', '.join(mask(token) for token in new)}")
         if joined:
-            self.log(joined.get("text") or "已用邀请码加入")
+            self.log(joined.get("text") or "已一键加入")
         self.restart(keep_capture=True)
         return {"joined": joined.get("text") if joined else None}
 

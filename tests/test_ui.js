@@ -196,7 +196,7 @@ async function main() {
   vm.runInContext(`const savedTokens = S.data.tokens; S.page = 'notices'; S.notices = []; S.filter = 'all'; S.data.tokens = []; S.data.hints = [];
     S.data.settings = { capture_mode: 'pktmon' }; S.data.capture = { state: 'stopped' };
     renderBanners(S.data); renderNotices(); renderPrefs(S.data); renderPersonal('players');`, context);
-  assert.ok(nodes.get('notice-list').innerHTML.includes('一键生成账号'));
+  assert.ok(nodes.get('notice-list').innerHTML.includes('一键加入'));
   assert.ok(nodes.get('notice-list').innerHTML.includes('权限提示'), 'pktmon onboarding mentions UAC upfront');
   assert.ok(nodes.get('prefs').innerHTML.includes('data-action="join_public"'), 'prefs empty state has direct one-click button');
   assert.ok(nodes.get('personal-players').innerHTML.includes('data-action="join_public"'), 'personal empty state has direct one-click button');
