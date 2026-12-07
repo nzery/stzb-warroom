@@ -440,6 +440,8 @@ class Server:
                 if exc.code == 426 and self.outdated:
                     self.outdated()
                 raise
+            except TimeoutError:
+                raise
             except OSError:
                 if attempt == 0:
                     self._transport.reset()
