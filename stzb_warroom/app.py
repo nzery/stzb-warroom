@@ -153,6 +153,7 @@ class App:
         self._kept_source = None  # running PktMonCapture kept across add/remove token to avoid repeat UAC prompts
         self.update = None  # a newer release: {"version", "url", "code_only", "state", "error"}
         self.update_lock = threading.Lock()  # one download at a time
+        self._transport_downloading = False
         # The downloaded version the launcher could not start, so the exe's own runs: only a start changes it.
         self.load_failed = updates.load_failed(self.state_dir / "app")
         self.relaunch = False  # start again once quit (to run the code an update downloaded)
@@ -1461,12 +1462,34 @@ class App:
             if target and release.get("notes") and kept.get("version") != target["version"]:
                 self.settings["update_notes"] = {"version": target["version"], "notes": release["notes"]}
                 self._write_settings()
+        need_transport = False
         if update and update["state"] == "downloading" and not busy:
             threading.Thread(target=self._download_update, args=(release,), name="update", daemon=True).start()
-        elif update and update["state"] == "ready":
-            self.poke.set()
+        else:
+            if update and update["state"] == "ready":
+                self.poke.set()
+            if not busy and not updates.transport_installed(release):
+                with self.lock:
+                    if not self._transport_downloading:
+                        self._transport_downloading = True
+                        need_transport = True
+        if need_transport:
+            threading.Thread(target=self._download_transport, args=(release,), name="transport-update", daemon=True).start()
         self.touch()
         return {"latest": release["version"], "newer": newer}
+
+    def _download_transport(self, release):
+        try:
+            with self.update_lock:
+                active = self.server.transport_binary() if hasattr(self.server, "transport_binary") else None
+                path = updates.install_transport(release, self.opener, keep_active=active)
+            if path and hasattr(self.server, "use_transport") and self.server.use_transport(path):
+                self.log("网络组件已更新并启用")
+        except (OSError, ValueError, zipfile.BadZipFile) as exc:
+            self.log(f"更新网络组件失败：{exc}", "warn")
+        finally:
+            with self.lock:
+                self._transport_downloading = False
 
     def _download_update(self, release):
         with self.update_lock:
@@ -1477,6 +1500,12 @@ class App:
             except (OSError, ValueError, zipfile.BadZipFile) as exc:
                 state, error = "failed", str(exc)
                 self.log(f"下载新版本失败：{exc}", "warn")
+            if state == "ready" and not updates.transport_installed(release):
+                try:
+                    active = self.server.transport_binary() if hasattr(self.server, "transport_binary") else None
+                    updates.install_transport(release, self.opener, keep_active=active)
+                except (OSError, ValueError, zipfile.BadZipFile) as exc:
+                    self.log(f"下载网络组件失败（不影响升级）：{exc}", "warn")
         with self.lock:
             if self.update and self.update["version"] == release["version"]:
                 self.update.update(state=state, error=error)

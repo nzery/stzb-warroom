@@ -66,6 +66,11 @@ jobs:
           $release = Get-Content build\release.json | ConvertFrom-Json
           $config = Get-Content build\dist\stzb-warroom\config.json | ConvertFrom-Json
           if (-not $release.runtime -or $config.runtime -ne $release.runtime) { throw "the runtime is missing" }
+          if ($env:ST_TRANSPORT_BIN) {
+            if (-not (Test-Path build\dist\stzb-warroom\transport\stzb-transport.exe)) { throw "the transport binary is missing" }
+            if (-not (Test-Path build\stzb-warroom-transport.zip)) { throw "the transport zip is missing" }
+            if (-not $release.files.transport -or -not $release.files.transport.exe_sha256) { throw "the transport manifest is missing" }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: stzb-warroom-windows
@@ -75,7 +80,9 @@ jobs:
           name: stzb-warroom-release
           path: |
             build/stzb-warroom-app.zip
+            build/stzb-warroom-transport.zip
             build/release.json
+          if-no-files-found: ignore
       # The release page says what the annotated tag says: its first line is the title, the rest the
       # notes for players (git tag -a vX.Y.Z -F notes.txt). Generated notes are only a changelog link.
       - name: Release
@@ -92,5 +99,9 @@ jobs:
             echo "the tag has no release notes: make it with git tag -a $TAG -F <notes>" >&2
             exit 1
           fi
-          gh release create "$TAG" build/stzb-warroom-windows.zip build/stzb-warroom-app.zip build/release.json \
+          assets=(build/stzb-warroom-windows.zip build/stzb-warroom-app.zip build/release.json)
+          if [ -f build/stzb-warroom-transport.zip ]; then
+            assets+=(build/stzb-warroom-transport.zip)
+          fi
+          gh release create "$TAG" "${assets[@]}" \
             --title "$title" --notes-file build/notes.md

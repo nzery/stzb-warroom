@@ -263,13 +263,18 @@ def request_body(tokens, body=None, compress=False):
 
 
 def _find_transport_binary():
-    """Optional bundled local HTTP transport helper, or None when running plain Python."""
+    """Optional local HTTP transport helper: env override, then incremental update, then bundled exe."""
     env_path = str(os.environ.get("ST_TRANSPORT_BIN") or "").strip()
     if env_path:
         candidate = Path(env_path)
         if candidate.is_file():
             return candidate
     if getattr(sys, "frozen", False):
+        if sys.platform == "win32":
+            from . import update as updates
+            updated = updates.transport_binary()
+            if updated is not None:
+                return updated
         name = "stzb-transport.exe" if sys.platform == "win32" else "stzb-transport"
         candidate = Path(sys.executable).resolve().parent / "transport" / name
         if candidate.is_file():
@@ -407,14 +412,43 @@ class Server:
                 or (parsed.scheme == "http" and parsed.hostname not in ("127.0.0.1", "localhost"))):
             raise SystemExit("server must be an HTTPS origin (or loopback HTTP)")
         self.origin = origin.rstrip("/")
+        self._custom_ca = ca is not None
         self.context = tls_context(ca)
         self.opener = request.build_opener(request.ProxyHandler({}), _ResolvingHTTPSHandler(context=self.context))
         self.opener.addheaders = list(CLIENT_HEADERS)
         self._local_opener = request.build_opener(request.ProxyHandler({}))
         self._local_opener.addheaders = list(CLIENT_HEADERS)
+        self._transport_lock = threading.Lock()
         binary = None if ca is not None else _find_transport_binary()
         self._transport = _LocalTransport(binary, self.origin) if binary is not None else None
         self.outdated = None  # called when the server answers 426: it no longer serves this version
+
+    def transport_binary(self):
+        with self._transport_lock:
+            return self._transport.binary if self._transport is not None else None
+
+    def use_transport(self, binary):
+        """Hot-activate an incrementally updated transport helper without needing a full restart."""
+        if self._custom_ca or str(os.environ.get("ST_TRANSPORT_BIN") or "").strip():
+            return False
+        if not binary:
+            return False
+        candidate = Path(binary)
+        if not candidate.is_file():
+            return False
+        old = None
+        with self._transport_lock:
+            if self._transport is not None and self._transport.binary == candidate:
+                return False
+            old = self._transport
+            self._transport = _LocalTransport(candidate, self.origin)
+        if old is not None:
+            old.close()
+        return True
+
+    def _get_transport(self):
+        with self._transport_lock:
+            return self._transport
 
     def _send_direct(self, req, timeout):
         try:
@@ -424,9 +458,9 @@ class Server:
                 self.outdated()
             raise
 
-    def _send_via_transport(self, path, data, headers, method, timeout):
+    def _send_via_transport(self, transport, path, data, headers, method, timeout):
         for attempt in range(2):
-            port, key = self._transport.ensure()
+            port, key = transport.ensure()
             req_headers = dict(headers)
             req_headers["X-IPC-Key"] = key
             if timeout is not None and timeout > 0:
@@ -444,7 +478,7 @@ class Server:
                 raise
             except OSError:
                 if attempt == 0:
-                    self._transport.reset()
+                    transport.reset()
                     continue
                 raise
 
@@ -453,15 +487,17 @@ class Server:
 
     def health(self, timeout=10):
         """Check server reachability via GET /health."""
-        if self._transport is not None:
-            return self._send_via_transport("/health", None, {}, "GET", timeout)
+        transport = self._get_transport()
+        if transport is not None:
+            return self._send_via_transport(transport, "/health", None, {}, "GET", timeout)
         return self.opener.open(self.origin + "/health", timeout=timeout)
 
     def open(self, path, tokens, body=None, compress=False, timeout=45, method=None):
         """`tokens`: one token, or a list (the capture upload names all of them)."""
         data, headers = request_body(tokens, body, compress)
-        if self._transport is not None:
-            return self._send_via_transport(path, data, headers, method, timeout)
+        transport = self._get_transport()
+        if transport is not None:
+            return self._send_via_transport(transport, path, data, headers, method, timeout)
         return self._send_direct(request.Request(self.origin + path, data=data, headers=headers, method=method), timeout)
 
     def connection(self):
@@ -471,8 +507,9 @@ class Server:
     def post_bytes(self, path, token, data, kind, timeout=45):
         """POST `data` as it is (a chat image), typed `kind`."""
         headers = {"Authorization": "Bearer " + token, "Content-Type": kind}
-        if self._transport is not None:
-            return self._send_via_transport(path, data, headers, "POST", timeout)
+        transport = self._get_transport()
+        if transport is not None:
+            return self._send_via_transport(transport, path, data, headers, "POST", timeout)
         return self._send_direct(request.Request(self.origin + path, data=data, headers=headers, method="POST"), timeout)
 
     def json(self, path, tokens, body=None, compress=False, timeout=45):
@@ -489,8 +526,9 @@ class Server:
         if tokens:
             headers["Authorization"] = "Bearer " + ",".join(tokens)
         try:
-            if self._transport is not None:
-                ctx = self._send_via_transport("/v1/client/join", data, headers, "POST", timeout)
+            transport = self._get_transport()
+            if transport is not None:
+                ctx = self._send_via_transport(transport, "/v1/client/join", data, headers, "POST", timeout)
             else:
                 ctx = self.opener.open(request.Request(self.origin + "/v1/client/join", data=data, method="POST",
                                                        headers=headers),
@@ -643,7 +681,7 @@ class Connection:
         conn.connect_timeout = min(self.CONNECT, timeout)
         return conn
 
-    def _json_via_transport(self, path, tokens, body, compress, timeout):
+    def _json_via_transport(self, transport, path, tokens, body, compress, timeout):
         data, headers = request_body(tokens, body, compress)
         headers.update(dict(self.server.opener.addheaders))
         headers["X-Transport-Timeout"] = f"{float(timeout):.3f}"
@@ -653,7 +691,7 @@ class Connection:
             self._fresh_next = False
         socket_timeout = float(timeout) + 5.0
         for attempt in range(2):
-            port, key = self.server._transport.ensure()
+            port, key = transport.ensure()
             headers["X-IPC-Key"] = key
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=socket_timeout)
             try:
@@ -666,7 +704,7 @@ class Connection:
                 raise
             except (OSError, http.client.HTTPException) as exc:
                 if attempt == 0:
-                    self.server._transport.reset()
+                    transport.reset()
                     continue
                 raise ConnectionError(f"{type(exc).__name__}: {exc}") from exc
             finally:
@@ -687,8 +725,9 @@ class Connection:
             return json.loads(payload)
 
     def json(self, path, tokens, body=None, compress=False, timeout=45):
-        if self.server._transport is not None:
-            return self._json_via_transport(path, tokens, body, compress, timeout)
+        transport = self.server._get_transport()
+        if transport is not None:
+            return self._json_via_transport(transport, path, tokens, body, compress, timeout)
         data, headers = request_body(tokens, body, compress)
         headers.update(dict(self.server.opener.addheaders))
         if time.monotonic() - self.used_at > self.IDLE:

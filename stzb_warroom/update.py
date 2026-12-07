@@ -26,6 +26,8 @@ from .runner import state_dir
 
 GITHUB = "https://api.github.com/repos/nzery/stzb-warroom/releases/latest"
 APP_LIMIT = 20 * 1024 * 1024  # the code is well under 1 MB
+TRANSPORT_LIMIT = 40 * 1024 * 1024  # compressed helper zip (~8 MB)
+TRANSPORT_EXE = "stzb-transport.exe"
 NOTES_LIMIT = 8000  # characters of a release's notes shown to the player
 SHA256 = set("0123456789abcdef")
 
@@ -105,9 +107,20 @@ def _from_site(index, release):
     if not version(release["version"]):
         raise ValueError("bad version")
     app = release.get("app")
+    transport = None
+    raw_tr = release.get("transport")
+    if isinstance(raw_tr, dict):
+        try:
+            tr_entry = file(raw_tr)
+            exe_sha = str(raw_tr.get("exe_sha256") or "").lower()
+            if len(exe_sha) == 64 and set(exe_sha) <= SHA256:
+                tr_entry["exe_sha256"] = exe_sha
+                transport = tr_entry
+        except (ValueError, KeyError, TypeError):
+            transport = None
     return {"version": str(release["version"]), "runtime": release.get("runtime") or None,
             "url": file(release["full"])["url"], "app": file(app) if app else None,
-            "notes": notes(release.get("notes"))}
+            "transport": transport, "notes": notes(release.get("notes"))}
 
 
 def code_only(release, place=None):
@@ -194,6 +207,116 @@ def clean(place, keep):
     for path in place.iterdir():
         if path.is_dir() and path.name not in keep:
             shutil.rmtree(path, ignore_errors=True)
+
+
+def transport_folder():
+    """Where incrementally updated transport helper binaries are kept."""
+    return state_dir() / "transport"
+
+
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def transport_binary(place=None):
+    """Return the path of an incrementally installed transport helper, or None."""
+    place = place or transport_folder()
+    try:
+        current = json.loads((place / "current.json").read_text(encoding="utf-8"))
+        exe_sha = str(current.get("sha256") or "").lower()
+    except (OSError, ValueError, AttributeError):
+        return None
+    if len(exe_sha) != 64 or not (set(exe_sha) <= SHA256):
+        return None
+    candidate = place / exe_sha[:16] / TRANSPORT_EXE
+    return candidate if candidate.is_file() else None
+
+
+def bundled_transport_binary():
+    """Return the transport helper bundled beside the packaged exe, or None."""
+    if not getattr(sys, "frozen", False):
+        return None
+    name = TRANSPORT_EXE if sys.platform == "win32" else "stzb-transport"
+    candidate = Path(sys.executable).resolve().parent / "transport" / name
+    return candidate if candidate.is_file() else None
+
+
+def transport_installed(release, place=None, bundled=None):
+    """Whether the release's optional transport helper is already present locally (or not applicable)."""
+    tr = (release or {}).get("transport")
+    if not isinstance(tr, dict):
+        return True
+    exe_sha = str(tr.get("exe_sha256") or "").lower()
+    if len(exe_sha) != 64 or not (set(exe_sha) <= SHA256):
+        return True
+    if place is None and not (sys.platform == "win32" and getattr(sys, "frozen", False)):
+        return True
+    target_dir = place or transport_folder()
+    try:
+        current = json.loads((target_dir / "current.json").read_text(encoding="utf-8"))
+        if (isinstance(current, dict) and str(current.get("sha256") or "").lower() == exe_sha
+                and (target_dir / exe_sha[:16] / TRANSPORT_EXE).is_file()):
+            return True
+    except (OSError, ValueError, AttributeError):
+        pass
+    local_bundled = bundled_transport_binary() if bundled is None else bundled
+    if local_bundled is not None and Path(local_bundled).is_file():
+        try:
+            if _sha256_file(local_bundled) == exe_sha:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def install_transport(release, opener, place=None, bundled=None, keep_active=None):
+    """Download and atomically activate the release's transport helper zip. Returns its Path or None."""
+    tr = (release or {}).get("transport")
+    if transport_installed(release, place=place, bundled=bundled):
+        return transport_binary(place)
+    exe_sha = str(tr["exe_sha256"]).lower()
+    try:
+        with get(opener, tr["url"], 120) as response:
+            data = response.read(TRANSPORT_LIMIT + 1)
+    except OSError as exc:
+        raise ValueError(f"下载网络组件失败：{exc}") from None
+    if len(data) != tr["size"] or hashlib.sha256(data).hexdigest() != tr["sha256"]:
+        raise ValueError("下载的网络组件不完整，稍后会再试")
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        members = [m for m in archive.namelist() if not m.endswith("/")]
+        if members != [TRANSPORT_EXE]:
+            raise ValueError("网络组件包的内容不对")
+        exe_bytes = archive.read(TRANSPORT_EXE)
+    if hashlib.sha256(exe_bytes).hexdigest() != exe_sha:
+        raise ValueError("网络组件校验失败，稍后会再试")
+    target_root = place or transport_folder()
+    slot = exe_sha[:16]
+    staging = target_root / (slot + ".new")
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True, exist_ok=True)
+    (staging / TRANSPORT_EXE).write_bytes(exe_bytes)
+    target = target_root / slot
+    if not target.exists():
+        staging.rename(target)
+    else:
+        shutil.rmtree(staging, ignore_errors=True)
+    temporary = target_root / "current.json.tmp"
+    temporary.write_text(json.dumps({"sha256": exe_sha, "file": TRANSPORT_EXE}), encoding="utf-8")
+    os.replace(temporary, target_root / "current.json")
+    keep = {slot}
+    if keep_active is not None:
+        try:
+            active_parent = Path(keep_active).resolve().parent
+            if active_parent.parent == target_root.resolve():
+                keep.add(active_parent.name)
+        except OSError:
+            pass
+    clean(target_root, keep=keep)
+    return target / TRANSPORT_EXE
 
 
 def newer(release):

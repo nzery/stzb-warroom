@@ -318,6 +318,67 @@ class RuntimeTests(unittest.TestCase):
         (updates / "current.json").write_text(json.dumps({"version": "../1.39.2", "runtime": "r1"}))
         self.assertEqual(run_boot(), "builtin")
 
+    def test_transport_does_not_invalidate_runtime_and_installs_incrementally(self):
+        base = ["json", "stzb_warroom", "stzb_warroom.app"] + [f"m{i}" for i in range(20)]
+        first = self.build("tr_a", base)
+        pkg_b = self.root / "tr_a" / "dist"
+        work_b = self.root / "tr_a" / "work"
+        (pkg_b / "transport").mkdir(parents=True)
+        exe_bytes = b"MZ-fake-transport-v1"
+        (pkg_b / "transport" / "stzb-transport.exe").write_bytes(exe_bytes)
+        # Adding transport/stzb-transport.exe keeps runtime unchanged.
+        self.assertEqual(self.release.runtime(pkg_b, work_b, "44.5.1"), first)
+
+        tr_zip_path = self.root / "stzb-warroom-transport.zip"
+        exe_sha = self.release.transport_zip(pkg_b, tr_zip_path)
+        self.assertEqual(exe_sha, hashlib.sha256(exe_bytes).hexdigest())
+        zip_bytes = tr_zip_path.read_bytes()
+        zip_sha = hashlib.sha256(zip_bytes).hexdigest()
+
+        place = self.root / "state_transport"
+        release = {
+            "version": "1.40.0",
+            "transport": {
+                "url": "https://example.test/download/stzb-warroom-1.40.0-transport.zip",
+                "size": len(zip_bytes),
+                "sha256": zip_sha,
+                "exe_sha256": exe_sha,
+            },
+        }
+        # Matching bundled exe skips download.
+        self.assertTrue(update.transport_installed(release, place=place, bundled=pkg_b / "transport" / "stzb-transport.exe"))
+        # Without bundled exe, install_transport downloads, verifies, and activates it.
+        self.assertFalse(update.transport_installed(release, place=place, bundled=self.root / "missing.exe"))
+        calls = []
+
+        def fake_open(req, timeout=0):
+            calls.append(req.full_url)
+            return io.BytesIO(zip_bytes)
+
+        installed_path = update.install_transport(release, fake_open, place=place, bundled=self.root / "missing.exe")
+        self.assertEqual(len(calls), 1)
+        self.assertIsNotNone(installed_path)
+        self.assertEqual(installed_path.read_bytes(), exe_bytes)
+        self.assertTrue(update.transport_installed(release, place=place, bundled=self.root / "missing.exe"))
+        self.assertEqual(update.transport_binary(place), installed_path)
+
+        # Second call is a no-op.
+        update.install_transport(release, fake_open, place=place, bundled=self.root / "missing.exe")
+        self.assertEqual(len(calls), 1)
+
+        # Tampered exe content inside zip is rejected.
+        bad_release = {
+            "version": "1.40.1",
+            "transport": {
+                "url": "https://example.test/download/bad.zip",
+                "size": len(zip_bytes),
+                "sha256": zip_sha,
+                "exe_sha256": "0" * 64,
+            },
+        }
+        with self.assertRaises(ValueError):
+            update.install_transport(bad_release, fake_open, place=place, bundled=self.root / "missing.exe")
+
 
 if __name__ == "__main__":
     unittest.main()

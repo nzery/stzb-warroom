@@ -63,15 +63,14 @@ def runtime(package, work, electron):
     files = []
     for path in sorted(Path(package).rglob("*")):
         name = path.relative_to(package).as_posix()
-        if path.is_file() and name.startswith(("_internal/", "window/", "transport/")) \
+        if path.is_file() and name.startswith(("_internal/", "window/")) \
                 and not name.startswith("_internal/stzb_warroom/"):
             files.append(name)
     app = Path(package) / "window" / "resources" / "app"
-    transport_dir = Path(package) / "transport"
-    transport = ({path.name: sha256(path) for path in sorted(transport_dir.iterdir()) if path.is_file()}
-                 if transport_dir.is_dir() else {})
     # Electron JS files listed in ELECTRON_HOT_FILES are shipped in stzb-warroom-app.zip and loaded
     # by bootstrap.js, so changing them does not invalidate the runtime fingerprint.
+    # The optional transport helper (transport/stzb-transport.exe) is also updated incrementally
+    # via stzb-warroom-transport.zip, so adding or replacing it does not invalidate runtime either.
     hot = set(ELECTRON_HOT_FILES)
     fingerprint = {
         "python": sys.version, "pyinstaller": PyInstaller.__version__, "electron": electron,
@@ -81,8 +80,6 @@ def runtime(package, work, electron):
         "window": {path.name: sha256(path) for path in sorted(app.iterdir())
                    if path.is_file() and path.name not in hot},
     }
-    if transport:
-        fingerprint["transport"] = transport
     return hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -100,6 +97,16 @@ def code_zip(path):
                 archive.write(file, f"electron/{name}")
 
 
+def transport_zip(package, path):
+    """Optional compressed transport helper for incremental updates; returns exe sha256 or None."""
+    exe = Path(package) / "transport" / "stzb-transport.exe"
+    if not exe.is_file():
+        return None
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+        archive.write(exe, exe.name)
+    return sha256(exe)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--version", required=True)
@@ -115,15 +122,28 @@ def main():
     config.update(version=args.version, runtime=built)
     config_path.write_text(json.dumps(config, indent=2), encoding="utf-8")
 
-    full, app = args.out / "stzb-warroom-windows.zip", args.out / "stzb-warroom-app.zip"
+    full = args.out / "stzb-warroom-windows.zip"
+    app = args.out / "stzb-warroom-app.zip"
+    transport = args.out / "stzb-warroom-transport.zip"
     # zipfile writes the Chinese file names with the UTF-8 flag, which every unzip tool reads.
     shutil.make_archive(str(full.with_suffix("")), "zip", args.package.parent, args.package.name)
     code_zip(app)
     files = {kind: {"name": path.name, "size": path.stat().st_size, "sha256": sha256(path)}
              for kind, path in (("full", full), ("app", app))}
+    exe_sha = transport_zip(args.package, transport)
+    if exe_sha:
+        files["transport"] = {
+            "name": transport.name,
+            "size": transport.stat().st_size,
+            "sha256": sha256(transport),
+            "exe_sha256": exe_sha,
+        }
+    else:
+        transport.unlink(missing_ok=True)
     release = {"version": args.version, "runtime": built, "files": files}
     (args.out / "release.json").write_text(json.dumps(release, indent=2), encoding="utf-8")
-    print(f"runtime {built}; built {full.name}, {app.name}, release.json")
+    built_names = ", ".join(entry["name"] for entry in files.values())
+    print(f"runtime {built}; built {built_names}, release.json")
 
 
 if __name__ == "__main__":
