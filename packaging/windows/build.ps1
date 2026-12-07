@@ -18,7 +18,7 @@
 # -Include copies files into the package folder (e.g. the Wireshark installer, which the
 # window offers to run when Wireshark is missing).
 param([string]$Server = $env:ST_SERVER, [string]$Site = $env:ST_SITE, [string[]]$Include = @(),
-      [string]$Version = $env:GITHUB_REF_NAME)
+      [string]$Version = $env:GITHUB_REF_NAME, [string]$Transport = $env:ST_TRANSPORT_BIN)
 $ErrorActionPreference = "Stop"
 if (-not $Server) { throw "no server: pass -Server or set ST_SERVER" }
 $root = Resolve-Path "$PSScriptRoot\..\.."
@@ -79,6 +79,11 @@ $name = -join ([char[]](0x5DE5, 0x4F5C, 0x53F0))  # the window's plain name (工
 if ($LASTEXITCODE) { throw "rcedit failed" }
 
 Copy-Item "packaging\windows\*.txt" $package  # the players' guide
+if ($Transport) {
+    if (-not (Test-Path $Transport)) { throw "transport binary not found: $Transport" }
+    $transportDir = New-Item -ItemType Directory -Force "$package\transport"
+    Copy-Item $Transport "$transportDir\stzb-transport.exe"
+}
 $config = @{ server = $Server }
 if ($Site) { $config.site = $Site }
 # Without a BOM: Windows PowerShell 5's UTF8 encoding would write one.

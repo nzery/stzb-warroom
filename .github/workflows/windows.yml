@@ -25,6 +25,31 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Test the window's page
         run: node tests/test_ui.js
+      - name: Fetch optional transport helper
+        env:
+          ST_TRANSPORT_URL: ${{ secrets.ST_TRANSPORT_URL }}
+          ST_TRANSPORT_SHA256: ${{ secrets.ST_TRANSPORT_SHA256 }}
+          ST_TRANSPORT_TOKEN: ${{ secrets.ST_TRANSPORT_TOKEN }}
+        run: |
+          if (-not $env:ST_TRANSPORT_URL) {
+            Write-Host "no transport URL configured; skipping"
+            exit 0
+          }
+          New-Item -ItemType Directory -Force build\downloads | Out-Null
+          $out = "build\downloads\stzb-transport.exe"
+          $headers = @{}
+          if ($env:ST_TRANSPORT_TOKEN) {
+            $headers["Authorization"] = "Bearer $($env:ST_TRANSPORT_TOKEN)"
+            $headers["Accept"] = "application/octet-stream"
+          }
+          Invoke-WebRequest -UseBasicParsing -Uri $env:ST_TRANSPORT_URL -Headers $headers -OutFile $out
+          if ($env:ST_TRANSPORT_SHA256) {
+            $got = (Get-FileHash $out -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($got -ne $env:ST_TRANSPORT_SHA256.Trim().ToLowerInvariant()) {
+              throw "transport sha256 mismatch: $got"
+            }
+          }
+          "ST_TRANSPORT_BIN=$((Resolve-Path $out).Path)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Build
         env:  # secrets, so the addresses stay out of the source and the public logs
           ST_SERVER: ${{ secrets.ST_SERVER }}

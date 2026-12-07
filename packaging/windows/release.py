@@ -63,10 +63,13 @@ def runtime(package, work, electron):
     files = []
     for path in sorted(Path(package).rglob("*")):
         name = path.relative_to(package).as_posix()
-        if path.is_file() and name.startswith(("_internal/", "window/")) \
+        if path.is_file() and name.startswith(("_internal/", "window/", "transport/")) \
                 and not name.startswith("_internal/stzb_warroom/"):
             files.append(name)
     app = Path(package) / "window" / "resources" / "app"
+    transport_dir = Path(package) / "transport"
+    transport = ({path.name: sha256(path) for path in sorted(transport_dir.iterdir()) if path.is_file()}
+                 if transport_dir.is_dir() else {})
     # Electron JS files listed in ELECTRON_HOT_FILES are shipped in stzb-warroom-app.zip and loaded
     # by bootstrap.js, so changing them does not invalidate the runtime fingerprint.
     hot = set(ELECTRON_HOT_FILES)
@@ -78,6 +81,8 @@ def runtime(package, work, electron):
         "window": {path.name: sha256(path) for path in sorted(app.iterdir())
                    if path.is_file() and path.name not in hot},
     }
+    if transport:
+        fingerprint["transport"] = transport
     return hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()[:16]
 
 

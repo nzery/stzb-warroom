@@ -1612,7 +1612,10 @@ class App:
             snapshot = self.snapshot()
         reach = "?"
         try:
-            with self.server.opener.open(self.server.origin + "/health", timeout=10) as response:
+            health_fn = getattr(self.server, "health", None)
+            ctx = (health_fn(timeout=10) if callable(health_fn)
+                   else self.server.opener.open(self.server.origin + "/health", timeout=10))
+            with ctx as response:
                 reach = f"HTTP {response.status}"
         except OSError as exc:
             reach = self._redact_server(f"{type(exc).__name__}: {exc}")

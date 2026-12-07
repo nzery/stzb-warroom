@@ -1517,3 +1517,90 @@ class DohFallbackTests(unittest.TestCase):
     def test_server_opener_uses_resolving_https_handler(self):
         server = api.Server("https://example.test")
         self.assertTrue(any(isinstance(h, api._ResolvingHTTPSHandler) for h in server.opener.handlers))
+
+
+class LocalTransportTests(unittest.TestCase):
+    def _write_fake_transport(self, folder: Path) -> Path:
+        import sys
+        script = folder / ("fake-transport.cmd" if sys.platform == "win32" else "fake-transport")
+        py_code = folder / "fake_transport.py"
+        py_code.write_text(
+            "import json, sys\n"
+            "from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer\n"
+            "cfg = json.loads(sys.stdin.readline())\n"
+            "key = cfg['ipc_key']\n"
+            "class H(BaseHTTPRequestHandler):\n"
+            "    def log_message(self, *a): pass\n"
+            "    def _handle(self):\n"
+            "        if self.headers.get('X-IPC-Key') != key:\n"
+            "            self.send_response(403); self.end_headers(); return\n"
+            "        length = int(self.headers.get('Content-Length') or 0)\n"
+            "        body = self.rfile.read(length) if length else b''\n"
+            "        if self.path == '/ct':\n"
+            "            self.send_response(504); self.send_header('X-Transport-Error', 'connect_timeout')\n"
+            "            self.end_headers(); self.wfile.write(b'ct'); return\n"
+            "        if self.path == '/to':\n"
+            "            self.send_response(504); self.send_header('X-Transport-Error', 'timeout')\n"
+            "            self.end_headers(); self.wfile.write(b'to'); return\n"
+            "        if self.path == '/old':\n"
+            "            self.send_response(426); self.end_headers(); self.wfile.write(b'{}'); return\n"
+            "        if self.path == '/v1/client/join':\n"
+            "            out = json.dumps({'token': 'sta_' + 'a' * 43, 'scope': 'demo', 'text': 'ok'}).encode()\n"
+            "            self.send_response(201); self.send_header('Content-Type', 'application/json')\n"
+            "            self.send_header('Content-Length', str(len(out))); self.end_headers(); self.wfile.write(out); return\n"
+            "        out = json.dumps({'path': self.path, 'auth': self.headers.get('Authorization', ''), 'len': len(body)}).encode()\n"
+            "        self.send_response(200); self.send_header('Content-Type', 'application/json')\n"
+            "        self.send_header('Content-Length', str(len(out))); self.end_headers(); self.wfile.write(out)\n"
+            "    do_GET = _handle\n"
+            "    do_POST = _handle\n"
+            "srv = ThreadingHTTPServer(('127.0.0.1', 0), H)\n"
+            "print(json.dumps({'port': srv.server_address[1], 'version': 'test'}), flush=True)\n"
+            "import threading\n"
+            "threading.Thread(target=srv.serve_forever, daemon=True).start()\n"
+            "sys.stdin.read()\n"
+            "srv.shutdown()\n",
+            encoding="utf-8",
+        )
+        if sys.platform == "win32":
+            script.write_text(f'@"{sys.executable}" "{py_code}"\r\n', encoding="utf-8")
+        else:
+            script.write_text(f'#!/usr/bin/env sh\nexec "{sys.executable}" "{py_code}"\n', encoding="utf-8")
+            script.chmod(0o755)
+        return script
+
+    def test_server_and_connection_use_local_transport_when_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = self._write_fake_transport(Path(tmp))
+            with unittest.mock.patch.dict(os.environ, {"ST_TRANSPORT_BIN": str(binary)}):
+                server = api.Server("https://example.test")
+                self.addCleanup(lambda: server._transport.close() if server._transport else None)
+                self.assertIsNotNone(server._transport)
+                outdated = []
+                server.outdated = lambda: outdated.append(True)
+
+                with server.health(timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(json.load(resp)["path"], "/health")
+
+                joined = server.join(None, timeout=5)
+                self.assertTrue(joined["token"].startswith("sta_"))
+
+                conn = server.connection()
+                res = conn.json("/v2/capture/frames", ["sta_1", "sta_2"], {"a": 1}, compress=True, timeout=5)
+                self.assertEqual(res["path"], "/v2/capture/frames")
+                self.assertEqual(res["auth"], "Bearer sta_1,sta_2")
+                self.assertGreater(res["len"], 0)
+
+                with self.assertRaises(api.ConnectTimeout):
+                    conn.json("/ct", "sta_1", timeout=5)
+                with self.assertRaises(TimeoutError):
+                    conn.json("/to", "sta_1", timeout=5)
+                with self.assertRaises(api.HTTPError):
+                    conn.json("/old", "sta_1", timeout=5)
+                self.assertEqual(outdated, [True])
+
+                # Subprocess crash recovers automatically on the next request.
+                server._transport._proc.terminate()
+                server._transport._proc.wait(timeout=3)
+                recovered = server.json("/v1/client/status", "sta_1", timeout=5)
+                self.assertEqual(recovered["path"], "/v1/client/status")

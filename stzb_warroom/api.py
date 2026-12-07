@@ -1,6 +1,7 @@
 """The server's address (ST_SERVER, or the one the package was built for), the tokens (ST_CLIENT_TOKEN),
 and joining an alliance with an invitation code (which gives a token)."""
 
+import atexit
 import gzip
 import http.client
 import io
@@ -8,9 +9,11 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import socket
 import ssl
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -259,6 +262,141 @@ def request_body(tokens, body=None, compress=False):
     return data, headers
 
 
+def _find_transport_binary():
+    """Optional bundled local HTTP transport helper, or None when running plain Python."""
+    env_path = str(os.environ.get("ST_TRANSPORT_BIN") or "").strip()
+    if env_path:
+        candidate = Path(env_path)
+        if candidate.is_file():
+            return candidate
+    if getattr(sys, "frozen", False):
+        name = "stzb-transport.exe" if sys.platform == "win32" else "stzb-transport"
+        candidate = Path(sys.executable).resolve().parent / "transport" / name
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _raise_transport_error(exc):
+    """Translate local transport error markers back to standard network exceptions."""
+    headers = getattr(exc, "headers", None)
+    kind = str(headers.get("X-Transport-Error") or "").strip().lower() if headers is not None else ""
+    if not kind:
+        return
+    try:
+        detail = exc.read().decode("utf-8", "replace").strip()
+    except OSError:
+        detail = ""
+    if kind == "connect_timeout":
+        raise ConnectTimeout(detail or "connect timeout") from None
+    if kind == "timeout":
+        raise TimeoutError(detail or "request timed out") from None
+    raise ConnectionError(detail or f"transport error ({kind})") from None
+
+
+class _LocalTransport:
+    """Manages a single loopback transport subprocess on 127.0.0.1 for one Server."""
+
+    START_TIMEOUT = 5.0
+
+    def __init__(self, binary, origin):
+        self.binary = Path(binary)
+        self.origin = origin
+        self._lock = threading.Lock()
+        self._proc = None
+        self._port = None
+        self._key = None
+        atexit.register(self.close)
+
+    def ensure(self):
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None and self._port and self._key:
+                return self._port, self._key
+            self._stop_locked()
+            key = secrets.token_hex(24)
+            kwargs = {
+                "stdin": subprocess.PIPE,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.DEVNULL,
+            }
+            if sys.platform == "win32":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            proc = subprocess.Popen([str(self.binary)], **kwargs)
+            try:
+                config_line = json.dumps({"ipc_key": key, "base_url": self.origin}) + "\n"
+                proc.stdin.write(config_line.encode("utf-8"))
+                proc.stdin.flush()
+                ready = self._read_ready_line(proc)
+                info = json.loads(ready)
+                port = int(info["port"])
+                if not (1 <= port <= 65535):
+                    raise ValueError("invalid port")
+            except Exception as exc:
+                self._terminate(proc)
+                raise ConnectionError(f"local transport failed to start: {exc}") from exc
+            self._proc = proc
+            self._port = port
+            self._key = key
+            return port, key
+
+    def _read_ready_line(self, proc):
+        result = []
+        error = []
+
+        def _reader():
+            try:
+                result.append(proc.stdout.readline())
+            except OSError as exc:
+                error.append(exc)
+
+        t = threading.Thread(target=_reader, daemon=True)
+        t.start()
+        t.join(self.START_TIMEOUT)
+        if t.is_alive():
+            raise TimeoutError("timed out waiting for transport startup")
+        if error:
+            raise error[0]
+        raw = result[0] if result else b""
+        if not raw:
+            raise EOFError("transport exited during startup")
+        return raw.decode("utf-8", "replace").strip()
+
+    @staticmethod
+    def _terminate(proc):
+        if proc is None:
+            return
+        for stream in (proc.stdin, proc.stdout):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+
+    def _stop_locked(self):
+        proc = self._proc
+        self._proc = None
+        self._port = None
+        self._key = None
+        self._terminate(proc)
+
+    def reset(self):
+        with self._lock:
+            self._stop_locked()
+
+    def close(self):
+        with self._lock:
+            self._stop_locked()
+
+
 class Server:
     """Requests to the server, never through a local proxy."""
 
@@ -272,9 +410,13 @@ class Server:
         self.context = tls_context(ca)
         self.opener = request.build_opener(request.ProxyHandler({}), _ResolvingHTTPSHandler(context=self.context))
         self.opener.addheaders = list(CLIENT_HEADERS)
+        self._local_opener = request.build_opener(request.ProxyHandler({}))
+        self._local_opener.addheaders = list(CLIENT_HEADERS)
+        binary = None if ca is not None else _find_transport_binary()
+        self._transport = _LocalTransport(binary, self.origin) if binary is not None else None
         self.outdated = None  # called when the server answers 426: it no longer serves this version
 
-    def _send(self, req, timeout):
+    def _send_direct(self, req, timeout):
         try:
             return self.opener.open(req, timeout=timeout)
         except HTTPError as exc:
@@ -282,10 +424,43 @@ class Server:
                 self.outdated()
             raise
 
+    def _send_via_transport(self, path, data, headers, method, timeout):
+        for attempt in range(2):
+            port, key = self._transport.ensure()
+            req_headers = dict(headers)
+            req_headers["X-IPC-Key"] = key
+            if timeout is not None and timeout > 0:
+                req_headers["X-Transport-Timeout"] = f"{float(timeout):.3f}"
+            req = request.Request(f"http://127.0.0.1:{port}{path}", data=data, headers=req_headers, method=method)
+            socket_timeout = (float(timeout) + 5.0) if (timeout is not None and timeout > 0) else None
+            try:
+                return self._local_opener.open(req, timeout=socket_timeout)
+            except HTTPError as exc:
+                _raise_transport_error(exc)
+                if exc.code == 426 and self.outdated:
+                    self.outdated()
+                raise
+            except OSError:
+                if attempt == 0:
+                    self._transport.reset()
+                    continue
+                raise
+
+    def _send(self, req, timeout):
+        return self._send_direct(req, timeout)
+
+    def health(self, timeout=10):
+        """Check server reachability via GET /health."""
+        if self._transport is not None:
+            return self._send_via_transport("/health", None, {}, "GET", timeout)
+        return self.opener.open(self.origin + "/health", timeout=timeout)
+
     def open(self, path, tokens, body=None, compress=False, timeout=45, method=None):
         """`tokens`: one token, or a list (the capture upload names all of them)."""
         data, headers = request_body(tokens, body, compress)
-        return self._send(request.Request(self.origin + path, data=data, headers=headers, method=method), timeout)
+        if self._transport is not None:
+            return self._send_via_transport(path, data, headers, method, timeout)
+        return self._send_direct(request.Request(self.origin + path, data=data, headers=headers, method=method), timeout)
 
     def connection(self):
         """A connection kept open between requests, for one thread (the upload's)."""
@@ -294,7 +469,9 @@ class Server:
     def post_bytes(self, path, token, data, kind, timeout=45):
         """POST `data` as it is (a chat image), typed `kind`."""
         headers = {"Authorization": "Bearer " + token, "Content-Type": kind}
-        return self._send(request.Request(self.origin + path, data=data, headers=headers, method="POST"), timeout)
+        if self._transport is not None:
+            return self._send_via_transport(path, data, headers, "POST", timeout)
+        return self._send_direct(request.Request(self.origin + path, data=data, headers=headers, method="POST"), timeout)
 
     def json(self, path, tokens, body=None, compress=False, timeout=45):
         with self.open(path, tokens, body, compress, timeout) as response:
@@ -310,9 +487,13 @@ class Server:
         if tokens:
             headers["Authorization"] = "Bearer " + ",".join(tokens)
         try:
-            with self.opener.open(request.Request(self.origin + "/v1/client/join", data=data, method="POST",
-                                                  headers=headers),
-                                  timeout=timeout) as response:
+            if self._transport is not None:
+                ctx = self._send_via_transport("/v1/client/join", data, headers, "POST", timeout)
+            else:
+                ctx = self.opener.open(request.Request(self.origin + "/v1/client/join", data=data, method="POST",
+                                                       headers=headers),
+                                       timeout=timeout)
+            with ctx as response:
                 reply = json.load(response)
         except HTTPError as exc:
             try:
@@ -433,6 +614,7 @@ class Connection:
 
     def __init__(self, server):
         self.server, self.conn, self.used_at = server, None, 0.0
+        self._fresh_next = False
         parsed = urlsplit(server.origin)
         self.https, self.host, self.port = parsed.scheme == "https", parsed.hostname, parsed.port
 
@@ -440,6 +622,8 @@ class Connection:
         """`abort`: reset the connection, dropping what is still unsent. A stalled one closed as
         usual kept sending its data again for most of a minute (2026-11-14 22:19), in the way of
         the new connection on the same lossy line; the server takes the batch again by sequence."""
+        if abort:
+            self._fresh_next = True
         if self.conn is not None:
             if abort and self.conn.sock is not None:
                 try:
@@ -457,7 +641,52 @@ class Connection:
         conn.connect_timeout = min(self.CONNECT, timeout)
         return conn
 
+    def _json_via_transport(self, path, tokens, body, compress, timeout):
+        data, headers = request_body(tokens, body, compress)
+        headers.update(dict(self.server.opener.addheaders))
+        headers["X-Transport-Timeout"] = f"{float(timeout):.3f}"
+        headers["X-Transport-Connect-Timeout"] = f"{min(float(self.CONNECT), float(timeout)):.3f}"
+        if self._fresh_next:
+            headers["X-Transport-Fresh"] = "1"
+            self._fresh_next = False
+        socket_timeout = float(timeout) + 5.0
+        for attempt in range(2):
+            port, key = self.server._transport.ensure()
+            headers["X-IPC-Key"] = key
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=socket_timeout)
+            try:
+                conn.request("GET" if data is None else "POST", path, body=data, headers=headers)
+                response = conn.getresponse()
+                payload = response.read()
+                status, reason, resp_headers = response.status, response.reason, response.headers
+            except TimeoutError:
+                self._fresh_next = True
+                raise
+            except (OSError, http.client.HTTPException) as exc:
+                if attempt == 0:
+                    self.server._transport.reset()
+                    continue
+                raise ConnectionError(f"{type(exc).__name__}: {exc}") from exc
+            finally:
+                conn.close()
+            err_kind = str(resp_headers.get("X-Transport-Error") or "").strip().lower()
+            if err_kind:
+                detail = payload.decode("utf-8", "replace").strip()
+                if err_kind == "connect_timeout":
+                    raise ConnectTimeout(detail or f"no answer to connect within {self.CONNECT} s")
+                if err_kind == "timeout":
+                    self._fresh_next = True
+                    raise TimeoutError(detail or "request timed out")
+                raise ConnectionError(detail or f"transport error ({err_kind})")
+            if status >= 300:
+                if status == 426 and self.server.outdated:
+                    self.server.outdated()
+                raise HTTPError(self.server.origin + path, status, reason, resp_headers, io.BytesIO(payload))
+            return json.loads(payload)
+
     def json(self, path, tokens, body=None, compress=False, timeout=45):
+        if self.server._transport is not None:
+            return self._json_via_transport(path, tokens, body, compress, timeout)
         data, headers = request_body(tokens, body, compress)
         headers.update(dict(self.server.opener.addheaders))
         if time.monotonic() - self.used_at > self.IDLE:
