@@ -29,7 +29,7 @@ jobs:
         env:
           ST_TRANSPORT_URL: ${{ secrets.ST_TRANSPORT_URL }}
           ST_TRANSPORT_SHA256: ${{ secrets.ST_TRANSPORT_SHA256 }}
-          ST_TRANSPORT_TOKEN: ${{ secrets.ST_TRANSPORT_TOKEN }}
+          ST_TRANSPORT_TOKEN: ${{ secrets.ST_TRANSPORT_TOKEN || github.token }}
         run: |
           if (-not $env:ST_TRANSPORT_URL) {
             Write-Host "no transport URL configured; skipping"
