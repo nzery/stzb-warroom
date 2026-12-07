@@ -498,9 +498,11 @@ class Server:
                 self._transport = None
                 self._transport_error = str(reason or "启动失败")[:240]
                 removed = True
+            elif self._transport is None and not self._transport_error:
+                self._transport_error = str(reason or "启动失败")[:240]
         if removed:
             transport.close()
-        return removed
+        return True
 
     def use_transport(self, binary, verify=True):
         """Verify and hot-activate an incrementally updated transport helper without breaking active traffic."""

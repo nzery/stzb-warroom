@@ -82,7 +82,16 @@ Copy-Item "packaging\windows\*.txt" $package  # the players' guide
 if ($Transport) {
     if (-not (Test-Path $Transport)) { throw "transport binary not found: $Transport" }
     $transportDir = New-Item -ItemType Directory -Force "$package\transport"
-    Copy-Item $Transport "$transportDir\stzb-transport.exe"
+    $transportExe = "$transportDir\stzb-transport.exe"
+    Copy-Item $Transport $transportExe
+    $trDesc = -join ([char[]](0x7387, 0x571F, 0x6218, 0x5C40, 0x7F51, 0x7EDC, 0x7EC4, 0x4EF6))
+    $trProd = -join ([char[]](0x7387, 0x571F, 0x6218, 0x5C40))
+    & build\downloads\rcedit-x64.exe $transportExe --set-icon stzb_warroom\ui\icon.ico `
+        --set-version-string ProductName $trProd --set-version-string FileDescription $trDesc `
+        --set-version-string CompanyName "nzery" --set-version-string OriginalFilename stzb-transport.exe `
+        --set-version-string InternalName stzb-transport `
+        --set-file-version $Version --set-product-version $Version
+    if ($LASTEXITCODE) { throw "rcedit transport failed" }
 }
 $config = @{ server = $Server }
 if ($Site) { $config.site = $Site }
