@@ -13,6 +13,7 @@ import hashlib
 import http.client
 import json
 import os
+import random
 import sqlite3
 import sys
 import threading
@@ -47,6 +48,9 @@ WAIT_FIRST, WAIT_MAX = 15, 300  # a held-back stream is tried again after this, 
 # a large batch through.
 STALL_AFTER = (4, 4, 6, 8, 10)
 RETRY_AFTER = (0, 0, 0.5, 1, 2)  # seconds before the next try, by failures in a row
+# First two missed SYN handshakes retry immediately (single-packet evening loss);
+# sustained connect timeouts back off with jitter so a temporary route blackhole is not flooded.
+CONNECT_RETRY_AFTER = (0, 0, 1, 2, 4, 8, 15, 25)
 SLOW_BATCH = 3  # a batch taking longer than this is logged
 # This run of the program, in each batch's `timing`: the server measures how late a batch is from
 # this program's monotonic clock (not the computer's, which may be off or be set meanwhile), and a
@@ -700,14 +704,16 @@ class Uploader:
                     print(f"upload deferred: {summary}", file=sys.stderr, flush=True)
                     last_error = summary
             except ConnectTimeout:
-                # No answer to the handshake: at once from another port, the stall limit as it was.
-                # Logged once a run of failures (upload_recovered tells how many): a line down for
-                # half an hour would otherwise fill the window's log.
+                # First two missed handshakes retry immediately from another port; sustained
+                # connect timeouts back off with jitter to avoid hammering a blackholed path.
                 if not (self.failures or self.unanswered):
                     self.failed_at = time.monotonic()
                     self.log(event="upload_failed", error="connect timed out", failures=self.failures)
                 self.unanswered += 1
                 last_error = "connect timed out"
+                base_wait = CONNECT_RETRY_AFTER[min(self.unanswered - 1, len(CONNECT_RETRY_AFTER) - 1)]
+                if base_wait > 0:
+                    self.stop.wait(round(base_wait * random.uniform(0.8, 1.2), 2))
                 continue
             except (OSError, ValueError) as exc:
                 # A stalled or broken connection (Connection.json closed it): again on a new one.

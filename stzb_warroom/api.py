@@ -688,8 +688,10 @@ def _dial_https(target, port, server_hostname, context, connect_timeout, timeout
 def connect_https(host, port, context, connect_timeout, timeout):
     """Open a TCP+TLS socket to `(host, port)`, falling back to DoH when the system resolver fails
     or points to a hijacked address. Always verifies the certificate against `host`."""
+    tried = set()
     cached = doh_cached(host) if _can_doh(host) else ()
     for ip in cached:
+        tried.add(ip)
         try:
             return _dial_https(ip, port, host, context, connect_timeout, timeout)
         except OSError:
@@ -697,12 +699,32 @@ def connect_https(host, port, context, connect_timeout, timeout):
     if cached:
         doh_clear(host)
     try:
+        try:
+            sys_ips = list(dict.fromkeys(info[4][0] for info in socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)))
+        except OSError:
+            sys_ips = []
+        if sys_ips:
+            first_exc = None
+            for ip in sys_ips:
+                if ip in tried:
+                    continue
+                tried.add(ip)
+                try:
+                    return _dial_https(ip, port, host, context, connect_timeout, timeout)
+                except OSError as exc:
+                    if first_exc is None:
+                        first_exc = exc
+            if first_exc is not None:
+                raise first_exc
         return _dial_https(host, port, host, context, connect_timeout, timeout)
     except OSError as first_exc:
         if not _can_doh(host):
             raise
         ips, ttl = doh_resolve(host, force=bool(cached))
         for ip in ips:
+            if ip in tried:
+                continue
+            tried.add(ip)
             try:
                 sock = _dial_https(ip, port, host, context, connect_timeout, timeout)
             except OSError:

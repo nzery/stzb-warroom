@@ -483,6 +483,24 @@ class UploadTests(unittest.TestCase):
         self.assertEqual([f["event"] for f in logged], ["upload_failed", "upload_recovered"])
         self.assertEqual(logged[1]["unanswered"], 2)
 
+    def test_sustained_unanswered_handshakes_back_off(self):
+        from stzb_warroom.api import ConnectTimeout
+        uploader = self.uploader(
+            ConnectTimeout("x"), ConnectTimeout("x"), ConnectTimeout("x"), ConnectTimeout("x"), accept()
+        )
+        waits = []
+        uploader.log = lambda **_: None
+        self.feed(uploader, (server_frame(9, [1]), False))
+        uploader.stop.wait = lambda delay: waits.append(delay) or uploader.stop.is_set()
+        uploader.queued.wait = lambda _delay: uploader.stop.set()
+        uploader.run()
+        # First two ConnectTimeouts retry immediately; 3rd (~1s) and 4th (~2s) back off with jitter,
+        # followed by the normal 0.1s post-batch pause.
+        self.assertEqual(len(waits), 3)
+        self.assertTrue(0.7 <= waits[0] <= 1.3, waits)
+        self.assertTrue(1.5 <= waits[1] <= 2.5, waits)
+        self.assertEqual(waits[2], 0.1)
+
     def test_a_connection_handshake_has_its_own_short_limit(self):
         import socket
         from stzb_warroom.api import Connection, ConnectTimeout, Server
