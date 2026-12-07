@@ -245,6 +245,44 @@ def bundled_transport_binary():
     return candidate if candidate.is_file() else None
 
 
+def transport_failed(place=None):
+    """Return {"sha256", "error"} of the last transport binary that failed verification/startup, or None."""
+    place = place or transport_folder()
+    try:
+        data = json.loads((place / "failed.json").read_text(encoding="utf-8"))
+        sha = str(data.get("sha256") or "").lower()
+        err = str(data.get("error") or "").strip()
+        if len(sha) == 64 and set(sha) <= SHA256:
+            return {"sha256": sha, "error": err}
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
+
+
+def mark_transport_failed(exe_sha, error, place=None):
+    """Remember a transport sha256 that failed to start/probe so we do not re-download it in a loop."""
+    place = place or transport_folder()
+    sha = str(exe_sha or "").lower()
+    if len(sha) != 64 or not (set(sha) <= SHA256):
+        return
+    try:
+        place.mkdir(parents=True, exist_ok=True)
+        tmp = place / "failed.json.tmp"
+        tmp.write_text(json.dumps({"sha256": sha, "error": str(error or "")[:300]}, ensure_ascii=False),
+                       encoding="utf-8")
+        os.replace(tmp, place / "failed.json")
+    except OSError:
+        pass
+
+
+def clear_transport_failed(place=None):
+    place = place or transport_folder()
+    try:
+        (place / "failed.json").unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def transport_installed(release, place=None, bundled=None):
     """Whether the release's optional transport helper is already present locally (or not applicable)."""
     tr = (release or {}).get("transport")
@@ -256,6 +294,9 @@ def transport_installed(release, place=None, bundled=None):
     if place is None and not (sys.platform == "win32" and getattr(sys, "frozen", False)):
         return True
     target_dir = place or transport_folder()
+    failed = transport_failed(target_dir)
+    if failed and failed["sha256"] == exe_sha:
+        return True
     try:
         current = json.loads((target_dir / "current.json").read_text(encoding="utf-8"))
         if (isinstance(current, dict) and str(current.get("sha256") or "").lower() == exe_sha
@@ -295,18 +336,27 @@ def install_transport(release, opener, place=None, bundled=None, keep_active=Non
         raise ValueError("网络组件校验失败，稍后会再试")
     target_root = place or transport_folder()
     slot = exe_sha[:16]
-    staging = target_root / (slot + ".new")
-    shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir(parents=True, exist_ok=True)
-    (staging / TRANSPORT_EXE).write_bytes(exe_bytes)
     target = target_root / slot
-    if not target.exists():
-        staging.rename(target)
-    else:
-        shutil.rmtree(staging, ignore_errors=True)
+    target_exe = target / TRANSPORT_EXE
+    if target.exists() and not (target_exe.is_file() and _sha256_file(target_exe) == exe_sha):
+        shutil.rmtree(target, ignore_errors=True)
+    if not target_exe.is_file():
+        if target.exists():
+            tmp_exe = target / (TRANSPORT_EXE + ".tmp")
+            tmp_exe.write_bytes(exe_bytes)
+            os.replace(tmp_exe, target_exe)
+        else:
+            staging = target_root / (slot + ".new")
+            shutil.rmtree(staging, ignore_errors=True)
+            staging.mkdir(parents=True, exist_ok=True)
+            (staging / TRANSPORT_EXE).write_bytes(exe_bytes)
+            staging.rename(target)
+    if not target_exe.is_file():
+        raise ValueError("网络组件写入后丢失（可能被安全软件拦截）")
     temporary = target_root / "current.json.tmp"
     temporary.write_text(json.dumps({"sha256": exe_sha, "file": TRANSPORT_EXE}), encoding="utf-8")
     os.replace(temporary, target_root / "current.json")
+    clear_transport_failed(target_root)
     keep = {slot}
     if keep_active is not None:
         try:
@@ -316,7 +366,7 @@ def install_transport(release, opener, place=None, bundled=None, keep_active=Non
         except OSError:
             pass
     clean(target_root, keep=keep)
-    return target / TRANSPORT_EXE
+    return target_exe
 
 
 def newer(release):

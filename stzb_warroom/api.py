@@ -299,10 +299,14 @@ def _raise_transport_error(exc):
     raise ConnectionError(detail or f"transport error ({kind})") from None
 
 
+class TransportStartError(ConnectionError):
+    """The optional local transport helper could not be started."""
+
+
 class _LocalTransport:
     """Manages a single loopback transport subprocess on 127.0.0.1 for one Server."""
 
-    START_TIMEOUT = 5.0
+    START_TIMEOUT = 8.0
 
     def __init__(self, binary, origin):
         self.binary = Path(binary)
@@ -311,6 +315,7 @@ class _LocalTransport:
         self._proc = None
         self._port = None
         self._key = None
+        self.last_error = None
         atexit.register(self.close)
 
     def ensure(self):
@@ -322,11 +327,15 @@ class _LocalTransport:
             kwargs = {
                 "stdin": subprocess.PIPE,
                 "stdout": subprocess.PIPE,
-                "stderr": subprocess.DEVNULL,
+                "stderr": subprocess.PIPE,
             }
             if sys.platform == "win32":
                 kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-            proc = subprocess.Popen([str(self.binary)], **kwargs)
+            try:
+                proc = subprocess.Popen([str(self.binary)], **kwargs)
+            except OSError as exc:
+                self.last_error = f"{type(exc).__name__}: {exc}"
+                raise TransportStartError(f"local transport failed to start: {self.last_error}") from exc
             try:
                 config_line = json.dumps({"ipc_key": key, "base_url": self.origin}) + "\n"
                 proc.stdin.write(config_line.encode("utf-8"))
@@ -337,12 +346,51 @@ class _LocalTransport:
                 if not (1 <= port <= 65535):
                     raise ValueError("invalid port")
             except Exception as exc:
+                stderr_hint = self._read_stderr_hint(proc)
                 self._terminate(proc)
-                raise ConnectionError(f"local transport failed to start: {exc}") from exc
+                detail = f"{exc} ({stderr_hint})" if stderr_hint else str(exc)
+                self.last_error = detail
+                raise TransportStartError(f"local transport failed to start: {detail}") from exc
+            self._drain_stderr(proc)
             self._proc = proc
             self._port = port
             self._key = key
+            self.last_error = None
             return port, key
+
+    @staticmethod
+    def _read_stderr_hint(proc):
+        stream = getattr(proc, "stderr", None)
+        if stream is None:
+            return ""
+        chunks = []
+
+        def _reader():
+            try:
+                chunks.append(stream.read(512))
+            except OSError:
+                pass
+
+        t = threading.Thread(target=_reader, daemon=True)
+        t.start()
+        t.join(0.5)
+        raw = chunks[0] if chunks else b""
+        return raw.decode("utf-8", "replace").strip()[:240]
+
+    @staticmethod
+    def _drain_stderr(proc):
+        stream = getattr(proc, "stderr", None)
+        if stream is None:
+            return
+
+        def _sink():
+            try:
+                while stream.read(4096):
+                    pass
+            except OSError:
+                pass
+
+        threading.Thread(target=_sink, name="transport-stderr", daemon=True).start()
 
     def _read_ready_line(self, proc):
         result = []
@@ -370,7 +418,7 @@ class _LocalTransport:
     def _terminate(proc):
         if proc is None:
             return
-        for stream in (proc.stdin, proc.stdout):
+        for stream in (proc.stdin, proc.stdout, getattr(proc, "stderr", None)):
             if stream is not None:
                 try:
                     stream.close()
@@ -419,6 +467,8 @@ class Server:
         self._local_opener = request.build_opener(request.ProxyHandler({}))
         self._local_opener.addheaders = list(CLIENT_HEADERS)
         self._transport_lock = threading.Lock()
+        self._transport_error = None
+        self._transport_explicit = bool(str(os.environ.get("ST_TRANSPORT_BIN") or "").strip())
         binary = None if ca is not None else _find_transport_binary()
         self._transport = _LocalTransport(binary, self.origin) if binary is not None else None
         self.outdated = None  # called when the server answers 426: it no longer serves this version
@@ -427,21 +477,64 @@ class Server:
         with self._transport_lock:
             return self._transport.binary if self._transport is not None else None
 
-    def use_transport(self, binary):
-        """Hot-activate an incrementally updated transport helper without needing a full restart."""
-        if self._custom_ca or str(os.environ.get("ST_TRANSPORT_BIN") or "").strip():
+    def transport_status(self):
+        with self._transport_lock:
+            tr = self._transport
+            err = self._transport_error or (tr.last_error if tr is not None else None)
+            return {
+                "active": tr is not None,
+                "running": bool(tr is not None and tr._proc is not None and tr._proc.poll() is None),
+                "binary": str(tr.binary) if tr is not None else None,
+                "error": err,
+            }
+
+    def _disable_transport(self, transport, reason):
+        """Fall back to direct Python HTTPS if the local helper fails to start/run."""
+        if self._transport_explicit:
+            return False
+        removed = False
+        with self._transport_lock:
+            if self._transport is transport:
+                self._transport = None
+                self._transport_error = str(reason or "启动失败")[:240]
+                removed = True
+        if removed:
+            transport.close()
+        return removed
+
+    def use_transport(self, binary, verify=True):
+        """Verify and hot-activate an incrementally updated transport helper without breaking active traffic."""
+        if self._custom_ca or self._transport_explicit:
             return False
         if not binary:
             return False
         candidate = Path(binary)
         if not candidate.is_file():
-            return False
-        old = None
+            self._transport_error = "文件不存在（可能被安全软件拦截）"
+            raise ValueError(self._transport_error)
         with self._transport_lock:
             if self._transport is not None and self._transport.binary == candidate:
                 return False
+        probe = _LocalTransport(candidate, self.origin)
+        if verify:
+            try:
+                with self._send_via_transport(probe, "/health", None, {}, "GET", 8) as resp:
+                    if getattr(resp, "status", 0) != 200:
+                        raise ValueError(f"health HTTP {getattr(resp, 'status', '?')}")
+            except Exception as exc:
+                probe.close()
+                reason = f"{type(exc).__name__}: {exc}"
+                with self._transport_lock:
+                    self._transport_error = reason[:240]
+                raise ValueError(reason) from None
+        old = None
+        with self._transport_lock:
+            if self._transport is not None and self._transport.binary == candidate:
+                probe.close()
+                return False
             old = self._transport
-            self._transport = _LocalTransport(candidate, self.origin)
+            self._transport = probe
+            self._transport_error = None
         if old is not None:
             old.close()
         return True
@@ -489,7 +582,11 @@ class Server:
         """Check server reachability via GET /health."""
         transport = self._get_transport()
         if transport is not None:
-            return self._send_via_transport(transport, "/health", None, {}, "GET", timeout)
+            try:
+                return self._send_via_transport(transport, "/health", None, {}, "GET", timeout)
+            except TransportStartError as exc:
+                if not self._disable_transport(transport, exc):
+                    raise
         return self.opener.open(self.origin + "/health", timeout=timeout)
 
     def open(self, path, tokens, body=None, compress=False, timeout=45, method=None):
@@ -497,7 +594,11 @@ class Server:
         data, headers = request_body(tokens, body, compress)
         transport = self._get_transport()
         if transport is not None:
-            return self._send_via_transport(transport, path, data, headers, method, timeout)
+            try:
+                return self._send_via_transport(transport, path, data, headers, method, timeout)
+            except TransportStartError as exc:
+                if not self._disable_transport(transport, exc):
+                    raise
         return self._send_direct(request.Request(self.origin + path, data=data, headers=headers, method=method), timeout)
 
     def connection(self):
@@ -509,7 +610,11 @@ class Server:
         headers = {"Authorization": "Bearer " + token, "Content-Type": kind}
         transport = self._get_transport()
         if transport is not None:
-            return self._send_via_transport(transport, path, data, headers, "POST", timeout)
+            try:
+                return self._send_via_transport(transport, path, data, headers, "POST", timeout)
+            except TransportStartError as exc:
+                if not self._disable_transport(transport, exc):
+                    raise
         return self._send_direct(request.Request(self.origin + path, data=data, headers=headers, method="POST"), timeout)
 
     def json(self, path, tokens, body=None, compress=False, timeout=45):
@@ -528,7 +633,14 @@ class Server:
         try:
             transport = self._get_transport()
             if transport is not None:
-                ctx = self._send_via_transport(transport, "/v1/client/join", data, headers, "POST", timeout)
+                try:
+                    ctx = self._send_via_transport(transport, "/v1/client/join", data, headers, "POST", timeout)
+                except TransportStartError as exc:
+                    if not self._disable_transport(transport, exc):
+                        raise
+                    ctx = self.opener.open(request.Request(self.origin + "/v1/client/join", data=data, method="POST",
+                                                           headers=headers),
+                                           timeout=timeout)
             else:
                 ctx = self.opener.open(request.Request(self.origin + "/v1/client/join", data=data, method="POST",
                                                        headers=headers),
@@ -727,7 +839,11 @@ class Connection:
     def json(self, path, tokens, body=None, compress=False, timeout=45):
         transport = self.server._get_transport()
         if transport is not None:
-            return self._json_via_transport(transport, path, tokens, body, compress, timeout)
+            try:
+                return self._json_via_transport(transport, path, tokens, body, compress, timeout)
+            except TransportStartError as exc:
+                if not self.server._disable_transport(transport, exc):
+                    raise
         data, headers = request_body(tokens, body, compress)
         headers.update(dict(self.server.opener.addheaders))
         if time.monotonic() - self.used_at > self.IDLE:

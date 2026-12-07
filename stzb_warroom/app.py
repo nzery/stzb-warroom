@@ -1479,13 +1479,17 @@ class App:
         return {"latest": release["version"], "newer": newer}
 
     def _download_transport(self, release):
+        exe_sha = str(((release or {}).get("transport") or {}).get("exe_sha256") or "").lower()
         try:
             with self.update_lock:
                 active = self.server.transport_binary() if hasattr(self.server, "transport_binary") else None
                 path = updates.install_transport(release, self.opener, keep_active=active)
             if path and hasattr(self.server, "use_transport") and self.server.use_transport(path):
+                updates.clear_transport_failed()
                 self.log("网络组件已更新并启用")
         except (OSError, ValueError, zipfile.BadZipFile) as exc:
+            if exe_sha:
+                updates.mark_transport_failed(exe_sha, str(exc))
             self.log(f"更新网络组件失败：{exc}", "warn")
         finally:
             with self.lock:
@@ -1671,6 +1675,13 @@ class App:
             pkg_line = [f"打包版本：内置 {pkg.get('version') or '-'} / 热更新 {updates.running() or '无'} / runtime {pkg.get('runtime') or '-'}"]
         admin_text = "是" if winpktmon.is_admin() else "否"
         dumpcap_path = winsys.redact_path(snapshot["settings"]["dumpcap"]) if snapshot["settings"]["dumpcap"] else "没有找到"
+        tr_status = self.server.transport_status() if hasattr(self.server, "transport_status") else {}
+        tr_failed = updates.transport_failed()
+        if tr_status.get("active"):
+            tr_line = f"网络组件：已启用（运行中：{'是' if tr_status.get('running') else '待启动'}）"
+        else:
+            tr_err = tr_status.get("error") or (tr_failed.get("error") if tr_failed else None)
+            tr_line = f"网络组件：未启用{f'（{self._redact_server(tr_err)}）' if tr_err else ''}"
         lines = [f"率土战局 {__version__}  {datetime.now():%Y-%m-%d %H:%M:%S}",
                  *([f"触发：{reason}"] if reason else []),
                  f"系统：{winsys.system()}  Python {platform.python_version()}；管理员权限：{admin_text}",
@@ -1684,6 +1695,7 @@ class App:
                  *([f"更新：新版本 {self.load_failed} 没能启动，用的是自带的 {__version__}"] if self.load_failed else []),
                  f"上报：{snapshot['capture']['state']} {self._redact_server(snapshot['capture']['error'] or '')}".rstrip(),
                  f"服务器：{reach}",
+                 tr_line,
                  "电脑时间：" + (f"比游戏{'慢' if snapshot['clock']['offset'] > 0 else '快'} {abs(snapshot['clock']['offset']):.1f} 秒（倒计时按游戏时间）"
                                 if snapshot["clock"]["synced"] else "还没收到游戏的时间同步"),
                  f"统计：已上传战报 {snapshot['stats']['uploaded']} 份，"
