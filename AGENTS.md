@@ -15,4 +15,4 @@
   其余地址由服务器下发；注释、测试、提交说明和 tag 说明同样适用。`tests/test_public.py` 检查文件和全部历史，提交前必须通过。
 - 本仓库是公开的：README 只写用户能做什么、怎么用，不写原理、协议和服务器相关内容。
 - 游戏版本与字段的解析对照由服务端维护。公开客户端的代码、测试和提交记录只使用通用逻辑与虚构样例。标签和 Release 说明只写玩家能看到的变化，省略解析方式。
-- 测试：`python3 -m unittest discover -s tests`。测试通过后提交并推送，不必等维护者要求；发版是推带说明的 `v*` tag（见 `packaging/windows/README.md`）。
+- 测试：`PYTHONIOENCODING=cp1252 python3 -m unittest discover -s tests` 与 `node tests/test_ui.js`（`capture.py`/`runner.py` 等模块的 `print()` 保持纯 ASCII，避免在 Windows 英文控制台报 `UnicodeEncodeError`，面向玩家的中文日志走 `app.log()`）。测试通过后提交并推送，不必等维护者要求；发版是推带说明的 `v*` tag（见 `packaging/windows/README.md`）。
