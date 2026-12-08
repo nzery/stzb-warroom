@@ -261,7 +261,8 @@ class UploadTests(unittest.TestCase):
         uploader.queued.wait = lambda _delay: uploader.stop.set()
         uploader.run()
         self.assertEqual(limits, [4, 4, 6, 8])
-        self.assertEqual(waits[:3], [0, 0, 0.5])
+        self.assertEqual(waits[:2], [0, 0])
+        self.assertTrue(0.35 <= waits[2] <= 0.65, waits)
         # the run of failures logged once, and its end
         self.assertEqual([f["event"] for f in logged], ["upload_failed", "upload_recovered"])
         self.assertEqual(logged[1]["failures"], 3)
@@ -500,6 +501,33 @@ class UploadTests(unittest.TestCase):
         self.assertTrue(0.7 <= waits[0] <= 1.3, waits)
         self.assertTrue(1.5 <= waits[1] <= 2.5, waits)
         self.assertEqual(waits[2], 0.1)
+
+    def test_sustained_timeouts_and_mixed_errors_back_off(self):
+        from stzb_warroom.api import ConnectTimeout
+        uploader = self.uploader(
+            TimeoutError("timed out"), TimeoutError("timed out"),
+            TimeoutError("timed out"), TimeoutError("timed out"),
+            TimeoutError("timed out"), TimeoutError("timed out"),
+            ConnectTimeout("x"), TimeoutError("timed out"),
+            accept(),
+        )
+        waits = []
+        uploader.log = lambda **_: None
+        self.feed(uploader, (server_frame(9, [1]), False))
+        uploader.stop.wait = lambda delay: waits.append(delay) or uploader.stop.is_set()
+        uploader.queued.wait = lambda _delay: uploader.stop.set()
+        uploader.run()
+        # Failures 1-2: 0s; 3-6: ~0.5, ~1, ~2, ~4s; 7 (ConnectTimeout, streak=7): ~15s;
+        # 8 (TimeoutError, streak=8): ~15s; followed by 0.1s post-batch pause.
+        self.assertEqual(len(waits), 9, waits)
+        self.assertEqual(waits[:2], [0, 0])
+        self.assertTrue(0.35 <= waits[2] <= 0.65, waits)
+        self.assertTrue(0.75 <= waits[3] <= 1.25, waits)
+        self.assertTrue(1.5 <= waits[4] <= 2.5, waits)
+        self.assertTrue(3.0 <= waits[5] <= 5.0, waits)
+        self.assertTrue(11.5 <= waits[6] <= 18.5, waits)
+        self.assertTrue(11.5 <= waits[7] <= 18.5, waits)
+        self.assertEqual(waits[8], 0.1)
 
     def test_a_connection_handshake_has_its_own_short_limit(self):
         import socket

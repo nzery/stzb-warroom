@@ -47,7 +47,7 @@ WAIT_FIRST, WAIT_MAX = 15, 300  # a held-back stream is tried again after this, 
 # connection. The limit grows with failures in a row so that a slow but working line still gets
 # a large batch through.
 STALL_AFTER = (4, 4, 6, 8, 10)
-RETRY_AFTER = (0, 0, 0.5, 1, 2)  # seconds before the next try, by failures in a row
+RETRY_AFTER = (0, 0, 0.5, 1, 2, 4, 8, 15, 25)  # seconds before the next try, by failures in a row
 # First two missed SYN handshakes retry immediately (single-packet evening loss);
 # sustained connect timeouts back off with jitter so a temporary route blackhole is not flooded.
 CONNECT_RETRY_AFTER = (0, 0, 1, 2, 4, 8, 15, 25)
@@ -711,7 +711,8 @@ class Uploader:
                     self.log(event="upload_failed", error="connect timed out", failures=self.failures)
                 self.unanswered += 1
                 last_error = "connect timed out"
-                base_wait = CONNECT_RETRY_AFTER[min(self.unanswered - 1, len(CONNECT_RETRY_AFTER) - 1)]
+                streak = self.failures + self.unanswered
+                base_wait = CONNECT_RETRY_AFTER[min(streak - 1, len(CONNECT_RETRY_AFTER) - 1)]
                 if base_wait > 0:
                     self.stop.wait(round(base_wait * random.uniform(0.8, 1.2), 2))
                 continue
@@ -722,7 +723,10 @@ class Uploader:
                     self.failed_at = time.monotonic()
                     self.log(event="upload_failed", error=last_error[:120], failures=1)
                 self.failures += 1
-                self.stop.wait(RETRY_AFTER[min(self.failures - 1, len(RETRY_AFTER) - 1)])
+                streak = self.failures + self.unanswered
+                base_wait = RETRY_AFTER[min(streak - 1, len(RETRY_AFTER) - 1)]
+                delay = round(base_wait * random.uniform(0.8, 1.2), 2) if base_wait > 0 else 0
+                self.stop.wait(delay)
                 continue
             if busy:
                 if not self._has_urgent():
