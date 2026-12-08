@@ -174,6 +174,24 @@ def is_hardware(device):
     return bool(device) and not device.upper().startswith(NOT_HARDWARE)
 
 
+def adapter_is_hardware(interface):
+    """Windows: whether `interface` is a real hardware/USB adapter (not a virtual dial-up/VPN adapter)."""
+    if os.name != "nt":
+        return False
+    guid = adapter_guid(interface)
+    if not guid:
+        return False
+    try:
+        device = adapter_names().get(guid, ("", ""))[1]
+    except OSError:
+        return False
+    return is_hardware(device)
+
+
+class AdapterCaptureError(RuntimeError):
+    """Raised when dumpcap cannot open the default route's network adapter."""
+
+
 def adapter_guid(interface):
     match = re.search(r"\{[0-9A-Fa-f-]+\}", interface)
     return match.group().upper() if match else None
@@ -263,6 +281,7 @@ class Capture:
         self.follows_route = interface is None  # an adapter asked for by name stays
         self.route, self.hosts = None, []
         self.pppoe = False  # reading a dial-up connection on the network cards below it
+        self.fallback_on_hardware_error = False  # let the caller fall back to PktMon on route change
         self.route_checked = time.monotonic()
         self.process = None
         self.error = None
@@ -297,6 +316,10 @@ class Capture:
         except (OSError, RuntimeError) as exc:
             failed = exc
         print(f"cannot capture on {route[0]}: {failed}", flush=True)
+        # A real hardware/USB adapter (e.g. phone USB tethering) does not wrap its traffic in PPPoE
+        # on another card: falling back to `pppoes` on unrelated NICs would report "running" with 0 packets.
+        if adapter_is_hardware(route[0]):
+            raise AdapterCaptureError(f"cannot capture on the network adapter: {failed}") from failed
         cards = network_cards(self.dumpcap)
         if not cards:
             raise failed
@@ -309,7 +332,7 @@ class Capture:
                 return
             except (OSError, RuntimeError) as exc:
                 print(f"cannot capture on {', '.join(choice)}: {exc}", flush=True)
-        raise RuntimeError(f"cannot capture on the network adapter: {failed}") from failed
+        raise AdapterCaptureError(f"cannot capture on the network adapter: {failed}") from failed
 
     def _run(self, timeout=15, settle=0):
         """Start dumpcap on self.interface and self.hosts; RuntimeError if it does not run for `settle` seconds."""
@@ -375,6 +398,11 @@ class Capture:
         self.close()
         try:
             self._open(route)
+        except AdapterCaptureError:
+            if self.fallback_on_hardware_error and adapter_is_hardware(route[0]):
+                raise
+            self.interface, self.hosts, self.pppoe = working
+            self._run()
         except (OSError, RuntimeError):
             self.interface, self.hosts, self.pppoe = working
             self._run()

@@ -62,8 +62,8 @@ OUTDATED_CHECK_EVERY = 600
 # A computer clock this far off the game's is told in the log (the countdowns go by the game's anyway).
 CLOCK_TOLD = 2
 BLIND_AFTER = 60  # seconds of the phone's game flowing with no packet captured before the window says so
-ADAPTER_HINT = ("抓不到当前网络的数据，重装 Wireshark 通常没用：先关掉 VPN 和加速器再点重试；还不行的话，"
-                "宽带拨号的电脑可以改用路由器或光猫拨号，或者把“诊断”页的诊断信息发给管理员。")
+ADAPTER_HINT = ("抓不到当前网络的数据，重装 Wireshark 通常没用：如果正在用手机热点或 USB 网卡，请到“设置 → 网络组件”切换为“Windows 内置抓包”；"
+                "其他情况先关掉 VPN 和加速器再点重试，宽带拨号的电脑可改用路由器或光猫拨号，或把“诊断”页的诊断信息发给管理员。")
 HINTS = (  # what a player can do about a capture failure, from its text
     ("another capture process", "已经有一个程序在上报（可能是另一个窗口），先关掉它。"),
     ("401", "所有 Token 都无效：到“账号”检查 Token。"),
@@ -238,7 +238,9 @@ class App:
                      "uploaded": self.totals[0], "uploaded_at": self.totals[1],
                      "connections": uploader.connections() if uploader else 0}
             relogins = [entry for entry in (self.session or {}).get("relogin", {}).values() if entry[2]]
-            capture_mode, _tool, _places = self.capture_method()
+            capture_mode = (self.capture.get("backend")
+                            if self.capture.get("state") in ("starting", "running") and self.capture.get("backend")
+                            else self.capture_method()[0])
             update = dict(self.update) if self.update else None
             if update and self.auto_restart_at is not None and self.auto_restart_version == update.get("version"):
                 update["auto_restart_at"] = self.auto_restart_at
@@ -256,6 +258,7 @@ class App:
                              "autostart": winsys.autostart(), "autostart_available": winsys.autostart_command() is not None,
                              "dumpcap": self.find_dumpcap()[0], "dumpcap_picked": self._picked(),
                              "pktmon": bool(self.find_pktmon()), "capture_mode": capture_mode,
+                             "capture_backend": self.settings.get("capture_backend", "auto"),
                              "in_temp_dir": winsys.running_from_temp(),
                              "window_missing": bool(winsys.window_missing_files()),
                              "windows": winsys.WINDOWS},
@@ -323,7 +326,9 @@ class App:
         # phone_exit: the phone may play through this computer (relay.py). Always on since 2026-11-07
         # (the user: no switch, the phone page's steps are all a player needs); a saved "off" from
         # the switch is not kept.
-        settings = {"keep_running": True, **(value if isinstance(value, dict) else {})}
+        settings = {"keep_running": True, "capture_backend": "auto", **(value if isinstance(value, dict) else {})}
+        if settings.get("capture_backend") not in ("auto", "dumpcap", "pktmon"):
+            settings["capture_backend"] = "auto"
         settings["phone_exit"] = True
         return settings
 
@@ -349,15 +354,34 @@ class App:
             return bool((self.settings.get("window") or {}).get("safe"))
 
     def set_setting(self, name, value):
+        restart_capture = False
         if name == "autostart":
             winsys.set_autostart(bool(value))
         elif name == "keep_running":
             with self.lock:
                 self.settings[name] = bool(value)
                 self._write_settings()
+        elif name == "capture_backend":
+            choice = str(value or "auto").strip().lower()
+            if choice not in ("auto", "dumpcap", "pktmon"):
+                raise ValueError("不支持的抓包方式")
+            if choice == "pktmon" and not (winsys.WINDOWS and self.find_pktmon()):
+                raise ValueError("当前系统不支持 Windows 内置抓包")
+            if choice == "dumpcap" and not self.find_dumpcap()[0]:
+                raise ValueError("没有找到 Wireshark（dumpcap.exe），请先安装或手动选择")
+            with self.lock:
+                changed = self.settings.get("capture_backend", "auto") != choice
+                self.settings["capture_backend"] = choice
+                self._write_settings()
+                restart_capture = bool(changed and self.tokens and not self.quit.is_set())
+            if changed:
+                labels = {"auto": "自动", "pktmon": "Windows 内置抓包", "dumpcap": "Wireshark（dumpcap）"}
+                self.log(f"抓包方式已切换为：{labels[choice]}")
         else:
             raise ValueError(f"unknown setting {name}")
         self.touch()
+        if restart_capture:
+            threading.Thread(target=self.restart, name="switch-capture", daemon=True).start()
 
     def _updated(self):
         """{"version", "notes"} in the run of this version that first shows the notes kept before
@@ -402,11 +426,19 @@ class App:
     def capture_method(self):
         """('dumpcap'|'pktmon'|'none', tool path or None, places looked at).
 
-        Prefer an existing working Wireshark + Npcap install (zero UAC), or an explicitly picked
-        dumpcap; otherwise use Windows' built-in PktMon so new users do not need Wireshark.
+        Respects the player's explicit capture_backend setting ('pktmon' / 'dumpcap') when set;
+        in 'auto' mode, prefers an existing working Wireshark + Npcap install (zero UAC) or an
+        explicitly picked dumpcap, otherwise uses Windows' built-in PktMon.
         """
         explicit = bool(os.environ.get("ST_DUMPCAP") or self._picked())
         dumpcap, places = self.find_dumpcap()
+        pref = self.settings.get("capture_backend", "auto")
+        if pref == "pktmon" and winsys.WINDOWS:
+            pktmon = self.find_pktmon()
+            if pktmon:
+                return "pktmon", pktmon, places
+        if pref == "dumpcap":
+            return ("dumpcap", dumpcap, places) if dumpcap else ("none", None, places)
         if explicit:
             return ("dumpcap", dumpcap, places) if dumpcap else ("none", None, places)
         if not winsys.WINDOWS:
@@ -1356,6 +1388,8 @@ class App:
             self.log("开始上报")
 
         def keep_source(src):
+            if not isinstance(src, winpktmon.PktMonCapture):
+                return False
             with self.lock:
                 if not session.get("keep_capture") or self.quit.is_set():
                     return False
@@ -1367,6 +1401,16 @@ class App:
                     pass
             return True
 
+        def on_backend(new_backend, new_state):
+            with self.lock:
+                if session is self.session:
+                    self.capture["backend"] = new_backend
+                    if new_backend == "pktmon":
+                        self.capture["dumpcap"] = None
+                    self.capture["state"] = new_state
+                    self.capture["reusing"] = False
+            self.touch()
+
         error = None
         try:
             extra = {}
@@ -1375,6 +1419,11 @@ class App:
                 extra["keep_source"] = keep_source
                 if reused_source is not None:
                     extra["source"] = reused_source
+            elif (winsys.WINDOWS and self.settings.get("capture_backend", "auto") == "auto"
+                  and not os.environ.get("ST_DUMPCAP") and not self._picked() and self.find_pktmon()):
+                extra["fallback_pktmon"] = True
+                extra["on_backend"] = on_backend
+                extra["keep_source"] = keep_source
             run_capture(self.server, session["tokens"], self.state_dir, session["stop"], dumpcap=dumpcap,
                         started=started, **extra)
         except Exception as exc:

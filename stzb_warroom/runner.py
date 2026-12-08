@@ -5,7 +5,7 @@ import threading
 from pathlib import Path
 
 from . import winpktmon, winsys
-from .capture import Capture, find_dumpcap
+from .capture import AdapterCaptureError, Capture, find_dumpcap
 from .upload import Queue, Uploader
 
 
@@ -34,14 +34,23 @@ def lock(path):
     return handle
 
 
+def _is_adapter_open_error(exc):
+    if isinstance(exc, AdapterCaptureError):
+        return True
+    text = str(exc)
+    return "cannot capture on the network adapter" in text or "Error opening adapter" in text
+
+
 def run_capture(server, tokens, folder, stop, interface=None, all_hosts=False, dumpcap=None, started=None,
-                backend=None, source=None, keep_source=None):
+                backend=None, source=None, keep_source=None, fallback_pktmon=False, on_backend=None):
     """Capture and upload until `stop` is set; RuntimeError when the capture or the upload fails.
 
     `started(uploader)` runs once capture is active. When `source` is provided (e.g. a running
     elevated PktMon helper reused across token changes), its callback is rebound instead of
     restarting the capture subprocess. When `keep_source(source)` returns True on stop and the
     source is still healthy, it is paused and handed back to the caller rather than closed.
+    When `fallback_pktmon` is True and dumpcap cannot open the active network adapter (e.g. phone
+    USB tethering not bound to Npcap), capture automatically switches to Windows PktMon.
     """
     folder = Path(folder)
     reused = source is not None
@@ -58,6 +67,24 @@ def run_capture(server, tokens, folder, stop, interface=None, all_hosts=False, d
         try:
             uploader = Uploader(Queue(folder / "queue.sqlite"), server, tokens)
             uploader.stop = stop  # a rejected token stops the capture too
+
+            def switch_to_pktmon(exc):
+                nonlocal source
+                if source is not None:
+                    try:
+                        source.close()
+                    except Exception:
+                        pass
+                print(f"当前上网网卡无法用 Wireshark 抓包，自动切换到 Windows 内置抓包（如弹出系统权限提示请点“是”）",
+                      flush=True)
+                if on_backend:
+                    on_backend("pktmon", "starting")
+                source = winpktmon.PktMonCapture(uploader.on_packet, state_dir=folder)
+                uploader.source = source
+                source.start()
+                if on_backend:
+                    on_backend("pktmon", "running")
+
             if reused:
                 source.set_callback(uploader.on_packet)
             else:
@@ -70,19 +97,35 @@ def run_capture(server, tokens, folder, stop, interface=None, all_hosts=False, d
                 else:
                     source = Capture(uploader.on_packet, interface=interface, all_hosts=all_hosts,
                                      **({"dumpcap": dumpcap} if dumpcap else {}))
+                    if fallback_pktmon:
+                        source.fallback_on_hardware_error = True
             uploader.source = source
             thread = threading.Thread(target=uploader.run, name="upload", daemon=True)
             if reused:
                 source.check()
             else:
-                source.start()
+                try:
+                    source.start()
+                except Exception as exc:
+                    if fallback_pktmon and not isinstance(source, winpktmon.PktMonCapture) and _is_adapter_open_error(exc):
+                        switch_to_pktmon(exc)
+                    else:
+                        raise
             thread.start()
             if started:
                 started(uploader)
             told = False
             while not stop.wait(1):
                 source.check()
-                if source.follow():
+                try:
+                    moved = source.follow()
+                except Exception as exc:
+                    if fallback_pktmon and not isinstance(source, winpktmon.PktMonCapture) and _is_adapter_open_error(exc):
+                        switch_to_pktmon(exc)
+                        moved = True
+                    else:
+                        raise
+                if moved:
                     uploader.network_moved()
                     told = False
                 if not told and uploader.lost_after_move():

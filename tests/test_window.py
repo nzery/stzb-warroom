@@ -839,6 +839,26 @@ class AppTests(unittest.TestCase):
         adapter = "capture failed: capture stopped: dumpcap: Error opening adapter: 找不到网络接口。"
         self.assertIn("VPN", appmod.hint(adapter))
         self.assertIn("VPN", appmod.hint("cannot capture on the network adapter: dumpcap stopped"))
+        self.assertIn("Windows 内置抓包", appmod.hint("cannot capture on the network adapter: dumpcap stopped"))
+
+    def test_capture_backend_setting_overrides_auto_choice(self):
+        app = self.app()
+        app.find_dumpcap = lambda: ("C:\\Wireshark\\dumpcap.exe", [])
+        app.find_pktmon = lambda: "C:\\Windows\\System32\\pktmon.exe"
+        with unittest.mock.patch.object(appmod.winsys, "WINDOWS", True), \
+                unittest.mock.patch.object(appmod.winsys, "autostart", lambda: False), \
+                unittest.mock.patch.object(appmod.winsys, "npcap_installed", lambda: True):
+            self.assertEqual(app.capture_method()[0], "dumpcap")
+            app.set_setting("capture_backend", "pktmon")
+            self.assertEqual(app.capture_method()[0], "pktmon")
+            self.assertEqual(app.snapshot()["settings"]["capture_backend"], "pktmon")
+            app.set_setting("capture_backend", "dumpcap")
+            self.assertEqual(app.capture_method()[0], "dumpcap")
+            app.set_setting("capture_backend", "auto")
+            self.assertEqual(app.capture_method()[0], "dumpcap")
+        with unittest.mock.patch.object(appmod.winsys, "WINDOWS", False):
+            with self.assertRaises(ValueError):
+                app.set_setting("capture_backend", "pktmon")
         self.assertIn("重新安装", appmod.hint("dumpcap stopped: The NPF driver isn't running."))
         self.assertIn("能上网", appmod.hint("no adapter found for local address 10.0.0.1; pass --interface"))
         self.assertIn("Npcap", appmod.hint("dumpcap did not start capturing: "))

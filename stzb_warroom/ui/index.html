@@ -164,8 +164,13 @@
       </div>
       <div class="card settings">
         <h3>网络组件</h3>
-        <div class="setting">
+        <div class="setting column">
           <div><b>当前抓包方式</b><p id="capture-mode" class="path">-</p></div>
+          <div class="options" id="set-capture-backend">
+            <label class="option"><input type="radio" name="capture_backend" value="auto"><div><b>自动（推荐）</b><small>优先 Wireshark，网卡不支持时自动切换内置抓包</small></div></label>
+            <label class="option"><input type="radio" name="capture_backend" value="pktmon"><div><b>Windows 内置抓包</b><small>支持手机热点与 USB 网卡，启动时需点一次权限“是”</small></div></label>
+            <label class="option"><input type="radio" name="capture_backend" value="dumpcap"><div><b>仅 Wireshark</b><small>免权限弹窗，需已安装 Wireshark 与 Npcap</small></div></label>
+          </div>
         </div>
         <div class="setting">
           <div><b>Wireshark（可选）</b><p>Windows 10/11 已支持免安装直接上报（启动时在系统权限弹窗点“是”即可）。不想每次确认权限，或老系统不支持时，再安装 Wireshark（保持勾选 Npcap）。</p></div>

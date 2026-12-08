@@ -1442,6 +1442,17 @@ function renderSettings(d) {
     ? 'Windows 内置抓包（免装 Wireshark，仅首次启动时在系统权限弹窗点“是”）'
     : mode === 'dumpcap' ? 'Wireshark（dumpcap，免权限弹窗）'
     : '没有找到可用的抓包组件，请安装 Wireshark';
+  const backendBox = $('set-capture-backend');
+  if (backendBox) {
+    const canSwitch = Boolean(s.windows && s.pktmon);
+    backendBox.classList.toggle('hidden', !canSwitch);
+    const chosen = s.capture_backend || 'auto';
+    backendBox.querySelectorAll('input').forEach((input) => {
+      input.checked = input.value === chosen;
+      input.disabled = input.value === 'dumpcap' && !s.dumpcap;
+      input.closest('.option').classList.toggle('active', input.checked);
+    });
+  }
   $('dumpcap-path').textContent = s.dumpcap ? `${s.dumpcap}${s.dumpcap_picked ? '（手动选择）' : '（自动找到）'}`
     : s.pktmon ? '未安装（当前使用 Windows 内置抓包，无需安装）' : '没有找到，请安装 Wireshark 或手动选择';
   $('forget-dumpcap').classList.toggle('hidden', !s.dumpcap_picked);
@@ -2114,6 +2125,10 @@ document.addEventListener('change', async (event) => {
 });
 
 $('set-theme').addEventListener('change', (e) => { store.set('theme', e.target.value); setTheme(e.target.value); });
+$('set-capture-backend').addEventListener('change', (e) => {
+  const value = e.target.value;
+  act('set_setting', { name: 'capture_backend', value }).then(() => toast('已切换抓包方式，正在重新启动上报')).catch(() => render());
+});
 $('set-autostart').addEventListener('change', (e) => act('set_setting', { name: 'autostart', value: e.target.checked }).catch(() => {}));
 $('set-keep').addEventListener('change', (e) => act('set_setting', { name: 'keep_running', value: e.target.checked }).catch(() => {}));
 $('pick-dumpcap').addEventListener('click', (e) => withBusy(e.currentTarget, '等待选择', async () => {

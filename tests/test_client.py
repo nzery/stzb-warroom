@@ -1188,6 +1188,144 @@ class DialUpTests(unittest.TestCase):
             self.assertTrue(capture.follow())
         self.assertEqual((capture.interface, capture.hosts, capture.pppoe), ((self.CARDS[0],), ["100.64.0.7"], True))
 
+    def test_hardware_adapter_failure_never_falls_back_to_pppoe(self):
+        capture = self.capture(lambda _interface, pppoe: pppoe)
+        with unittest.mock.patch.object(capturemod, "adapter_is_hardware", return_value=True), \
+                unittest.mock.patch.object(capturemod, "network_cards", return_value=self.CARDS) as cards:
+            with self.assertRaisesRegex(capturemod.AdapterCaptureError, "cannot capture on the network adapter"):
+                capture._open(self.ROUTE)
+        cards.assert_not_called()
+        self.assertFalse(capture.pppoe)
+
+    def test_follow_propagates_hardware_adapter_failure_when_fallback_enabled(self):
+        capture = self.capture(lambda interface, _pppoe: interface == self.CARDS[0])
+        capture.route, capture.hosts, capture.interface, capture.pppoe = (self.CARDS[0], "192.168.1.5"), ["192.168.1.5"], self.CARDS[0], False
+        capture.fallback_on_hardware_error = True
+        capture.route_checked = time.monotonic() - capturemod.ROUTE_EVERY
+        capture.close = unittest.mock.Mock()
+        with unittest.mock.patch.object(capturemod, "default_interface", return_value=(self.ROUTE[0], "172.20.10.4")), \
+                unittest.mock.patch.object(capturemod, "adapter_is_hardware", return_value=True):
+            with self.assertRaises(capturemod.AdapterCaptureError):
+                capture.follow()
+
+    def test_run_capture_falls_back_to_pktmon_when_dumpcap_cannot_open_adapter(self):
+        from stzb_warroom import runner as runnermod
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        stop = threading.Event()
+        events = []
+
+        class FailingCapture:
+            def __init__(self, on_packet, **_kwargs):
+                self.fallback_on_hardware_error = False
+                self.closed = False
+
+            def start(self):
+                raise capturemod.AdapterCaptureError("cannot capture on the network adapter: Error opening adapter")
+
+            def close(self):
+                self.closed = True
+
+        class FakePktMon:
+            def __init__(self, on_packet, state_dir=None):
+                self.started = False
+                self.closed = False
+
+            def start(self):
+                self.started = True
+
+            def check(self):
+                pass
+
+            def follow(self):
+                return False
+
+            def close(self):
+                self.closed = True
+
+        def on_started(_uploader):
+            events.append(("started",))
+            stop.set()
+
+        with unittest.mock.patch.object(runnermod, "Capture", FailingCapture), \
+                unittest.mock.patch.object(runnermod.winpktmon, "PktMonCapture", FakePktMon):
+            runnermod.run_capture(
+                FakeServer([]), ["t"], Path(folder.name), stop, dumpcap="dumpcap.exe",
+                started=on_started, fallback_pktmon=True,
+                on_backend=lambda b, s: events.append(("backend", b, s)),
+            )
+        self.assertEqual(events, [
+            ("backend", "pktmon", "starting"),
+            ("backend", "pktmon", "running"),
+            ("started",),
+        ])
+
+    def test_run_capture_falls_back_to_pktmon_on_route_change_to_usb_adapter(self):
+        from stzb_warroom import runner as runnermod
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        stop = threading.Event()
+        events = []
+
+        class MovingCapture:
+            def __init__(self, on_packet, **_kwargs):
+                self.fallback_on_hardware_error = False
+
+            def start(self):
+                events.append(("dumpcap_started", self.fallback_on_hardware_error))
+
+            def check(self):
+                pass
+
+            def follow(self):
+                raise capturemod.AdapterCaptureError("cannot capture on the network adapter: Error opening adapter")
+
+            def close(self):
+                events.append(("dumpcap_closed",))
+
+        class FakePktMon:
+            def __init__(self, on_packet, state_dir=None):
+                pass
+
+            def start(self):
+                events.append(("pktmon_started",))
+
+            def check(self):
+                pass
+
+            def follow(self):
+                stop.set()
+                return False
+
+            def close(self):
+                events.append(("pktmon_closed",))
+
+        orig_wait = stop.wait
+        calls = [0]
+
+        def fast_wait(_timeout=None):
+            calls[0] += 1
+            return stop.is_set() if calls[0] > 2 else False
+
+        stop.wait = fast_wait
+        try:
+            with unittest.mock.patch.object(runnermod, "Capture", MovingCapture), \
+                    unittest.mock.patch.object(runnermod.winpktmon, "PktMonCapture", FakePktMon):
+                runnermod.run_capture(
+                    FakeServer([]), ["t"], Path(folder.name), stop, dumpcap="dumpcap.exe",
+                    fallback_pktmon=True,
+                    on_backend=lambda b, s: events.append(("backend", b, s)),
+                )
+        finally:
+            stop.wait = orig_wait
+        self.assertIn(("dumpcap_started", True), events)
+        self.assertIn(("dumpcap_closed",), events)
+        self.assertIn(("backend", "pktmon", "starting"), events)
+        self.assertIn(("pktmon_started",), events)
+        self.assertIn(("backend", "pktmon", "running"), events)
+
     def test_the_filter_looks_inside_pppoe(self):
         self.assertEqual(capturemod.capture_filter(8001, ["100.64.0.7"], pppoe=True),
                          "pppoes and tcp port 8001 and (host 100.64.0.7)")

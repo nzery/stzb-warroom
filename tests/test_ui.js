@@ -364,13 +364,17 @@ async function main() {
   assert.ok(noticeHtml.includes('<div class="title">乙点开</div>') && noticeHtml.includes('<div class="title">甲点开</div>'), noticeHtml);
   // settings & checks reflect built-in Windows PktMon capture cleanly without requiring Wireshark
   vm.runInContext(`renderSettings({ server: 'https://api.example', settings: { autostart: false, autostart_available: false,
-    keep_running: true, dumpcap: null, dumpcap_picked: null, pktmon: true, capture_mode: 'pktmon', windows: true } });
+    keep_running: true, dumpcap: null, dumpcap_picked: null, pktmon: true, capture_mode: 'pktmon', capture_backend: 'auto', windows: true } });
     renderChecks({ server: 'https://api.example', tokens: [{ token: 'sta_…1234', state: 'ok' }],
       settings: { dumpcap: null, pktmon: true, capture_mode: 'pktmon' }, capture: { state: 'running', backend: 'pktmon' }, stats: { connections: 1 } });`, context);
   assert.ok(nodes.get('capture-mode').textContent.includes('Windows 内置抓包'));
+  assert.equal(nodes.get('set-capture-backend').classList.contains('hidden'), false);
   assert.ok(nodes.get('autostart-desc').textContent.includes('内置抓包'));
   assert.ok(nodes.get('dumpcap-path').textContent.includes('无需安装'));
   assert.ok(nodes.get('checks').innerHTML.includes('Windows 内置抓包'));
+  vm.runInContext(`renderSettings({ server: 'https://api.example', settings: { autostart: false, autostart_available: false,
+    keep_running: true, dumpcap: '/usr/bin/dumpcap', dumpcap_picked: null, pktmon: false, capture_mode: 'dumpcap', capture_backend: 'auto', windows: false } });`, context);
+  assert.equal(nodes.get('set-capture-backend').classList.contains('hidden'), true);
   // one-click account generation is the primary action without redundant confirm; manual invite/Token form is folded away
   assert.ok(html.includes('btn primary add-public-btn') && html.includes('data-action="join_public"'));
   assert.ok(!html.includes('add-public-btn" type="button" data-action="join_public" data-confirm='));
