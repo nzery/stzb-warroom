@@ -1409,6 +1409,8 @@ class App:
                         self.capture["dumpcap"] = None
                     self.capture["state"] = new_state
                     self.capture["reusing"] = False
+            if new_backend == "pktmon" and new_state == "starting":
+                self.log("当前上网网卡无法用 Wireshark 抓包，已自动切换到 Windows 内置抓包（如弹出系统权限提示请点“是”）", "warn")
             self.touch()
 
         error = None

@@ -75,8 +75,7 @@ def run_capture(server, tokens, folder, stop, interface=None, all_hosts=False, d
                         source.close()
                     except Exception:
                         pass
-                print(f"当前上网网卡无法用 Wireshark 抓包，自动切换到 Windows 内置抓包（如弹出系统权限提示请点“是”）",
-                      flush=True)
+                print("dumpcap cannot open the active adapter; switching to Windows PktMon", flush=True)
                 if on_backend:
                     on_backend("pktmon", "starting")
                 source = winpktmon.PktMonCapture(uploader.on_packet, state_dir=folder)
