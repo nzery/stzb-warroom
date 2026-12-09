@@ -1415,6 +1415,44 @@ class PageServerTests(unittest.TestCase):
             self.app.accounts[tokens[1]] = {"state": "ok"}
         self.assertEqual(self.app.chat_token(), tokens[1])
 
+    def test_chat_token_sticks_to_primary_across_transient_offline(self):
+        tokens = ["sta_" + c * 43 for c in "ab"]
+        with self.app.lock:
+            self.app.tokens[:] = tokens
+            self.app.accounts.clear()
+            self.app.settings.pop("chat_account", None)
+            self.app.accounts.update({
+                tokens[0]: {"state": "ok", "chat": True},
+                tokens[1]: {"state": "ok", "chat": True},
+            })
+        # First call pins the approved primary token
+        self.assertEqual(self.app.chat_token(), tokens[0])
+        # Primary hits transient 502/503 -> offline: must NOT bounce to secondary alt account
+        with self.app.lock:
+            self.app.accounts[tokens[0]] = {"state": "offline", "chat": True, "error": "HTTP 503"}
+        self.assertEqual(self.app.chat_token(), tokens[0])
+        with self.app.lock:
+            self.app.accounts[tokens[0]] = {"state": "offline", "error": "HTTP 502"}
+        self.assertEqual(self.app.chat_token(), tokens[0])
+        # Only when primary is truly invalid/revoked does it switch to the secondary account
+        with self.app.lock:
+            self.app.accounts[tokens[0]] = {"state": "invalid"}
+        self.assertEqual(self.app.chat_token(), tokens[1])
+
+    def test_chat_presence_action_forwards_without_error(self):
+        sent = []
+        self.app.chat.server.json = lambda path, token, body, timeout=8: sent.append((path, body)) or {"ok": True}
+        tokens = ["sta_" + "a" * 43]
+        with self.app.lock:
+            self.app.tokens[:] = tokens
+            self.app.accounts[tokens[0]] = {"state": "ok", "chat": True}
+        res = self.window.act("chat_presence", {"viewing": True, "read_id": 42})
+        self.assertEqual(res, {"ok": True})
+        deadline = time.monotonic() + 2
+        while not sent and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(sent, [("/v1/chat/presence", {"viewing": True, "read_id": 42})])
+
     def test_the_window_is_electron_from_source_too(self):
         with unittest.mock.patch.dict("os.environ", {"ST_ELECTRON": "/opt/electron/electron"}):
             command = winsys.window_command()

@@ -578,11 +578,15 @@ class Window(ThreadingHTTPServer):
 
     def page_gone(self, page):
         """A page closed (it said so, or its events stream broke); said twice is fine."""
+        empty = False
         with self.count_lock:
             if page in self.open_pages:
                 self.open_pages.discard(page)
                 if not self.open_pages:
                     self.alone_since = time.monotonic()
+                    empty = True
+        if empty and getattr(self.app, "chat", None) is not None:
+            self.app.chat.report_presence(viewing=False, force=True)
 
     def closed(self):
         """Whether the last page has been gone a while (not merely reloading)."""
@@ -640,6 +644,7 @@ class Window(ThreadingHTTPServer):
             "chat_older": lambda: app.chat.older(body.get("before")),
             "chat_recall": lambda: app.chat.recall(body.get("id")),
             "chat_mention_push": lambda: app.chat.set_mention_push(body.get("on")),
+            "chat_presence": lambda: app.chat.report_presence(body.get("viewing"), body.get("read_id")),
             "chat_web_logout": app.chat.web_logout,
             "chat_use": lambda: app.use_chat(int(index)),
             "pick_dumpcap": app.pick_dumpcap,

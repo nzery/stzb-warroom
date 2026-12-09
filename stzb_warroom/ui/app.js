@@ -1652,6 +1652,7 @@ function renderChat(d) {
   const list = $('chat-list'), messages = S.chat.messages;
   const last = messages.length ? messages[messages.length - 1].seq : 0;
   if (last > S.chat.seen) { S.chat.seen = last; store.set(chatSeenKey(), last); }
+  if (S.page === 'chat' && !document.hidden) chatReportPresence(false);
   const key = `${messages.length}:${messages[0]?.seq}:${last}:${S.chat.more}:${S.chat.loading}:${c.name}:${S.chat.gone.size}:${S.chat.recalled}:${c.admin}`;
   if (key === S.chat.key) return;
   S.chat.key = key;
@@ -1935,6 +1936,42 @@ $('chat-text').addEventListener('keydown', (event) => {
 });
 $('chat-text').addEventListener('input', chatCount);
 
+const chatPresence = { viewing: null, read: 0, at: 0 };
+function chatReportPresence(force) {
+  const viewing = S.page === 'chat' && !document.hidden;
+  let readId = 0;
+  if (viewing) {
+    for (const m of S.chat.messages) {
+      if (Number.isInteger(m.id) && m.id > readId) readId = m.id;
+    }
+  }
+  const now = Date.now();
+  if (!force && viewing === chatPresence.viewing && (readId <= chatPresence.read || now - chatPresence.at < 8000)) return;
+  chatPresence.viewing = viewing;
+  if (readId > chatPresence.read) chatPresence.read = readId;
+  chatPresence.at = now;
+  const payload = { action: 'chat_presence', viewing };
+  if (readId > 0) payload.read_id = readId;
+  fetch('/api/action', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    keepalive: !viewing,
+  }).catch(() => {});
+}
+document.addEventListener('visibilitychange', () => chatReportPresence(true));
+window.addEventListener('pagehide', () => {
+  if (chatPresence.viewing) {
+    chatPresence.viewing = false;
+    fetch('/api/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'chat_presence', viewing: false }),
+      keepalive: true,
+    }).catch(() => {});
+  }
+});
+
 // ---------------------------------------------------------------- navigation and actions
 
 function show(page) {
@@ -1948,6 +1985,7 @@ function show(page) {
   $('page-title').textContent = PAGES[page][0];
   $('page-sub').textContent = PAGES[page][1];
   if (!MINI) history.replaceState(null, '', '#' + page);
+  chatReportPresence(true);
   render();
   if (page === 'notices') window.getSelection?.()?.removeAllRanges?.();
   if (page === 'diagnostics') $('log').scrollTop = $('log').scrollHeight;

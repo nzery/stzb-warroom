@@ -1339,14 +1339,24 @@ class App:
 
     def chat_token(self):
         """The token the chat uses: the one the player chose on the 群聊 page (settings.json keeps
-        its tag) while it may chat, else the first one whose role is approved, else the first the
-        server lets chat, else None."""
+        its tag) while it is valid, else the first one whose role is approved (sticky-pinned once
+        approved so transient offline/502/503 hiccups never bounce onto another account on the same
+        computer), else the first the server lets chat, else None."""
         with self.lock:
             able = self._chat_tokens()
             chosen = self.settings.get("chat_account")
-            return next((token for token in able if tag(token) == chosen), None) \
-                or next((token for token in able if (self.accounts.get(token) or {}).get("state") == "ok"),
-                        able[0] if able else None)
+            if chosen:
+                sticky = next((token for token in self.tokens if tag(token) == chosen), None)
+                if sticky is not None:
+                    st = (self.accounts.get(sticky) or {}).get("state")
+                    if sticky in able or st in (None, "checking", "offline"):
+                        return sticky
+            picked = next((token for token in able if (self.accounts.get(token) or {}).get("state") == "ok"),
+                          able[0] if able else None)
+            if not chosen and picked is not None and (self.accounts.get(picked) or {}).get("state") == "ok":
+                self.settings["chat_account"] = tag(picked)
+                self._write_settings()
+            return picked
 
     def chat_accounts(self):
         """For the page: the accounts the chat may use (their indexes) and the one it uses."""

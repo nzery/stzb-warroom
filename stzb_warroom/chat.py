@@ -49,6 +49,7 @@ IMAGE = "/v1/chat/image"
 IMAGE_MAX = 1024 * 1024  # the server's limit
 ANIMATED_MAX = 2 * 1024 * 1024  # a 动图 (GIF, animated WebP / PNG) is sent as it is, up to this
 PREFS = "/v1/chat/prefs"
+PRESENCE = "/v1/chat/presence"
 WEB_LOGOUT = "/v1/chat/web-logout"
 IMAGE_TYPES = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif", "webp": "image/webp"}
 IMAGE_NAME = re.compile(r"[0-9a-f]{32}\.(?:jpg|png|gif|webp)\Z")
@@ -158,6 +159,9 @@ class Chat:
         self.lock = threading.Lock()
         self.key, self.path = None, None  # the account whose messages are kept and shown
         self.messages = collections.deque(maxlen=KEEP)
+        self._presence_viewing = False
+        self._presence_read = 0
+        self._presence_at = 0.0
         self.seq = 0
         self.scope = None  # the membership for which the server accepted this cursor
         self.after = 0  # the newest id the stream gave: what came after it is asked for
@@ -375,6 +379,38 @@ class Chat:
         message = value.get("message") if isinstance(value.get("message"), str) else ""
         return {"ok": value.get("ok") is True, "message": message[:200]}
 
+    def report_presence(self, viewing=None, read_id=None, *, force=False):
+        """Best-effort, non-blocking report of whether the chat tab is visible and the newest read id."""
+        token = self.token()
+        if token is None:
+            return {"ok": False}
+        now = time.monotonic()
+        with self.lock:
+            next_viewing = self._presence_viewing if not isinstance(viewing, bool) else viewing
+            next_read = self._presence_read
+            if type(read_id) is int and read_id > next_read:
+                next_read = read_id
+            changed_view = next_viewing != self._presence_viewing
+            changed_read = next_read > self._presence_read
+            if not force and not changed_view:
+                if not changed_read or (now - self._presence_at < 8.0):
+                    return {"ok": True}
+            self._presence_viewing = next_viewing
+            self._presence_read = next_read
+            self._presence_at = now
+        body = {"viewing": next_viewing}
+        if next_read > 0:
+            body["read_id"] = next_read
+
+        def _send():
+            try:
+                self.server.json(PRESENCE, token, body, timeout=8)
+            except (HTTPError, OSError, ValueError):
+                pass
+
+        threading.Thread(target=_send, name="chat-presence", daemon=True).start()
+        return {"ok": True}
+
     def _post(self, path, body):
         token = self.token()
         if token is None:
@@ -504,6 +540,8 @@ class Chat:
                       admin=data.get("admin") is True, recall_seconds=recall if type(recall) is int and recall > 0 else 0,
                       mention_push=data["mention_push"] if isinstance(data.get("mention_push"), bool) else None,
                       phone=data.get("phone") is True, pinned=text_of(data.get("pinned"), 300) or None)
+            if self._presence_viewing:
+                self.report_presence(viewing=True, read_id=self._presence_read, force=True)
         elif kind == "online" and type(data.get("online")) is int:
             self._set(online=data["online"])
         # `mine`: this account's own, sent from another computer or the console (server 2026-10-31)
