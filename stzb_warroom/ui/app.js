@@ -577,11 +577,7 @@ function noticeTable(t, gone, key = '') {
   const shown = (i) => !MINI || !MINI_LEAVES_OUT.has(t.columns[i]);
   return `<div class="vtable"><table class="${MINI ? 'auto' : 'fit'}">${cols}<thead><tr>${t.columns.map((h, i) => (shown(i) ? `<th>${esc(h)}</th>` : '')).join('')}</tr></thead>
     <tbody>${kept.map(([row, r]) => {
-      // 复制 (`copy`, the server's: the row as the phone banner says it) at the end of the last cell,
-      // shown on hovering the row (2026-11-13 player: the phone could copy it to tell the alliance, the PC not).
-      const line = Array.isArray(t.copy) && typeof t.copy[r] === 'string' && t.copy[r] ? t.copy[r] : '';
-      const button = line ? `<button class="row-copy" data-copy-row="${esc(line)}" title="${esc(line)}">复制</button>` : '';
-      const cells = row.map((c, i) => (shown(i) ? cellOf(c, i, r) : '')).join('').replace(/<\/td>$/, () => `${button}</td>`);
+      const cells = row.map((c, i) => (shown(i) ? cellOf(c, i, r) : '')).join('');
       const detail = Array.isArray(t.details) && Array.isArray(t.details[r]) && t.details[r].length ? t.details[r] : null;
       if (!detail || !key) return `<tr>${cells}</tr>`;
       const id = `${key}:${r}`, open = S.openRows.has(id);
@@ -1925,6 +1921,7 @@ function show(page) {
   $('page-sub').textContent = PAGES[page][1];
   if (!MINI) history.replaceState(null, '', '#' + page);
   render();
+  if (page === 'notices') window.getSelection?.()?.removeAllRanges?.();
   if (page === 'diagnostics') $('log').scrollTop = $('log').scrollHeight;
   if (page === 'chat') { S.chat.bottom = true; S.chat.key = ''; render(); $('chat-text').focus(); }
   // Shown as it was left; read only when a name was asked for another account meanwhile.
@@ -1976,12 +1973,6 @@ document.addEventListener('click', async (event) => {
   }
   const view = event.target.closest('[data-chat-view]');
   if (view) return chatViewer(view.dataset.chatView);
-  const copyRow = event.target.closest('[data-copy-row]');
-  if (copyRow) {
-    try { await navigator.clipboard.writeText(copyRow.dataset.copyRow); toast('已复制'); }
-    catch { toast('复制失败', true); }
-    return;
-  }
   const army = event.target.closest('tr[data-detail]');
   if (army) {
     const id = army.dataset.detail;
@@ -2150,6 +2141,59 @@ $('copy-diag').addEventListener('click', (e) => withBusy(e.currentTarget, '收�
   try { await navigator.clipboard.writeText(text); toast('诊断信息已复制，粘贴发给管理员即可'); }
   catch { toast('复制失败，请在日志里手动选择复制', true); }
 }).catch(() => {}));
+
+// Notices (the notices page, the always-on-top mini window, and overview's recent notices)
+// are read-only and cannot be selected or copied.
+function isEditableTarget(node) {
+  const el = node && node.nodeType === 1 ? node : node?.parentElement;
+  return Boolean(el && typeof el.closest === 'function' && el.closest('input, textarea, [contenteditable=""], [contenteditable="true"]'));
+}
+function isNoticeProtectedNode(node) {
+  if (MINI) return true;
+  const el = node && node.nodeType === 1 ? node : node?.parentElement;
+  if (!el || typeof el.closest !== 'function') return false;
+  return Boolean(el.closest('#page-notices, #ov-notices'));
+}
+function selectionTouchesNotice() {
+  if (MINI || S.page === 'notices') return true;
+  const sel = typeof window.getSelection === 'function' ? window.getSelection() : null;
+  if (!sel || sel.isCollapsed) return false;
+  if (isNoticeProtectedNode(sel.anchorNode) || isNoticeProtectedNode(sel.focusNode)) return true;
+  if (S.page === 'overview' && typeof sel.containsNode === 'function') {
+    const ov = $('ov-notices');
+    if (ov && sel.containsNode(ov, true)) return true;
+  }
+  return false;
+}
+function blockNoticeCopyEvent(event) {
+  if (!MINI && isEditableTarget(event.target)) return;
+  if (MINI || S.page === 'notices' || isNoticeProtectedNode(event.target) || selectionTouchesNotice()) {
+    event.preventDefault();
+  }
+}
+function blockNoticeSelectEvent(event) {
+  if (!MINI && isEditableTarget(event.target)) return;
+  if (MINI || isNoticeProtectedNode(event.target)) event.preventDefault();
+}
+function blockNoticeCopyKey(event) {
+  if (!MINI && isEditableTarget(event.target)) return;
+  if (!(event.ctrlKey || event.metaKey)) return;
+  const key = String(event.key || '').toLowerCase();
+  const code = String(event.code || '');
+  const isCopyOrCut = key === 'c' || key === 'x' || key === 'insert' || code === 'KeyC' || code === 'KeyX' || code === 'Insert';
+  const isSelectAll = key === 'a' || code === 'KeyA';
+  if (!isCopyOrCut && !isSelectAll) return;
+  const blocked = MINI || S.page === 'notices' || isNoticeProtectedNode(event.target) || (isCopyOrCut && selectionTouchesNotice());
+  if (!blocked) return;
+  event.preventDefault();
+  window.getSelection?.()?.removeAllRanges?.();
+}
+document.addEventListener('copy', blockNoticeCopyEvent, true);
+document.addEventListener('cut', blockNoticeCopyEvent, true);
+document.addEventListener('selectstart', blockNoticeSelectEvent, true);
+document.addEventListener('dragstart', blockNoticeSelectEvent, true);
+document.addEventListener('contextmenu', blockNoticeSelectEvent, true);
+document.addEventListener('keydown', blockNoticeCopyKey, true);
 
 document.querySelectorAll('[data-icon]').forEach((node) => { node.innerHTML = icon(node.dataset.icon); });
 // Notices are what the window is for (2026-10-14 user): it opens on them; what needs doing

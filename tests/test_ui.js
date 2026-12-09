@@ -23,11 +23,20 @@ const nodes = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => {
 assert.equal(nodes.has('quit'), false);
 let resolveFetch;
 let requests = 0;
+const docListeners = new Map();
+let selection = { isCollapsed: true, anchorNode: null, focusNode: null, cleared: 0, removeAllRanges() { this.cleared++; }, containsNode() { return false; } };
 const context = vm.createContext({
-  document: { getElementById: (id) => nodes.get(id) || null, querySelectorAll: () => [], addEventListener() {} },
-  window: { addEventListener() {} },
+  document: {
+    getElementById: (id) => nodes.get(id) || null,
+    querySelectorAll: () => [],
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+  },
+  window: { addEventListener() {}, getSelection: () => selection },
   localStorage: { getItem: () => null, setItem() {} },
-  history: { replaceState() {} }, location: { hash: '' },
+  history: { replaceState() {} }, location: { hash: '', search: '' },
   setTimeout() { return 1; }, clearTimeout() {}, setInterval() {}, btoa,
   EventSource: class { addEventListener() {} },
   fetch: () => { requests++; return new Promise((resolve) => { resolveFetch = resolve; }); },
@@ -303,14 +312,90 @@ async function main() {
   const fixed = vm.runInContext(`noticeTable({ columns: ['玩家', '阵容'], widths: [3, 1], rows: [['甲', '庞统/程昱/刘备']] })`, context)
     .match(/data-w="([\d.]+)"/g).map((w) => parseFloat(w.slice(8)));
   assert.deepEqual(fixed, [75, 25]);
-  // 复制 at the end of the last cell of a row the server gave a line for; none without one
+  // notice tables must not render per-row copy buttons even when the server still sends `copy`
   const copied = vm.runInContext(`noticeTable({ columns: ['玩家', '阵容'], rows: [['甲', '曹操'], ['乙', '刘备']],
-    copy: ['甲 曹操 "8红"，推荐无', null] })`, context);
-  assert.match(copied, /<td title="曹操">曹操<button class="row-copy" data-copy-row="甲 曹操 &quot;8红&quot;，推荐无"[^>]*>复制<\/button><\/td><\/tr>/);
-  assert.equal(copied.match(/row-copy/g).length, 1);
-  // a line with $ patterns is kept as it is, not read as replacement patterns
-  const dollars = vm.runInContext(`noticeTable({ columns: ['玩家'], rows: [['甲']], copy: ['a $& b $\\' c $$'] })`, context);
-  assert.match(dollars, /data-copy-row="a \$&amp; b \$&#39; c \$\$"/);
+    copy: ['甲 曹操 "8红"，推荐无', '乙 刘备'] })`, context);
+  assert.ok(!copied.includes('row-copy') && !copied.includes('data-copy-row') && !copied.includes('>复制<'), copied);
+  assert.match(copied, /<td title="曹操">曹操<\/td><\/tr>/);
+  // notices page, overview recent notices, and mini always-on-top window block selection and copying (including Ctrl+C)
+  const fire = (type, init = {}) => {
+    let prevented = false;
+    const event = { target: null, preventDefault() { prevented = true; }, ...init };
+    for (const fn of docListeners.get(type) || []) fn(event);
+    return prevented;
+  };
+  const nodeIn = (selector) => ({ nodeType: 1, closest: (q) => (q.split(/\s*,\s*/).includes(selector) ? {} : null) });
+  vm.runInContext(`S.page = 'notices'`, context);
+  assert.equal(fire('copy', { target: nodeIn('#page-notices') }), true);
+  assert.equal(fire('cut', { target: nodeIn('#page-notices') }), true);
+  assert.equal(fire('selectstart', { target: nodeIn('#page-notices') }), true);
+  assert.equal(fire('dragstart', { target: nodeIn('#page-notices') }), true);
+  assert.equal(fire('contextmenu', { target: nodeIn('#page-notices') }), true);
+  assert.equal(fire('keydown', { target: null, ctrlKey: true, key: 'c', code: 'KeyC' }), true);
+  assert.equal(fire('keydown', { target: null, ctrlKey: true, key: 'C', code: 'KeyC' }), true);
+  assert.equal(fire('keydown', { target: null, ctrlKey: true, key: 'x', code: 'KeyX' }), true);
+  assert.equal(fire('keydown', { target: null, ctrlKey: true, key: 'a', code: 'KeyA' }), true);
+  assert.equal(fire('keydown', { target: null, ctrlKey: true, key: 'Insert', code: 'Insert' }), true);
+  assert.equal(fire('keydown', { target: null, metaKey: true, key: 'c', code: 'KeyC' }), true);
+  // overview recent notices block copy/select too, while other pages keep copy working
+  vm.runInContext(`S.page = 'overview'`, context);
+  assert.equal(fire('copy', { target: nodeIn('#ov-notices') }), true);
+  assert.equal(fire('selectstart', { target: nodeIn('#ov-notices') }), true);
+  assert.equal(fire('keydown', { target: nodeIn('#ov-notices'), ctrlKey: true, key: 'c', code: 'KeyC' }), true);
+  selection = { isCollapsed: false, anchorNode: nodeIn('#ov-notices'), focusNode: null, cleared: 0, removeAllRanges() { this.cleared++; }, containsNode() { return false; } };
+  assert.equal(fire('copy', { target: nodeIn('#other') }), true);
+  assert.equal(fire('keydown', { target: nodeIn('#other'), ctrlKey: true, key: 'c', code: 'KeyC' }), true);
+  selection = { isCollapsed: true, anchorNode: null, focusNode: null, cleared: 0, removeAllRanges() { this.cleared++; }, containsNode() { return false; } };
+  vm.runInContext(`S.page = 'chat'`, context);
+  assert.equal(fire('copy', { target: nodeIn('#chat-list') }), false);
+  assert.equal(fire('keydown', { target: nodeIn('textarea'), ctrlKey: true, key: 'c', code: 'KeyC' }), false);
+  assert.equal(fire('selectstart', { target: nodeIn('#chat-list') }), false);
+  vm.runInContext(`S.page = 'diagnostics'`, context);
+  assert.equal(fire('copy', { target: nodeIn('#log') }), false);
+  assert.equal(fire('keydown', { target: nodeIn('#log'), ctrlKey: true, key: 'c', code: 'KeyC' }), false);
+  // mini always-on-top window blocks copy and Ctrl+C unconditionally
+  {
+    const miniListeners = new Map();
+    const miniCtx = vm.createContext({
+      document: {
+        body: { classList: { add() {} } },
+        getElementById: (id) => nodes.get(id) || null,
+        querySelectorAll: () => [],
+        addEventListener(type, fn) {
+          if (!miniListeners.has(type)) miniListeners.set(type, []);
+          miniListeners.get(type).push(fn);
+        },
+      },
+      window: { addEventListener() {}, getSelection: () => ({ isCollapsed: true, removeAllRanges() {} }) },
+      localStorage: { getItem: () => null, setItem() {} },
+      history: { replaceState() {} }, location: { hash: '', search: '?mini=1' },
+      setTimeout() { return 1; }, clearTimeout() {}, setInterval() {}, btoa,
+      EventSource: class { addEventListener() {} },
+      fetch: () => new Promise(() => {}),
+    });
+    vm.runInContext(fs.readFileSync(path.join(ui, 'app.js'), 'utf8'), miniCtx);
+    const fireMini = (type, init = {}) => {
+      let prevented = false;
+      const event = { target: null, preventDefault() { prevented = true; }, ...init };
+      for (const fn of miniListeners.get(type) || []) fn(event);
+      return prevented;
+    };
+    assert.equal(fireMini('copy'), true);
+    assert.equal(fireMini('cut'), true);
+    assert.equal(fireMini('selectstart'), true);
+    assert.equal(fireMini('dragstart'), true);
+    assert.equal(fireMini('contextmenu'), true);
+    assert.equal(fireMini('keydown', { ctrlKey: true, key: 'c', code: 'KeyC' }), true);
+    assert.equal(fireMini('keydown', { ctrlKey: true, key: 'a', code: 'KeyA' }), true);
+    assert.equal(fireMini('keydown', { ctrlKey: true, key: 'Insert', code: 'Insert' }), true);
+  }
+  for (const sheet of ['app.css', 'classic.css']) {
+    const css = fs.readFileSync(path.join(ui, sheet), 'utf8');
+    assert.equal(css.includes('.row-copy'), false, `${sheet} must remove .row-copy`);
+    assert.match(css, /#page-notices\s*\{[^}]*user-select:\s*none/, sheet);
+    assert.match(css, /#ov-notices\s*\{[^}]*user-select:\s*none/, sheet);
+  }
+  assert.match(fs.readFileSync(path.join(ui, 'mini.css'), 'utf8'), /body\.mini\s*\{[^}]*user-select:\s*none/);
   // when each army lands counts down in its row, not a line of its own
   const later = Math.floor(Date.now() / 1000) + 600;
   const rows = vm.runInContext(`noticeTable({ columns: ['到达', '阵容'], key: 1,

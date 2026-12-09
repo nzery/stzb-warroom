@@ -7,7 +7,7 @@
   :root { --card: rgba(44, 44, 48, .97); --title: #fff; --text: #e8e8ec; --when: #a2a2aa; }
 }
 html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
-body { font: 14px/1.32 -apple-system, "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; user-select: none; }
+body { font: 14px/1.32 -apple-system, "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; user-select: none; -webkit-user-select: none; }
 .banners { display: flex; flex-direction: column; gap: 8px; padding: 8px 16px 24px; }
 .banner {
   display: flex; gap: 11px; padding: 11px 14px; border-radius: 22px; background: var(--card); box-shadow: var(--shadow);

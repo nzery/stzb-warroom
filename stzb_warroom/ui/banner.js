@@ -115,4 +115,17 @@ async function poll() {
   }
 }
 
+for (const type of ['copy', 'cut', 'selectstart', 'dragstart', 'contextmenu']) {
+  document.addEventListener(type, (event) => event.preventDefault(), true);
+}
+document.addEventListener('keydown', (event) => {
+  if (!(event.ctrlKey || event.metaKey)) return;
+  const key = String(event.key || '').toLowerCase();
+  const code = String(event.code || '');
+  if (key === 'c' || key === 'x' || key === 'a' || key === 'insert'
+      || code === 'KeyC' || code === 'KeyX' || code === 'KeyA' || code === 'Insert') {
+    event.preventDefault();
+  }
+}, true);
+
 poll();
