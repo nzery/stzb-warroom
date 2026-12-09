@@ -72,7 +72,7 @@ const PAGES = {
   players: ['查询', '搜玩家名字，看他的主城坐标和主力队伍'],
   recommend: ['推荐', ''],
   prefs: ['提醒设置', '自定义要收哪些通知和手机推送'],
-  phone: ['手机', '绑定手机推送，或用手机玩游戏'],
+  phone: ['手机', '配置推送软件与连接软件，用手机玩游戏并收通知'],
   accounts: ['账号', '管理你的游戏账号'],
   settings: ['设置', '外观、运行方式与网络组件'],
   diagnostics: ['诊断', '检查运行环境，查看运行日志'],
@@ -733,7 +733,7 @@ function noticesEmpty() {
       <h3>已经就绪，去游戏里点地试试吧</h3>
       <p>游戏里点开有敌军的地块或要塞，或收到敌袭时，这里会自动显示阵容、倒计时和推荐队伍。</p>
       <div class="row-actions">
-        <button class="btn ${unbound ? 'primary' : 'ghost'}" type="button" data-goto="phone">${unbound ? '绑定手机推送 / 用手机玩' : '手机设置'}</button>
+        <button class="btn ${unbound ? 'primary' : 'ghost'}" type="button" data-goto="phone">${unbound ? '配置用手机玩' : '手机设置'}</button>
         <button class="btn ghost" type="button" data-goto="prefs">提醒设置</button>
       </div>
     </div>`;
@@ -1297,10 +1297,10 @@ function renderPhone(d) {
     const hasTokens = Boolean((d.tokens || []).length);
     box.innerHTML = hasTokens
       ? `<div class="card guide-card"><h3>先登录一次游戏</h3>
-          <p>直接登录一次《率土之滨》（已在游戏里请退出重登），认出角色后就能在这里绑定手机推送或设置用手机玩。</p>
+          <p>直接登录一次《率土之滨》（已在游戏里请退出重登），认出角色后就能在这里按步骤配置用手机玩并收通知。</p>
           <div class="row-actions"><button class="btn ghost" type="button" data-goto="accounts">查看账号状态</button></div></div>`
       : `<div class="card guide-card"><h3>先一键加入，再设置手机</h3>
-          <p>点下方「一键加入」，登录一次游戏后就能绑定手机推送和用手机玩。</p>
+          <p>点下方「一键加入」，登录一次游戏后就能在这里按步骤配置用手机玩并收通知。</p>
           <div class="row-actions"><button class="btn primary" type="button" data-action="join_public">一键加入</button></div></div>`;
     return;
   }
@@ -1323,7 +1323,8 @@ function renderPhone(d) {
   else if (!view.guide) body = '<div class="card empty">正在读取…</div>';
   else if (!os) body = `<div class="card guide-card">
     <h3>选择你的手机</h3>
-    <p><b>只在手机收通知</b>（电脑玩）：选好手机做完第 1 步（安卓做前 2 步）就行。<br><b>用手机直接玩</b>：继续按步骤操作到最后一步。</p>
+    <p>用手机玩需要<b>推送软件</b>（收通知）和<b>连接软件</b>（把手机游戏数据经电脑上报）两个软件配合使用，缺一不可：选好手机后请按步骤一直做到最后一步。</p>
+    <p class="muted">iPhone 用 Bark + 小火箭（Shadowrocket）；安卓用 ntfy + v2rayNG（手机玩时电脑保持开机并运行本程序）。</p>
     <div class="row-actions">
       <button class="btn primary" type="button" data-phone-os="iphone">我是 iPhone</button>
       <button class="btn primary" type="button" data-phone-os="android">我是安卓手机</button>
