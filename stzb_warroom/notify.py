@@ -103,9 +103,10 @@ class Follower:
     """
 
     def __init__(self, server, token, path, color=False, show=None, warn=say, ready=None, role=None,
-                 seed=None):
+                 seed=None, on_disabled=None):
         self.server, self.token, self.path, self.color = server, token, Path(path), color
         self.show, self.warn, self.ready, self.role = show or self.print, warn, ready, role
+        self.on_disabled = on_disabled
         self.problem = None  # the last problem reported, until the stream opens again
         self.rejected = False  # the token was refused (401)
         value = {}
@@ -180,8 +181,27 @@ class Follower:
                     self.warn("a token was rejected (HTTP 401); its notifications stop")
                     self.rejected = True
                     return
-                if exc.code == 403 and self.role is not None:  # no longer played: start() follows it again if it is
-                    return
+                if exc.code == 403:
+                    code = None
+                    try:
+                        payload = json.loads((exc.read() or b"{}").decode("utf-8", errors="replace"))
+                        if isinstance(payload, dict):
+                            code = payload.get("code")
+                    except (OSError, ValueError):
+                        pass
+                    if code == "notices_disabled":
+                        self.problem = None
+                        if self.on_disabled:
+                            try:
+                                self.on_disabled()
+                            except Exception:
+                                pass
+                        if self.role is not None:
+                            return
+                        stop.wait(60)
+                        continue
+                    if self.role is not None:  # no longer played: start() follows it again if it is
+                        return
                 if exc.code == 400 and (self.after is not None or self.epoch is not None) and not reset_on_400:
                     # Drop a stale/corrupt local cursor once so the stream can re-sync from latest.
                     self.after = self.epoch = None

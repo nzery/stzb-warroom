@@ -265,6 +265,8 @@ class App:
                 "update": update,
                 "load_failed": self.load_failed,
                 "updated": self._updated(),
+                "notices_enabled": self.notices_enabled(),
+                "notice_banner": None if self.notices_enabled() else self._notice_banner(),
                 "notice_prefs": dict(self.notice_prefs),
                 "chat": {**self.chat.view(chat_after), **self.chat_accounts()},
                 "clock": {"offset": self.clock_offset, "synced": self.clock_synced},
@@ -285,6 +287,43 @@ class App:
         """Whether notifications for `token` are shown on this computer (capture and phone push always stay on)."""
         with self.lock:
             return tag(token) not in self._muted_tags()
+
+    @staticmethod
+    def _status_notices_enabled(value):
+        if not isinstance(value, dict):
+            return True
+        features = value.get("features")
+        if isinstance(features, dict) and "notices" in features:
+            return bool(features["notices"])
+        return True
+
+    def server_notices_enabled(self, token):
+        with self.lock:
+            value = self.accounts.get(token)
+        return self._status_notices_enabled(value)
+
+    def notices_enabled(self):
+        """Whether any active account on this computer has notifications enabled.
+        Defaults to True before any account is checked so onboarding still renders normally."""
+        with self.lock:
+            if not self.tokens:
+                return True
+            checked = [self.accounts.get(t) for t in self.tokens
+                       if isinstance(self.accounts.get(t), dict)
+                       and self.accounts[t].get("state") not in (None, "checking", "invalid")]
+            if not checked:
+                return True
+            return any(self._status_notices_enabled(v) for v in checked)
+
+    def _notice_banner(self):
+        with self.lock:
+            for token in self.tokens:
+                value = self.accounts.get(token)
+                if isinstance(value, dict) and not self._status_notices_enabled(value):
+                    text = value.get("notice_banner")
+                    if isinstance(text, str) and text.strip():
+                        return text.strip()
+        return None
 
     def set_local_notify(self, index, enabled):
         """Turn desktop notifications on or off for one account on this computer only."""
@@ -637,6 +676,7 @@ class App:
 
     def check_accounts(self, asked=False):
         newly_ok = False
+        restored_tokens = []
         for token in list(self.tokens):
             known = self.accounts.get(token) or {}
             # A rejected token stays rejected until the player acts (asked) or a long while passed.
@@ -665,7 +705,27 @@ class App:
                                           "body": "打开本程序的“账号”页回答是不是你本人。"})
                     if value.get("state") == "ok" and known.get("state") != "ok":
                         newly_ok = True
+                    if (not self._status_notices_enabled(known)
+                            and self._status_notices_enabled(value)
+                            and value.get("state") not in ("offline", "invalid")):
+                        restored_tokens.append(token)
                     self.accounts[token] = value
+        if restored_tokens:
+            for token in restored_tokens:
+                key = hashlib.sha256(token.encode()).hexdigest()[:8]
+                for path in self.state_dir.glob(f"notify-{key}*.json"):
+                    try:
+                        path.unlink()
+                    except OSError:
+                        pass
+            with self.lock:
+                uploader = self.session and self.session.get("uploader")
+            if uploader and hasattr(uploader, "reset_policy"):
+                uploader.reset_policy()
+        if not self.notices_enabled():
+            with self.lock:
+                self.notices.clear()
+                self.banners.clear()
         if newly_ok:
             self._wake_exits()
         self.touch()
@@ -718,7 +778,8 @@ class App:
             chosen, due = self._chosen_prefs(), self._prefs_due()
         page, errors, left = None, [], set()  # left: the tags still due after this look
         for token in list(self.tokens):
-            if (self.accounts.get(token) or {}).get("state") == "invalid":
+            acct = self.accounts.get(token) or {}
+            if acct.get("state") == "invalid" or not self._status_notices_enabled(acct):
                 continue
             send = chosen is not None and tag(token) in due
             try:
@@ -757,7 +818,8 @@ class App:
         values[key] = value
         page, errors, failed = None, [], []
         for token in list(self.tokens):
-            if (self.accounts.get(token) or {}).get("state") == "invalid":
+            acct = self.accounts.get(token) or {}
+            if acct.get("state") == "invalid" or not self._status_notices_enabled(acct):
                 continue
             try:
                 page = self._prefs_request(token, {"values": values})
@@ -1207,7 +1269,7 @@ class App:
                 return False
             with self.lock:
                 value = self.accounts.get(token)
-            if value is None:  # not checked yet: the check runs at start
+            if value is None or not self._status_notices_enabled(value):
                 return False
             return value.get("state") in ("offline", "invalid") or bool(value.get("approved") and value.get("role"))
         return ready
@@ -1222,6 +1284,8 @@ class App:
             value = self.accounts.get(token)
         if value is None or value.get("state") == "checking":
             return notify.UNKNOWN
+        if not self._status_notices_enabled(value):
+            return []
         roles = value.get("roles")
         if not isinstance(roles, list):
             return None
@@ -1370,6 +1434,7 @@ class App:
         notify.start(self.server, session["tokens"], self.state_dir, stop, prompt_for=self.prompt_for,
                      ready_for=self.notify_ready, roles_for=self.notify_roles, show_for=self.notice_for,
                      on_relogin=lambda states: self.on_relogin(session, states),
+                     on_disabled=self.poke.set,
                      warn=lambda text: self.log(text, "warn"))
         if self.settings["phone_exit"]:
             self._start_exits(session)  # the phone's connections are reported by this capture

@@ -334,6 +334,12 @@ class Uploader:
 
     # capture thread -----------------------------------------------------------------
 
+    def reset_policy(self):
+        """Clear server-supplied frame filtering so the next captured frames upload and fetch fresh policy."""
+        self.drop = {"client": set(), "server": set()}
+        self.flush = {"client": set(), "server": set()}
+        self.batch_ms = 0
+
     def network_moved(self):
         """The computer changed network; only counts when a game was being captured just before."""
         now = time.monotonic()

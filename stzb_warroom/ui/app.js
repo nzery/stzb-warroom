@@ -283,9 +283,26 @@ function announce(notice) {
 
 // ---------------------------------------------------------------- rendering
 
+function noticesEnabled(d = S.data) {
+  return d ? d.notices_enabled !== false : true;
+}
+
+function defaultPage(d = S.data) {
+  if (noticesEnabled(d)) return 'notices';
+  return personalRoleChoice() ? 'recommend' : 'overview';
+}
+
 function render() {
   const d = S.data;
   if (!d) return;
+  if (MINI && !noticesEnabled(d)) {
+    $('notice-list').innerHTML = `<div class="card empty">${esc(d.notice_banner || '当前暂未开启通知')}</div>`;
+    if (typeof window.close === 'function') window.close();
+    return;
+  }
+  if (!MINI && !noticesEnabled(d) && (S.page === 'notices' || S.page === 'prefs')) {
+    return show(defaultPage(d));
+  }
   renderChrome(d);
   renderBanners(d);
   renderOverview(d);
@@ -341,8 +358,13 @@ function renderChrome(d) {
   short.textContent = d.relogin?.short || '';
   short.title = messages;
   detail.hidden = short.hidden = !messages;
-  const unseen = S.notices.filter((n) => n.seq > S.seenNotices && !n.hidden).length;
-  $('badge-notices').textContent = S.page === 'notices' || !unseen ? '' : unseen > 99 ? '99+' : unseen;
+  const noticesOn = noticesEnabled(d);
+  $('nav-notices')?.classList.toggle('hidden', !noticesOn);
+  $('nav-prefs')?.classList.toggle('hidden', !noticesOn);
+  $('ov-notices-card')?.classList.toggle('hidden', !noticesOn);
+  $('open-mini')?.classList.toggle('hidden', MINI || !window.warroomWindow || !noticesOn);
+  const unseen = noticesOn ? S.notices.filter((n) => n.seq > S.seenNotices && !n.hidden).length : 0;
+  $('badge-notices').textContent = !noticesOn || S.page === 'notices' || !unseen ? '' : unseen > 99 ? '99+' : unseen;
   const unread = S.chat.messages.filter((m) => !m.mine && m.seq > S.chat.seen).length;
   $('badge-chat').textContent = S.page === 'chat' || !unread ? '' : unread > 99 ? '99+' : unread;
   const problems = d.tokens.filter((a) => a.state === 'invalid' || a.state === 'problem').length;
@@ -424,6 +446,9 @@ function renderBanners(d) {
     parts.push(banner('warn', 'alert', '<b>检测到程序正在压缩包临时目录中运行</b>：关闭压缩软件后文件会被清理，可能导致窗口打不开且开机启动无效。请先把整个压缩包解压到固定文件夹（如 D:\\率土战局）后再运行。'));
   } else if (d.settings?.window_missing) {
     parts.push(banner('warn', 'alert', '<b>内置窗口缺少必要文件</b>：已自动改用浏览器打开，上报和通知不受影响。如需恢复独立窗口，请重新完整解压安装包，并将解压目录加入杀毒软件白名单。'));
+  }
+  if (!noticesEnabled(d) && d.notice_banner && !S.dismissed.has('notice-disabled')) {
+    parts.push(banner('info', 'info', esc(d.notice_banner), '', 'notice-disabled'));
   }
   for (const hint of d.hints) {
     if (!S.dismissed.has(hint.id)) parts.push(banner('warn', 'info', esc(hint.text), '', hint.id));
@@ -841,7 +866,8 @@ function renderAccounts(d) {
     const roleCount = bound.length > 1 ? '' : (retired > 0 ? `已归档 ${retired} 个旧赛季角色` : '');
     const facts = [role ? role.split(' · ').slice(1).join(' · ') : '还没有角色信息', roleCount, a.name, `<span class="token-text">${esc(a.token)}</span>`]
       .filter(Boolean).map((f, i, all) => (i === all.length - 1 ? f : esc(f))).join(' · ');
-    const localNotify = a.state !== 'invalid'
+    const accountNoticesOn = !(a.features && a.features.notices === false);
+    const localNotify = a.state !== 'invalid' && accountNoticesOn
       ? `<div class="account-notify" title="关掉后只在这台电脑静默，抓包上报、手机中转和手机推送不受影响"><span>本机通知</span><label class="switch"><input type="checkbox" data-local-notify="${index}"${a.local_notify !== false ? ' checked' : ''}><span></span></label></div>`
       : '';
     return `<div class="card account ${a.state === 'invalid' ? 'invalid' : ''}">
@@ -1913,6 +1939,7 @@ $('chat-text').addEventListener('input', chatCount);
 
 function show(page) {
   if (MINI) page = 'notices';
+  else if (S.data && !noticesEnabled(S.data) && (page === 'notices' || page === 'prefs')) page = defaultPage(S.data);
   S.page = page;
   // The steps are read again each time it is opened (renderPhone asks); the QR codes read are kept.
   if (page === 'phone') S.phone = S.phone.role ? { role: S.phone.role, parts: S.phone.parts } : {};

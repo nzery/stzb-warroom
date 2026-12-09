@@ -17,13 +17,13 @@
       <div><strong>工作台</strong></div>
     </div>
     <nav id="nav">
-      <button class="nav-item nav-main active" data-page="notices"><i data-icon="bell"></i><span>通知</span><b class="badge" id="badge-notices"></b></button>
+      <button class="nav-item nav-main active" id="nav-notices" data-page="notices"><i data-icon="bell"></i><span>通知</span><b class="badge" id="badge-notices"></b></button>
       <button class="nav-item" data-page="chat"><i data-icon="chat"></i><span>群聊</span><b class="badge" id="badge-chat"></b></button>
       <div class="nav-sep"></div>
       <button class="nav-item" data-page="overview"><i data-icon="home"></i><span>概览</span></button>
       <button class="nav-item" data-page="players"><i data-icon="search"></i><span>查询</span></button>
       <button class="nav-item" data-page="recommend"><i data-icon="target"></i><span>推荐</span></button>
-      <button class="nav-item" data-page="prefs"><i data-icon="sliders"></i><span>提醒</span></button>
+      <button class="nav-item" id="nav-prefs" data-page="prefs"><i data-icon="sliders"></i><span>提醒</span></button>
       <button class="nav-item" data-page="phone"><i data-icon="phone"></i><span>手机</span></button>
       <button class="nav-item" data-page="accounts"><i data-icon="user"></i><span>账号</span><b class="badge alert" id="badge-accounts"></b></button>
       <button class="nav-item" data-page="settings"><i data-icon="gear"></i><span>设置</span></button>
@@ -67,7 +67,7 @@
           <div class="card-head"><h3>账号与手机</h3><button class="link" data-goto="accounts">管理账号</button></div>
           <div id="ov-accounts" class="mini-list"></div>
         </div>
-        <div class="card">
+        <div class="card" id="ov-notices-card">
           <div class="card-head"><h3>最新通知</h3><button class="link" data-goto="notices">全部</button></div>
           <div id="ov-notices" class="mini-list"></div>
         </div>

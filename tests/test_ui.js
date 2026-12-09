@@ -561,6 +561,40 @@ async function main() {
     });
   `, context);
   assert.ok(nodes.get('checks').innerHTML.includes('check-row bad'), nodes.get('checks').innerHTML);
+  // dynamic notices visibility: notices_enabled=false hides notices/prefs nav & overview card, redirects off notices/prefs,
+  // hides per-account local_notify switch, and shows notice_banner; re-enabling restores nav & overview card
+  vm.runInContext(`
+    act = async () => ({ cards: [], empty: '暂无推荐' });
+    S.page = 'notices'; S.accountsKey = ''; S.dismissed = new Set();
+    S.data = {
+      app_version: '1.40.7',
+      notices_enabled: false,
+      notice_banner: '当前仅开启战报同步与推荐功能，实时通知暂未开启',
+      capture: { state: 'running', since: 1 },
+      stats: { uploaded: 10, pending: 0, uploaded_at: 1, connections: 1 },
+      phone: { running: true, waiting: false, exits: [] },
+      settings: { capture_mode: 'dumpcap', dumpcap: 'C:/Wireshark/dumpcap.exe' },
+      hints: [],
+      tokens: [{ token: 'sta_…1111', state: 'ok', local_notify: true, features: { notices: false },
+        role: { id: 101, label: '甲 · 某盟 · X1' }, bark: { bound: false } }],
+    };
+    renderChrome(S.data); renderBanners(S.data); renderAccounts(S.data); show('notices');
+  `, context);
+  assert.equal(nodes.get('nav-notices').classList.contains('hidden'), true);
+  assert.equal(nodes.get('nav-prefs').classList.contains('hidden'), true);
+  assert.equal(nodes.get('ov-notices-card').classList.contains('hidden'), true);
+  assert.equal(vm.runInContext('S.page', context), 'recommend');
+  assert.ok(nodes.get('banners').innerHTML.includes('当前仅开启战报同步与推荐功能'), nodes.get('banners').innerHTML);
+  assert.equal(nodes.get('account-list').innerHTML.includes('data-local-notify'), false);
+  vm.runInContext(`
+    S.data.notices_enabled = true; S.data.notice_banner = null; S.data.tokens[0].features = { notices: true };
+    S.accountsKey = ''; renderChrome(S.data); renderAccounts(S.data); show('notices');
+  `, context);
+  assert.equal(nodes.get('nav-notices').classList.contains('hidden'), false);
+  assert.equal(nodes.get('nav-prefs').classList.contains('hidden'), false);
+  assert.equal(nodes.get('ov-notices-card').classList.contains('hidden'), false);
+  assert.equal(vm.runInContext('S.page', context), 'notices');
+  assert.equal(nodes.get('account-list').innerHTML.includes('data-local-notify'), true);
   console.log('UI startup and refresh regression checks passed');
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });
