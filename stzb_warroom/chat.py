@@ -49,6 +49,7 @@ IMAGE = "/v1/chat/image"
 IMAGE_MAX = 1024 * 1024  # the server's limit
 ANIMATED_MAX = 2 * 1024 * 1024  # a 动图 (GIF, animated WebP / PNG) is sent as it is, up to this
 PREFS = "/v1/chat/prefs"
+RENAME = "/v1/chat/name"
 PRESENCE = "/v1/chat/presence"
 WEB_LOGOUT = "/v1/chat/web-logout"
 IMAGE_TYPES = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif", "webp": "image/webp"}
@@ -167,6 +168,7 @@ class Chat:
         self.after = 0  # the newest id the stream gave: what came after it is asked for
         self.state, self.name, self.online, self.error = "connecting", None, None, None
         self.admin, self.recall_seconds = False, 0  # what the server said in hello
+        self.can_rename = False  # whether the server allows one-time nickname customization
         self.mention_push, self.phone = None, False  # another player's @ pushed too; a phone bound to push to
         self.pinned = None  # the note the server pins above the room's messages (hello)
         self.conn = None  # this client's stream, named when sending
@@ -189,6 +191,7 @@ class Chat:
                 return
             if self.key is not None:  # the other account's stream and name are not this one's
                 self.conn, self.name, self.online, self.admin, self.recall_seconds = None, None, None, False, 0
+                self.can_rename = False
                 self.mention_push, self.phone, self.pinned = None, False, None
             self.key, self.path = key, self.dir / f"chat-{key}.jsonl"
             self.messages.clear()
@@ -304,7 +307,7 @@ class Chat:
             messages = [m for m in self.messages if m["seq"] > after] if after else list(self.messages)[-FIRST:]
             return {"account": self.key, "state": self.state, "name": self.name, "online": self.online, "error": self.error,
                     "messages": messages, "oldest": self.messages[0]["seq"] if self.messages else None,
-                    "admin": self.admin, "recall": self.recall_seconds,
+                    "admin": self.admin, "recall": self.recall_seconds, "can_rename": self.can_rename,
                     "mention_push": self.mention_push, "phone": self.phone, "pinned": self.pinned,
                     # those the page has already: shown recalled in place
                     "recalled": [m["seq"] for m in self.messages if m.get("recalled")]}
@@ -370,6 +373,30 @@ class Chat:
         self._set(mention_push=value.get("mention_push") is True if isinstance(value, dict) else on,
                   phone=isinstance(value, dict) and value.get("phone") is True)
         return {"mention_push": self.mention_push}
+
+    def rename(self, name):
+        """One-time self-service group-chat nickname change; the server enforces all rules."""
+        cleaned = text_of(name, 24) if isinstance(name, str) else None
+        if cleaned is None:
+            raise ValueError("请输入昵称")
+        if not 2 <= len(cleaned) <= 12:
+            raise ValueError("昵称要 2–12 个字")
+        value = self._post(RENAME, {"name": cleaned})
+        new_name = text_of(value.get("name"), 32) if isinstance(value, dict) else None
+        if new_name is None:
+            raise ValueError("服务器的回复不对")
+        with self.lock:
+            self.name = new_name
+            self.can_rename = value.get("can_rename") is True if isinstance(value, dict) else False
+            updated = False
+            for message in self.messages:
+                if message.get("mine") and message.get("name") != new_name:
+                    message["name"] = new_name
+                    updated = True
+            if updated and self.path is not None:
+                self._rewrite()
+        self.changed()
+        return {"name": new_name, "can_rename": self.can_rename}
 
     def web_logout(self):
         """发群聊链接到手机: the server makes this account a new phone web chat link (the old one ends) and
@@ -538,6 +565,7 @@ class Chat:
             self._set(**resume, state="online", conn=data["conn"][:64], name=text_of(data.get("name"), 32),
                       online=data.get("online") if type(data.get("online")) is int else None, error=None,
                       admin=data.get("admin") is True, recall_seconds=recall if type(recall) is int and recall > 0 else 0,
+                      can_rename=data.get("can_rename") is True,
                       mention_push=data["mention_push"] if isinstance(data.get("mention_push"), bool) else None,
                       phone=data.get("phone") is True, pinned=text_of(data.get("pinned"), 300) or None)
             if self._presence_viewing:

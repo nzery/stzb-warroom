@@ -1623,8 +1623,13 @@ function renderChat(d) {
   $('chat-state').className = stateClass;
   // One's own name in the bar above the messages, always in sight (2026-11-08 players did not know
   // theirs: it was a line above the oldest message, scrolled away as the chat opens at the newest).
-  const me = c.name ? `我在群里叫 <strong>${esc(c.name)}</strong>` : '';
+  const canRename = c.state === 'online' && c.can_rename === true;
+  const renameBtn = canRename
+    ? ' <button class="link chat-rename-btn" id="chat-rename-open" type="button" data-chat-rename="1" title="每个网易账号仅可修改一次昵称">修改昵称</button>'
+    : '';
+  const me = c.name ? `我在群里叫 <strong>${esc(c.name)}</strong>${renameBtn}` : '';
   if ($('chat-me').innerHTML !== me) $('chat-me').innerHTML = me;
+  if (!canRename && $('chat-rename-modal') && !$('chat-rename-modal').hidden) closeChatRename();
   // The note the server pins above the room's messages (2026-11-15: how to give feedback).
   const pinned = c.pinned ? `📌 ${c.pinned}` : '';
   if ($('chat-pinned').textContent !== pinned) $('chat-pinned').textContent = pinned;
@@ -1851,7 +1856,55 @@ $('chat-emoji').addEventListener('click', (event) => {
   if (item) chatInsert(item.dataset.emoji);
 });
 document.addEventListener('click', () => { $('chat-emoji').hidden = true; });
-document.addEventListener('keydown', (event) => { if (event.key === 'Escape') $('chat-emoji').hidden = true; });
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    $('chat-emoji').hidden = true;
+    if ($('chat-rename-modal') && !$('chat-rename-modal').hidden) closeChatRename();
+  }
+});
+function openChatRename() {
+  const modal = $('chat-rename-modal'), input = $('chat-rename-input'), err = $('chat-rename-err');
+  if (!modal || !input) return;
+  input.value = '';
+  if (err) { err.textContent = ''; err.hidden = true; }
+  modal.hidden = false;
+  if (typeof input.focus === 'function') input.focus();
+}
+function closeChatRename() {
+  const modal = $('chat-rename-modal'), err = $('chat-rename-err');
+  if (modal) modal.hidden = true;
+  if (err) { err.textContent = ''; err.hidden = true; }
+}
+async function submitChatRename() {
+  if (S.busy.has('chat-rename')) return;
+  const input = $('chat-rename-input'), err = $('chat-rename-err'), btn = $('chat-rename-submit');
+  const name = (input?.value || '').trim();
+  const showErr = (msg) => { if (err) { err.textContent = msg; err.hidden = !msg; } };
+  if (!name) return showErr('请输入新昵称');
+  if (name.length < 2 || name.length > 12) return showErr('昵称要 2–12 个字');
+  showErr('');
+  S.busy.add('chat-rename');
+  try {
+    const r = await withBusy(btn, '修改中', () => act('chat_rename', { name }));
+    if (S.data?.chat && r && r.name) {
+      S.data.chat.name = r.name;
+      S.data.chat.can_rename = r.can_rename === true;
+      for (const m of S.chat.messages) if (m.mine) m.name = r.name;
+      S.chat.key = '';
+    }
+    closeChatRename();
+    render();
+    toast(`昵称已修改为「${(r && r.name) || name}」`);
+  } catch (error) {
+    showErr((error && error.message) || '修改失败，稍后再试');
+  } finally {
+    S.busy.delete('chat-rename');
+  }
+}
+$('chat-rename-cancel')?.addEventListener('click', closeChatRename);
+$('chat-rename-modal')?.addEventListener('click', (event) => {
+  if (event.target === $('chat-rename-modal')) closeChatRename();
+});
 $('chat-image-button').addEventListener('click', () => $('chat-file').click());
 $('chat-mention').addEventListener('change', async () => {
   const on = $('chat-mention').checked;
@@ -2026,6 +2079,7 @@ document.addEventListener('click', async (event) => {
     return show(goto.dataset.goto);
   }
   if (event.target.closest('[data-chat-older]')) return chatOlder();
+  if (event.target.closest('[data-chat-rename]')) return openChatRename();
   if (event.target.closest('#chat-web-logout')) {
     if (!confirm('把手机群聊链接推送到你手机？之前发过的旧链接会马上失效（链接泄漏了也点这里换一条）。')) return;
     try { const r = await act('chat_web_logout'); toast((r && r.message) || '已发出', !(r && r.ok)); } catch { /* act said why */ }
@@ -2095,6 +2149,8 @@ document.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (form.id === 'chat-form') {
     chatSend();
+  } else if (form.id === 'chat-rename-form') {
+    submitChatRename();
   } else if (form.id === 'add-form') {
     const input = $('add-token');
     const button = form.querySelector('button');

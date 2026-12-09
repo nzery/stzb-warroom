@@ -227,6 +227,21 @@
   </main>
 </div>
 <div id="toasts" class="toasts"></div>
+<div id="chat-rename-modal" class="modal-mask" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="chat-rename-title">
+    <h3 id="chat-rename-title">修改群聊昵称</h3>
+    <p class="modal-warn">每个网易账号只能修改一次昵称。修改后将永久绑定当前网易账号（删除账号重新加入也不变），无法再次更改，修改入口也会随之隐藏。</p>
+    <form id="chat-rename-form">
+      <input id="chat-rename-input" type="text" maxlength="12" autocomplete="off" spellcheck="false" placeholder="输入新昵称（2–12 个字）">
+      <p class="modal-hint">支持汉字、字母、数字、_ 和 -；建议不要填写游戏内真实角色名或同盟名。</p>
+      <p id="chat-rename-err" class="modal-err" hidden></p>
+      <div class="modal-actions">
+        <button class="btn ghost small" type="button" id="chat-rename-cancel">取消</button>
+        <button class="btn primary small" type="submit" id="chat-rename-submit">确认修改（仅此一次）</button>
+      </div>
+    </form>
+  </div>
+</div>
 <div id="gone" class="gone hidden">
   <div><span class="mark big"><i data-icon="chat"></i></span><h2>程序已退出</h2><p>需要时双击 stzb-warroom.exe 重新打开。</p></div>
 </div>

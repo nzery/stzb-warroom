@@ -40,7 +40,7 @@ class Server:
         return self.stream
 
     def json(self, path, token, body=None, timeout=45):
-        assert path in (chat.SEND, chat.RECALL, chat.PREFS, chat.WEB_LOGOUT)
+        assert path in (chat.SEND, chat.RECALL, chat.PREFS, chat.RENAME, chat.WEB_LOGOUT)
         self.sent.append(body)
         if isinstance(self.reply, Exception):
             raise self.reply
@@ -398,6 +398,29 @@ class ChatTests(unittest.TestCase):
         thread.join(10)
         self.assertEqual(states[:1], ["unavailable"])
         self.assertEqual((room.state, room.error), ("offline", "人太多"))
+
+    def test_one_time_nickname_rename_updates_state_and_hides_entry(self):
+        room = self.chat(Server(sse(("hello", {"conn": "c1", "name": "沉稳的赤兔", "can_rename": True}),
+                                    ("msg", {"id": 1, "name": "沉稳的赤兔", "text": "大家好", "time": 100, "mine": True}),
+                                    ("msg", {"id": 2, "name": "机灵的白马", "text": "欢迎", "time": 110}))))
+        room.follow_once(TOKEN, threading.Event())
+        self.assertEqual((room.view()["name"], room.view()["can_rename"]), ("沉稳的赤兔", True))
+        for bad in ("", " ", "一", "一二三四五六七八九十十一二", None, 123):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                room.rename(bad)
+        room.server.reply = {"name": "江东周郎", "can_rename": False}
+        self.assertEqual(room.rename(" 江东周郎 "), {"name": "江东周郎", "can_rename": False})
+        self.assertEqual(room.server.sent[-1], {"name": "江东周郎"})
+        view = room.view()
+        self.assertEqual((view["name"], view["can_rename"]), ("江东周郎", False))
+        # Own cached messages updated in place; others untouched
+        self.assertEqual([m["name"] for m in view["messages"]], ["江东周郎", "机灵的白马"])
+        # Persisted on disk across restart
+        self.assertEqual([m["name"] for m in self.chat(Server()).messages], ["江东周郎", "机灵的白马"])
+        # Server refusal surfaces error cleanly
+        room.server.reply = HTTPError("u", 409, "used", {}, io.BytesIO('{"error": "每个账号只能修改一次昵称"}'.encode()))
+        with self.assertRaisesRegex(ValueError, "只能修改一次"):
+            room.rename("再改一次")
 
 
 if __name__ == "__main__":

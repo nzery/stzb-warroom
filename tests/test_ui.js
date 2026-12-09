@@ -39,7 +39,10 @@ const context = vm.createContext({
   history: { replaceState() {} }, location: { hash: '', search: '' },
   setTimeout() { return 1; }, clearTimeout() {}, setInterval() {}, btoa,
   EventSource: class { addEventListener() {} },
-  fetch: () => { requests++; return new Promise((resolve) => { resolveFetch = resolve; }); },
+  fetch: (url) => {
+    if (String(url || '').startsWith('/api/action')) return Promise.resolve({ ok: true, json: async () => ({ ok: true }) });
+    requests++; return new Promise((resolve) => { resolveFetch = resolve; });
+  },
 });
 
 async function main() {
@@ -595,6 +598,31 @@ async function main() {
   assert.equal(nodes.get('ov-notices-card').classList.contains('hidden'), false);
   assert.equal(vm.runInContext('S.page', context), 'notices');
   assert.equal(nodes.get('account-list').innerHTML.includes('data-local-notify'), true);
+  // one-time chat nickname rename button: shown only when online and can_rename===true, hidden once renamed
+  vm.runInContext(`
+    S.chat.messages = [{ seq: 1, id: 10, name: '沉稳的赤兔', text: '测试', time: 100, mine: true }];
+    S.chat.key = '';
+    S.data.chat = { state: 'online', name: '沉稳的赤兔', online: 5, can_rename: true, mention_push: false, phone: false };
+    renderChat(S.data);
+  `, context);
+  assert.ok(nodes.get('chat-me').innerHTML.includes('data-chat-rename="1"'), nodes.get('chat-me').innerHTML);
+  vm.runInContext(`
+    openChatRename();
+    $('chat-rename-input').value = '江东周郎';
+    act = async (action, payload) => {
+      assertRename = { action, payload };
+      return { name: '江东周郎', can_rename: false };
+    };
+    toast = () => {};
+    render = () => renderChat(S.data);
+  `, context);
+  assert.equal(nodes.get('chat-rename-modal').hidden, false);
+  await vm.runInContext('submitChatRename()', context);
+  assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(assertRename)', context)), { action: 'chat_rename', payload: { name: '江东周郎' } });
+  assert.equal(nodes.get('chat-rename-modal').hidden, true);
+  assert.ok(nodes.get('chat-me').innerHTML.includes('江东周郎'), nodes.get('chat-me').innerHTML);
+  assert.equal(nodes.get('chat-me').innerHTML.includes('data-chat-rename="1"'), false, 'rename entry must disappear once renamed');
+  assert.equal(vm.runInContext('S.chat.messages[0].name', context), '江东周郎');
   console.log('UI startup and refresh regression checks passed');
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

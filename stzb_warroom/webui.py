@@ -643,6 +643,7 @@ class Window(ThreadingHTTPServer):
             "chat_image": lambda: app.chat.send_image(image_data(body.get("data")), body.get("type"), body.get("w"), body.get("h")),
             "chat_older": lambda: app.chat.older(body.get("before")),
             "chat_recall": lambda: app.chat.recall(body.get("id")),
+            "chat_rename": lambda: app.chat.rename(body.get("name")),
             "chat_mention_push": lambda: app.chat.set_mention_push(body.get("on")),
             "chat_presence": lambda: app.chat.report_presence(body.get("viewing"), body.get("read_id")),
             "chat_web_logout": app.chat.web_logout,

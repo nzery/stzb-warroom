@@ -609,6 +609,22 @@ input[type=text]:focus, input[type=password]:focus { border-color: var(--gold2);
 .chat-viewer { position: fixed; inset: 0; z-index: 200; display: flex; align-items: center; justify-content: center;
   background: rgba(0, 0, 0, .82); cursor: zoom-out; }
 .chat-viewer img { max-width: 94vw; max-height: 94vh; object-fit: contain; }
+.chat-rename-btn { margin-left: 6px; font-size: 12px; }
+.modal-mask { position: fixed; inset: 0; z-index: 180; display: flex; align-items: center; justify-content: center;
+  padding: 20px; background: rgba(0, 0, 0, .62); }
+.modal-mask[hidden] { display: none; }
+.modal-card { width: 100%; max-width: 400px; padding: 20px 22px; border-radius: 10px; background: var(--panel);
+  border: 1px solid var(--line); box-shadow: 0 18px 42px rgba(0, 0, 0, .48); }
+.modal-card h3 { margin: 0 0 10px; font-size: 16px; color: var(--text); }
+.modal-warn { margin: 0 0 12px; padding: 9px 12px; border-radius: 7px; background: #2a2414; border: 1px solid #4a3d1f;
+  color: #e8d9a8; font-size: 12.5px; line-height: 1.55; }
+.modal-card input[type="text"] { width: 100%; box-sizing: border-box; padding: 9px 11px; border-radius: 6px;
+  border: 1px solid var(--line); background: #121e1c; color: var(--text); font-size: 14px; outline: none; }
+.modal-card input[type="text"]:focus { border-color: var(--gold); }
+.modal-hint { margin: 7px 0 0; font-size: 12px; color: var(--faint); line-height: 1.5; }
+.modal-err { margin: 8px 0 0; font-size: 12.5px; color: var(--red); line-height: 1.45; }
+.modal-err[hidden] { display: none; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
 
 /* A special avatar the administrator gave (server 2026-11-13): its colours come as variables from the
    server's data (app.js chatLooks), the shapes and effects are these. */
