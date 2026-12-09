@@ -1555,18 +1555,20 @@ class App:
             except (OSError, ValueError, zipfile.BadZipFile) as exc:
                 state, error = "failed", str(exc)
                 self.log(f"下载新版本失败：{exc}", "warn")
-            if state == "ready" and not updates.transport_installed(release):
-                try:
-                    active = self.server.transport_binary() if hasattr(self.server, "transport_binary") else None
-                    updates.install_transport(release, self.opener, keep_active=active)
-                except (OSError, ValueError, zipfile.BadZipFile) as exc:
-                    self.log(f"下载网络组件失败（不影响升级）：{exc}", "warn")
         with self.lock:
             if self.update and self.update["version"] == release["version"]:
                 self.update.update(state=state, error=error)
         if state == "ready":
             self.poke.set()
         self.touch()
+        if state == "ready" and not updates.transport_installed(release):
+            need_transport = False
+            with self.lock:
+                if not self._transport_downloading:
+                    self._transport_downloading = True
+                    need_transport = True
+            if need_transport:
+                threading.Thread(target=self._download_transport, args=(release,), name="transport-update", daemon=True).start()
 
     def restart_for_update(self):
         """Quit and start again, running the code the update downloaded."""

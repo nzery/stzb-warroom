@@ -86,11 +86,14 @@ if ($Transport) {
     Copy-Item $Transport $transportExe
     $trDesc = -join ([char[]](0x7387, 0x571F, 0x6218, 0x5C40, 0x7F51, 0x7EDC, 0x7EC4, 0x4EF6))
     $trProd = -join ([char[]](0x7387, 0x571F, 0x6218, 0x5C40))
+    # Keep the transport helper's PE version fixed across client releases so an unchanged
+    # transport binary keeps the same exe_sha256 and clients skip re-downloading transport.zip.
+    $trVersion = "1.0.0"
     & build\downloads\rcedit-x64.exe $transportExe --set-icon stzb_warroom\ui\icon.ico `
         --set-version-string ProductName $trProd --set-version-string FileDescription $trDesc `
         --set-version-string CompanyName "nzery" --set-version-string OriginalFilename stzb-transport.exe `
         --set-version-string InternalName stzb-transport `
-        --set-file-version $Version --set-product-version $Version
+        --set-file-version $trVersion --set-product-version $trVersion
     if ($LASTEXITCODE) { throw "rcedit transport failed" }
 }
 $config = @{ server = $Server }

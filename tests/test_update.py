@@ -379,6 +379,14 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             update.install_transport(bad_release, fake_open, place=place, bundled=self.root / "missing.exe")
 
+    def test_build_ps1_pins_transport_version_independent_of_client_version(self):
+        script = (ROOT / "packaging" / "windows" / "build.ps1").read_text(encoding="utf-8")
+        marker = "if ($Transport) {"
+        self.assertIn(marker, script)
+        section = script.split(marker, 1)[1].split("if ($LASTEXITCODE) { throw \"rcedit transport failed\" }", 1)[0]
+        self.assertIn("--set-file-version $trVersion --set-product-version $trVersion", section)
+        self.assertNotIn("$Version", section)
+
 
 if __name__ == "__main__":
     unittest.main()
