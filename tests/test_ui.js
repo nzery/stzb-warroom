@@ -295,6 +295,22 @@ async function main() {
     await new Promise(setImmediate);
     await new Promise(setImmediate);
     assert.deepEqual(calls, [{ index: 0, reset: true }, { index: 0, part: 'node' }]);
+    // unreachable banner shows a one-click 更换线路 action that jumps to the scan step and resets
+    calls.length = 0;
+    vm.runInContext(`S.data.phone = { running: true, waiting: false, exits: [{ state: 'unreachable', pipes: 0 }] };
+      S.phone = { role: 7, guide: { iphone: [{ title: '通知', show: 'push' }, { title: '装' }, { title: '扫节点', show: 'node' }, { title: '连接', check: 'connect' }] }, parts: { rules: { link: 'r', qr: '' }, node: { link: 'old', qr: '' } } };
+      S.phoneOs = 'iphone'; S.phoneStep = { iphone: 3 }; S.phoneProblems = ''; renderPhone(S.data);`, context);
+    assert.ok(nodes.get('phone-status').innerHTML.includes('data-phone-switch="1"'), 'unreachable banner exposes switch action');
+    const switchClick = { target: { closest: (sel) => (sel === '[data-phone-switch]' ? {} : null) } };
+    await context.phoneClick(switchClick);
+    await new Promise(setImmediate);
+    await new Promise(setImmediate);
+    assert.equal(vm.runInContext('S.phoneStep.iphone', context), 2, 'jumps to the QR scan step');
+    assert.deepEqual(calls, [{ index: 0, reset: true }, { index: 0, part: 'node' }]);
+    // re-opening the phone page drops cached node/sub QR codes while keeping static rules
+    vm.runInContext(`S.phone = { role: 7, parts: { node: { link: 'old' }, sub: { sub: 'old' }, rules: { link: 'r' } } };
+      S.data.phone = { running: true, waiting: false, exits: [] }; show('phone');`, context);
+    assert.deepEqual(Object.keys(vm.runInContext('S.phone.parts || {}', context)), ['rules']);
     context.confirm = oldConfirm;
   }
   // big counts fit the top bar

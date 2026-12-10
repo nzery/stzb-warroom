@@ -1141,7 +1141,10 @@ async function loadPhone(part = 'guide', reset = false, manual = false) {
     if (data.selection && view.parts[part]) view.parts[part].selection = data.selection;
     if (manual && !data.problem) {
       if (!view.parts[part]) throw new Error('暂时取不到二维码，请重试');
-      view.feedback = { part, text: reset ? '新二维码已生成，请在手机上重新导入。' : '二维码已刷新。' };
+      view.feedback = {
+        part,
+        text: reset ? '已更换线路并生成新二维码，请先在手机里删掉旧的“率土战局”再重新导入。' : '二维码已刷新。',
+      };
     }
     view.error = null;
   } catch (error) {
@@ -1166,26 +1169,39 @@ const copyLink = (text, label) => `<button class="link" data-copy-text="${esc(te
 const EXIT_PROBLEMS = {
   refused: '这台电脑暂时无法接入手机线路，请稍后再试。',
   busy: '另一台电脑正在用这个账号转发手机的游戏连接：手机会经那台电脑出去。要用这台，先关掉那台电脑上的本程序。',
-  unreachable: '连不上中转，正在重试；手机暂时连不上游戏。',
+  unreachable: '连不上中转，正在重试；手机暂时连不上游戏，可更换线路后再重新扫码。',
 };
 
 // A failure on one route only describes that route. An open game connection
 // is direct evidence that this computer is already forwarding.
 function phoneForwarding(exits = []) {
   const pipes = exits.reduce((sum, exit) => sum + (exit.pipes || 0), 0);
-  if (pipes) return { pipes, problems: [] };
-  const states = new Set(exits.map((exit) => exit.state));
-  const messages = states.size === 1 ? EXIT_PROBLEMS : {
+  if (pipes) return { pipes, problems: [], states: [] };
+  const states = [...new Set(exits.map((exit) => exit.state))];
+  const messages = states.length === 1 ? EXIT_PROBLEMS : {
     busy: '部分手机线路已由另一台电脑接入。',
     refused: '部分手机线路暂时无法接入，请稍后再试。',
-    unreachable: '部分手机线路连接失败，正在重试。',
+    unreachable: '部分手机线路连接失败，正在重试；可更换线路后再重新扫码。',
   };
-  return { pipes, problems: [...states].map((state) => messages[state]).filter(Boolean) };
+  return { pipes, problems: states.map((state) => messages[state]).filter(Boolean), states };
 }
 
-function phoneProblems(p, problems) {
+function phoneProblems(p, forwarding, canSwitch = false) {
   if (!p.running) return [banner('warn', 'info', '上报没有运行，手机现在连不上游戏；到“概览”看原因。')];
-  return problems.map((message) => banner('warn', 'info', esc(message)));
+  const { problems, states = [] } = forwarding;
+  const messages = states.length === 1 ? EXIT_PROBLEMS : {
+    busy: '部分手机线路已由另一台电脑接入。',
+    refused: '部分手机线路暂时无法接入，请稍后再试。',
+    unreachable: '部分手机线路连接失败，正在重试；可更换线路后再重新扫码。',
+  };
+  if (!states.length) return problems.map((message) => banner('warn', 'info', esc(message)));
+  return states.map((state) => {
+    const message = messages[state];
+    if (!message) return '';
+    const action = state === 'unreachable' && canSwitch
+      ? '<button class="btn" type="button" data-phone-switch="1">更换线路</button>' : '';
+    return banner('warn', 'info', esc(message), action);
+  }).filter(Boolean);
 }
 
 // Other local accounts that already bound the same phone push type (Bark or ntfy), deduplicated by address.
@@ -1306,7 +1322,7 @@ function renderPhone(d) {
   const account = personalAccount();
   const os = S.phoneOs === 'iphone' || S.phoneOs === 'android' ? S.phoneOs : null;
   const forwarding = phoneForwarding(p.exits);
-  const problems = phoneProblems(p, forwarding.problems).join('');
+  const problems = phoneProblems(p, forwarding, Boolean(account)).join('');
   if (S.phoneProblems !== problems) { S.phoneProblems = problems; $('phone-status').innerHTML = problems; }
   const pipes = forwarding.pipes;
   const steps = os && view.guide ? view.guide[os] || [] : [];
@@ -1366,7 +1382,7 @@ function renderPhone(d) {
       if (part?.selection) extra += `<p class="muted">本机测速 ${esc(part.selection.ms)} ms</p>`;
       if (PHONE_QR[qrPart].keyed && (part || view.progress)) {
         const disabled = view.loading ? ' disabled' : '';
-        extra += `<p><button class="btn" data-phone-refresh="${qrPart}"${disabled}>刷新二维码</button></p>`;
+        extra += `<p><button class="btn" data-phone-refresh="${qrPart}"${disabled}>更换线路 / 重置二维码</button></p>`;
         if (view.progress) extra += `<p role="status"><span class="spin dark"></span> ${esc(view.progress)}</p>`;
         else if (view.feedback?.part === qrPart) extra += `<p role="status">${esc(view.feedback.text)}</p>`;
       }
@@ -1435,10 +1451,32 @@ async function phoneClick(event) {
     } catch { /* act said why */ }
     return true;
   }
+  const switchLine = event.target.closest('[data-phone-switch]');
+  if (switchLine) {
+    if (S.phone.loading) return true;
+    const account = personalAccount();
+    if (!account) return true;
+    if (!confirm('确定更换线路并重置二维码吗？旧的手机节点和订阅将失效，换完后请先删掉手机里旧的“率土战局”再重新扫码。')) return true;
+    let os = S.phoneOs === 'iphone' || S.phoneOs === 'android' ? S.phoneOs : null;
+    if (!os) {
+      os = account.a.bark?.kind === 'ntfy' ? 'android' : 'iphone';
+      S.phoneOs = os;
+      store.set('phoneOs', os);
+    }
+    const targetPart = os === 'android' ? 'sub' : 'node';
+    const steps = S.phone.guide?.[os] || [];
+    const targetIdx = steps.findIndex((st) => st.show === targetPart);
+    if (targetIdx >= 0) {
+      S.phoneStep = { ...(S.phoneStep || {}), [os]: targetIdx };
+      store.set('phoneStep', S.phoneStep);
+    }
+    loadPhone(targetPart, true, true);
+    return true;
+  }
   const refresh = event.target.closest('[data-phone-refresh]');
   if (refresh) {
     if (S.phone.loading) return true;
-    if (confirm('让这个账号原有的手机节点和订阅失效？已导入的手机需要重新扫码。')) {
+    if (confirm('确定更换线路并重置二维码吗？旧的手机节点和订阅将失效，换完后请先删掉手机里旧的“率土战局”再重新扫码。')) {
       loadPhone(refresh.dataset.phoneRefresh, true, true);
     }
     return true;
@@ -2031,8 +2069,12 @@ function show(page) {
   if (MINI) page = 'notices';
   else if (S.data && !noticesEnabled(S.data) && (page === 'notices' || page === 'prefs')) page = defaultPage(S.data);
   S.page = page;
-  // The steps are read again each time it is opened (renderPhone asks); the QR codes read are kept.
-  if (page === 'phone') S.phone = S.phone.role ? { role: S.phone.role, parts: S.phone.parts } : {};
+  // The steps and keyed QR codes are read again when opening the phone page so server-side failover
+  // immediately surfaces the new QR code; the static rules QR stays cached.
+  if (page === 'phone') {
+    const rules = S.phone.parts?.rules ? { rules: S.phone.parts.rules } : undefined;
+    S.phone = S.phone.role ? { role: S.phone.role, ...(rules ? { parts: rules } : {}) } : {};
+  }
   document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.page === page));
   document.querySelectorAll('.page').forEach((p) => p.classList.toggle('active', p.id === 'page-' + page));
   $('page-title').textContent = PAGES[page][0];
