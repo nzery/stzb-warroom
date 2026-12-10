@@ -300,7 +300,7 @@ function render() {
     if (typeof window.close === 'function') window.close();
     return;
   }
-  if (!MINI && !noticesEnabled(d) && (S.page === 'notices' || S.page === 'prefs')) {
+  if (!MINI && !noticesEnabled(d) && (S.page === 'notices' || S.page === 'prefs' || S.page === 'phone')) {
     return show(defaultPage(d));
   }
   renderChrome(d);
@@ -361,6 +361,7 @@ function renderChrome(d) {
   const noticesOn = noticesEnabled(d);
   $('nav-notices')?.classList.toggle('hidden', !noticesOn);
   $('nav-prefs')?.classList.toggle('hidden', !noticesOn);
+  $('nav-phone')?.classList.toggle('hidden', !noticesOn);
   $('ov-notices-card')?.classList.toggle('hidden', !noticesOn);
   $('open-mini')?.classList.toggle('hidden', MINI || !window.warroomWindow || !noticesOn);
   const unseen = noticesOn ? S.notices.filter((n) => n.seq > S.seenNotices && !n.hidden).length : 0;
@@ -528,21 +529,23 @@ function renderOverview(d) {
   if ($('ov-stats').dataset.html !== stats) { $('ov-stats').innerHTML = stats; $('ov-stats').dataset.html = stats; }
   // The accounts with their push binding, and the phone through this computer (2026-11-07 user:
   // the push's state is here, not on 账号).
+  const noticesOn = noticesEnabled(d);
   const phone = d.phone || { exits: [] };
   const { pipes, problems } = phoneForwarding(phone.exits);
   const rows = d.tokens.map((a) => {
     const [label, cls] = accountState(a);
-    const b = a.state !== 'invalid' && a.bark;
+    const acctNoticesOn = noticesOn && !(a.features && a.features.notices === false);
+    const b = acctNoticesOn && a.state !== 'invalid' && a.bark && !a.bark.disabled ? a.bark : null;
     const jump = a.role ? ` data-goto-role="${esc(a.role.id)}" data-goto-step="0"` : '';
     const push = !b ? '' : !b.bound ? `<span class="push warn">手机推送未绑定</span><button class="link" data-goto="phone"${jump}>去绑定</button>`
       : b.error ? `<span class="push err" title="${esc(b.error)}">推送失败：${esc(b.error)}</span><button class="link" data-goto="phone"${jump}>去看看</button>`
       : `<span class="push ok">推送到${b.kind === 'ntfy' ? '安卓' : ' iPhone'}</span>`;
-    const muted = a.state !== 'invalid' && a.local_notify === false ? '<span class="push">本机已静默</span>' : '';
+    const muted = acctNoticesOn && a.state !== 'invalid' && a.local_notify === false ? '<span class="push">本机已静默</span>' : '';
     const sub = [push, muted].filter(Boolean).join('');
     const labelName = a.role ? roleName(a.role.label) : (a.name && a.name !== '邀请加入' ? a.name : '新账号（待登录游戏）');
     return `<div class="mini ov-account"><div class="main-text"><b>${esc(labelName)}</b>${sub ? `<div class="sub-line">${sub}</div>` : ''}</div><span class="state ${cls}">${label}</span></div>`;
   });
-  if (d.tokens.length && phone.running && !phone.waiting && !phone.enroll) {
+  if (noticesOn && d.tokens.length && phone.running && !phone.waiting && !phone.enroll) {
     const [text, cls] = pipes ? [`手机正在经这台电脑玩：${pipes} 条游戏连接`, 'ok'] : problems.length ? [problems[0], 'warn'] : ['没有手机经这台电脑玩', ''];
     rows.push(`<div class="mini ov-account"><div class="main-text"><b>手机</b><div class="sub-line"><span class="push ${cls}">${esc(text)}</span></div></div><button class="btn ghost small" data-goto="phone">设置</button></div>`);
   }
@@ -2067,7 +2070,7 @@ window.addEventListener('pagehide', () => {
 
 function show(page) {
   if (MINI) page = 'notices';
-  else if (S.data && !noticesEnabled(S.data) && (page === 'notices' || page === 'prefs')) page = defaultPage(S.data);
+  else if (S.data && !noticesEnabled(S.data) && (page === 'notices' || page === 'prefs' || page === 'phone')) page = defaultPage(S.data);
   S.page = page;
   // The steps and keyed QR codes are read again when opening the phone page so server-side failover
   // immediately surfaces the new QR code; the static rules QR stays cached.

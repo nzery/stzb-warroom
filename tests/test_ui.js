@@ -597,21 +597,26 @@ async function main() {
       tokens: [{ token: 'sta_…1111', state: 'ok', local_notify: true, features: { notices: false },
         role: { id: 101, label: '甲 · 某盟 · X1' }, bark: { bound: false } }],
     };
-    renderChrome(S.data); renderBanners(S.data); renderAccounts(S.data); show('notices');
+    renderChrome(S.data); renderBanners(S.data); renderOverview(S.data); renderAccounts(S.data); show('phone');
   `, context);
   assert.equal(nodes.get('nav-notices').classList.contains('hidden'), true);
   assert.equal(nodes.get('nav-prefs').classList.contains('hidden'), true);
+  assert.equal(nodes.get('nav-phone').classList.contains('hidden'), true);
   assert.equal(nodes.get('ov-notices-card').classList.contains('hidden'), true);
+  assert.equal(nodes.get('ov-accounts').innerHTML.includes('去绑定'), false);
+  assert.equal(nodes.get('ov-accounts').innerHTML.includes('data-goto="phone"'), false);
   assert.equal(vm.runInContext('S.page', context), 'recommend');
   assert.ok(nodes.get('banners').innerHTML.includes('当前仅开启战报同步与推荐功能'), nodes.get('banners').innerHTML);
   assert.equal(nodes.get('account-list').innerHTML.includes('data-local-notify'), false);
   vm.runInContext(`
     S.data.notices_enabled = true; S.data.notice_banner = null; S.data.tokens[0].features = { notices: true };
-    S.accountsKey = ''; renderChrome(S.data); renderAccounts(S.data); show('notices');
+    S.accountsKey = ''; renderChrome(S.data); renderOverview(S.data); renderAccounts(S.data); show('notices');
   `, context);
   assert.equal(nodes.get('nav-notices').classList.contains('hidden'), false);
   assert.equal(nodes.get('nav-prefs').classList.contains('hidden'), false);
+  assert.equal(nodes.get('nav-phone').classList.contains('hidden'), false);
   assert.equal(nodes.get('ov-notices-card').classList.contains('hidden'), false);
+  assert.equal(nodes.get('ov-accounts').innerHTML.includes('去绑定'), true);
   assert.equal(vm.runInContext('S.page', context), 'notices');
   assert.equal(nodes.get('account-list').innerHTML.includes('data-local-notify'), true);
   // one-time chat nickname rename button: shown only when online and can_rename===true, hidden once renamed
