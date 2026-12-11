@@ -1317,6 +1317,17 @@ const PHONE_QR = {
 // The page: the account / phone / step choosers on one line, then the step: its QR code on the
 // left (2026-11-07 user: easier on the eye), its text, check and what to do on the right, and
 // 上一步 / 下一步 at the card's bottom, where they stay. It fits the window without scrolling.
+function iphoneGuideUrl(site) {
+  if (!/^https:\/\//.test(site || '')) return '';
+  try {
+    const u = new URL(site);
+    const base = u.pathname.endsWith('/') ? u.pathname : `${u.pathname}/`;
+    return `${u.origin}${base}iphone-guide`;
+  } catch {
+    return '';
+  }
+}
+
 function renderPhone(d) {
   if (!d) return;
   const p = d.phone || { exits: [] };
@@ -1334,7 +1345,7 @@ function renderPhone(d) {
   watchPhone(S.page === 'phone' && Boolean(account) && step?.check === 'connect');
   const qrPart = step && PHONE_QR[step.show] ? step.show : null;
   const { key: _drawn, ...shown } = view;
-  const key = JSON.stringify([shown, accounts.map(({ a }) => [a.role.id, a.bark?.bound, a.bark?.kind, a.bark?.address]), account?.a.role.id, account?.a.bark, os, pipes, S.phoneStep, S.phoneSeen]);
+  const key = JSON.stringify([shown, accounts.map(({ a }) => [a.role.id, a.bark?.bound, a.bark?.kind, a.bark?.address, a.site]), account?.a.role.id, account?.a.bark, account?.a.site, os, pipes, S.phoneStep, S.phoneSeen]);
   if (key === view.key) return;
   const box = $('phone-box');
   if (!account) {
@@ -1361,7 +1372,13 @@ function renderPhone(d) {
   const dots = steps.length ? `<div class="phone-dots">${steps.map((st, i) => `<button class="phone-dot${i === at ? ' active' : ''}${i < at ? ' done' : ''}" data-phone-step="${i}" title="${esc(st.title)}">${i + 1}</button>`).join('')}</div>` : '';
   const multiNote = accounts.length > 1
     ? '<p class="phone-multi-note muted">同一台电脑的多个账号共用一个手机节点即可，无需每个号都重复扫码；只需在第 1 步给每个账号绑定推送。</p>' : '';
-  const bar = `<div class="phone-bar">${who}${phones}${dots}</div>${multiNote}`;
+  const guideUrl = os === 'iphone' ? iphoneGuideUrl(account.a.site) : '';
+  const guideBar = guideUrl
+    ? `<div class="phone-guide-bar"><a class="btn primary small" href="${esc(guideUrl)}" target="_blank" rel="noopener">打开苹果必看避坑指南（图文）</a>`
+      + `<button class="btn ghost small" type="button" data-copy-text="${esc(guideUrl)}">复制指南链接</button>`
+      + '<span class="muted">专属链接，可发到自己手机对照查看（别外传）</span></div>'
+    : '';
+  const bar = `<div class="phone-bar">${who}${phones}${dots}</div>${multiNote}${guideBar}`;
   let body;
   if (view.error) body = banner('warn', 'info', `${esc(view.error)}`, '<button class="btn" data-phone-retry="1">重试</button>');
   else if (view.problem) body = banner('warn', 'info', esc(view.problem));
