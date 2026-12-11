@@ -410,8 +410,8 @@ function renderBanners(d) {
   const parts = [];
   const invalid = d.tokens.filter((a) => a.state === 'invalid');
   if (invalid.length) {
-    parts.push(banner('error', 'alert', `<b>${invalid.length === d.tokens.length ? 'Token 无效' : `有 ${invalid.length} 个 Token 无效`}</b>：${esc(invalid.map((a) => a.token).join('、'))} 被服务器拒绝，这些账号的数据不会上传。请找管理员确认 Token，删掉后重新添加。`,
-      '<button class="btn danger" data-goto="accounts">去处理</button>'));
+    parts.push(banner('error', 'alert', `<b>${invalid.length === d.tokens.length ? 'Token 无效' : `有 ${invalid.length} 个 Token 无效`}</b>：${esc(invalid.map((a) => a.token).join('、'))} 已失效，这些账号的数据不会上传。请到“账号”页删除后，重新点“一键加入”。`,
+      S.page === 'accounts' ? '' : '<button class="btn danger" data-goto="accounts">去处理</button>'));
   }
   const asking = d.tokens.filter((a) => a.confirm);
   if (asking.length) {
@@ -818,7 +818,7 @@ function renderAccounts(d) {
       : '超过 24 小时未登录游戏会自动失效，失效后即可删除';
     let problem = '';
     if (a.state === 'problem') problem = `<div class="account-problem"><b>${esc(a.problem.title)}</b><br>${esc(a.problem.text)}</div>`;
-    else if (a.state === 'invalid') problem = '<div class="account-problem">服务器不认这个 Token（可能复制错了，或已被管理员停用）。这个账号的数据不会上传。请找管理员要正确的 Token，删掉这个后重新添加。</div>';
+    else if (a.state === 'invalid') problem = '<div class="account-problem">这个 Token 已失效，数据不会上传。请点下方「删除账号」，再重新点「一键加入」添加即可。</div>';
     else if (a.state === 'pending' && a.pending && hasOk && isNeedLogin(a)) problem = `<div class="account-problem warn"><b>${esc(a.pending.title)}</b><br>当前已有正常运行的账号。若你只玩 1 个网易账号，可忽略此项（不影响正常使用），${expireSpan}。若要在同电脑多开另一个网易账号，登录该账号即可绑定。</div>`;
     else if (a.state === 'pending' && a.pending) problem = `<div class="account-problem warn"><b>${esc(a.pending.title)}</b><br>${esc(a.pending.text)}${expireAt > 0 ? `<br><span class="muted">${expireSpan}。</span>` : ''}</div>`;
     else if (a.state === 'pending') problem = '<div class="account-problem warn">这个账号正在等待确认，通过后自动开始接收通知和推送。</div>';

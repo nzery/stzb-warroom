@@ -580,6 +580,23 @@ async function main() {
     });
   `, context);
   assert.ok(nodes.get('checks').innerHTML.includes('check-row bad'), nodes.get('checks').innerHTML);
+  // invalid token prompts user to delete and re-add via one-click join instead of contacting admin
+  vm.runInContext(`
+    S.page = 'overview'; S.accountsKey = '';
+    const invData = {
+      app_version: '1.40.9',
+      capture: { state: 'running', since: 1 },
+      stats: { uploaded: 0, pending: 0, uploaded_at: 0, connections: 0 },
+      settings: { capture_mode: 'dumpcap', dumpcap: 'C:/Wireshark/dumpcap.exe' },
+      hints: [],
+      tokens: [{ token: 'sta_…3333', state: 'invalid', removable: true }],
+    };
+    renderBanners(invData); renderAccounts(invData);
+  `, context);
+  const invBanner = nodes.get('banners').innerHTML;
+  const invCard = nodes.get('account-list').innerHTML;
+  assert.ok(invBanner.includes('删除') && invBanner.includes('一键加入') && !invBanner.includes('管理员'), invBanner);
+  assert.ok(invCard.includes('删除账号') && invCard.includes('一键加入') && !invCard.includes('管理员'), invCard);
   // dynamic notices visibility: notices_enabled=false hides notices/prefs nav & overview card, redirects off notices/prefs,
   // hides per-account local_notify switch, and shows notice_banner; re-enabling restores nav & overview card
   vm.runInContext(`
