@@ -126,10 +126,10 @@ async function main() {
     act = async () => ({ status: null });
     S.data.phone = { enabled: true, running: true, waiting: false, exits: [{ relay: 'relay.example', state: 'online', since: 1, pipes: 0 }] };
     S.phone = { role: 7, problem: null, parts: {
-      node: { name: '率土战局', host: 'relay.example', link: 'vless://k@relay.example:443?type=ws#x',
+      node: { copy: 'ref1', name: '率土战局', host: 'relay.example', link: 'vless://k@relay.example:443?type=ws#x',
         qr: '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>' },
-      rules: { link: 'https://api.example/v1/phone/r.conf', qr: '<svg xmlns="http://www.w3.org/2000/svg"></svg>', steps: [] },
-      sub: { sub: 'https://api.example/v1/phone/sub?k=<x>', qr: '<svg xmlns="http://www.w3.org/2000/svg"></svg>', steps: [] } },
+      rules: { copy: 'ref2', link: 'https://api.example/v1/phone/r.conf', qr: '<svg xmlns="http://www.w3.org/2000/svg"></svg>', steps: [] },
+      sub: { copy: 'ref3', sub: 'https://api.example/v1/phone/sub?k=<x>', qr: '<svg xmlns="http://www.w3.org/2000/svg"></svg>', steps: [] } },
       guide: { notice: '服务端文案 <测试>', iphone: [{ title: '<通知>', text: 'Bark', show: 'push', check: 'push' }, { title: '装', text: '装好', show: null, check: null },
                         { title: '扫节点', text: '首页', show: 'node', check: null, pics: ['sr-scan', '../x" onerror="alert(1)'] }, { title: '扫规则', text: '配置页', show: 'rules', check: null },
                         { title: '打开连接', text: '测速', show: 'exit', check: 'connect' }],
@@ -150,10 +150,11 @@ async function main() {
   phone = at(2);
   assert.ok(phone.includes('扫节点') && phone.includes('alt="节点的二维码"') && (phone.match(/<img class="qr"/g) || []).length === 1, phone);
   assert.ok(phone.includes('src="data:image/svg+xml;base64,') && !phone.includes('<svg xmlns') && !phone.includes('<script>'), 'the server\'s SVG is never inlined');
-  assert.ok(phone.includes('data-copy-text="vless://k@relay.example:443?type=ws#x"') && phone.includes('data-phone-refresh="node"') && !phone.includes('data-phone-revoke'));
+  assert.ok(!phone.includes("relay.example") && phone.includes('data-copy-phone="ref1"') && phone.includes('data-phone-refresh="node"') && !phone.includes('data-phone-revoke'));
   // the step's screenshots: the window's own files, only the names it has
   assert.ok(phone.includes('src="/ui/phone/sr-scan.webp"') && (phone.match(/data-phone-pic=/g) || []).length === 1 && !phone.includes('onerror'), phone);
   phone = at(3);
+  assert.ok(!phone.includes('api.example') && phone.includes('data-copy-phone="ref2"'));
   assert.ok(phone.includes('alt="规则的二维码"') && !phone.includes('节点的二维码'), phone);
   assert.ok(!phone.includes('data-phone-refresh') && !phone.includes('data-phone-revoke'), 'the rules are the same for everyone: nothing to reset');
   // the connect step's check: what the relays saw of the phone
@@ -171,7 +172,7 @@ async function main() {
   assert.ok(check(null, 2).includes('正在经这台电脑转发 2 条'));
   vm.runInContext(`S.phoneOs = 'android';`, context);
   phone = at(1);
-  assert.ok(phone.includes('data-copy-text="https://api.example/v1/phone/sub?k=&lt;x&gt;"') && phone.includes('data-phone-refresh="sub"') && !phone.includes('data-phone-revoke'), phone);
+  assert.ok(!phone.includes("api.example") && phone.includes('data-copy-phone="ref3"') && phone.includes('data-phone-refresh="sub"') && !phone.includes('data-phone-revoke'), phone);
   phone = at(9);
   assert.ok(phone.includes('第 3 / 3 步'), 'a step past the end is the last');
   // a bound Android phone: the topic and server to add by hand, no QR code (an older server still sends one)
@@ -179,6 +180,21 @@ async function main() {
     android: { server: 'https://ntfy.example', topic: 'abcd1234', qr: '<svg xmlns="http://www.w3.org/2000/svg"></svg>' } }; });`, context);
   phone = at(0);
   assert.ok(!phone.includes('<img') && phone.includes('data-copy-text="abcd1234"') && phone.includes('右下角“+”'), phone);
+  assert.ok(!phone.includes('ntfy.example') && phone.includes('data-copy-phone="push"'), phone);
+  // Only an explicit click asks for the link, never place the returned text in the page.
+  const copiedPhone = [];
+  context.toast = () => {};
+  context.navigator = { clipboard: { writeText: (text) => copiedPhone.push(text) } };
+  const savedAct = context.act;
+  context.act = async (action, params) => {
+    assert.equal(action, 'phone_copy');
+    assert.equal(params.index, 0);
+    return 'https://private.example/' + params.handle;
+  };
+  await vm.runInContext("phoneClick({ target: { closest: () => ({ dataset: { copyPhone: 'push' } }) } })", context);
+  assert.deepEqual(copiedPhone, ['https://private.example/push']);
+  assert.ok(!nodes.get('phone-box').innerHTML.includes('private.example'));
+  context.act = savedAct;
   // legacy saved phoneOs='ally' falls back to the phone chooser without showing any ally phone UI
   vm.runInContext(`S.phoneOs = 'ally'; S.data.tokens.forEach((t) => { t.bark = { bound: false }; }); renderPhone(S.data);`, context);
   phone = nodes.get('phone-box').innerHTML;
@@ -242,9 +258,9 @@ async function main() {
     await new Promise(setImmediate);
     assert.deepEqual(asked.map((q) => q.extra.part), ['guide', 'node'], 'the node step asks for its QR code only');
     assert.ok(nodes.get('phone-box').innerHTML.includes('spin dark'), 'the QR code is on its way');
-    asked[1].resolve({ problem: null, nodes: [{ link: 'vless://n', qr: '<svg></svg>' }] });
+    asked[1].resolve({ problem: null, nodes: [{ copy: 'ref4', qr: '<svg></svg>' }] });
     await new Promise(setImmediate);
-    assert.ok(nodes.get('phone-box').innerHTML.includes('data-copy-text="vless://n"'));
+    assert.ok(nodes.get('phone-box').innerHTML.includes('data-copy-phone="ref4"'));
     vm.runInContext(`S.phone.key = null; renderPhone(S.data);`, context);
     assert.equal(asked.length, 2, 'what was read is not asked again');
     // a server from before 2026-11-07 answers a part with the whole page: all of it is taken
@@ -269,10 +285,10 @@ async function main() {
     await read;
     assert.strictEqual(vm.runInContext('S.phone.parts?.node', context), undefined);
     assert.strictEqual(vm.runInContext('S.phone.progress', context), '已更换钥匙，正在读取新二维码…');
-    replies[2].resolve({ nodes: [{ link: 'selected', qr: '' }], selection: { host: 'one.example', ms: 42 } });
+    replies[2].resolve({ nodes: [{ copy: 'selected', qr: '' }], selection: { host: 'one.example', ms: 42 } });
     await reset;
     assert.ok(vm.runInContext('S.phone.feedback.text', context).includes('重新导入'));
-    assert.strictEqual(vm.runInContext('S.phone.parts.node.link', context), 'selected');
+    assert.strictEqual(vm.runInContext('S.phone.parts.node.copy', context), 'selected');
     assert.strictEqual(vm.runInContext('S.phone.parts.node.selection.ms', context), 42);
     assert.strictEqual(vm.runInContext('S.phone.loading', context), null);
   }

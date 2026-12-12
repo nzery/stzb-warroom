@@ -37,6 +37,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 
 from .notify import RECONNECT_FIRST, RECONNECT_MAX, STREAM_TIMEOUT, events
+from .privacy import connection_message, server_error
 
 STREAM = "/v1/chat/stream"
 SEND = "/v1/chat/send"
@@ -141,14 +142,6 @@ def image_of(value):
     if not all(type(v) is int and 0 < v <= 20000 for v in (width, height)):
         return None
     return {"name": name, "w": width, "h": height}
-
-
-def server_error(exc):
-    try:
-        message = json.loads(exc.read() or b"{}").get("error")
-    except (OSError, ValueError, AttributeError):
-        message = None
-    return message if isinstance(message, str) and message else f"服务器返回 HTTP {exc.code}"
 
 
 class Chat:
@@ -373,7 +366,7 @@ class Chat:
         except HTTPError as exc:
             raise ValueError(server_error(exc)) from None
         except OSError as exc:
-            raise ValueError(f"连不上服务器：{exc}") from None
+            raise ValueError(connection_message(exc)) from None
         message = message_of(value, mine=True)
         if message is None:
             raise ValueError("服务器的回复不对")
@@ -463,7 +456,7 @@ class Chat:
         except HTTPError as exc:
             raise ValueError(server_error(exc)) from None
         except OSError as exc:
-            raise ValueError(f"连不上服务器：{exc}") from None
+            raise ValueError(connection_message(exc)) from None
 
     def recall(self, message_id):
         """Recall a message (its id): one's own within the minutes the server allows, any by an admin."""
@@ -477,7 +470,7 @@ class Chat:
         except HTTPError as exc:
             raise ValueError(server_error(exc)) from None
         except OSError as exc:
-            raise ValueError(f"连不上服务器：{exc}") from None
+            raise ValueError(connection_message(exc)) from None
         message = message_of(value, value.get("mine") is True) if isinstance(value, dict) else None
         if message is None or not message.get("recalled") or message["id"] != message_id:
             raise ValueError("服务器的回复不对")

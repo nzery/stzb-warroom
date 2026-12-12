@@ -522,10 +522,17 @@ class AppTests(unittest.TestCase):
         app = self.app(saved=f"{GOOD},{NEW}")
         page = app.phone(0)
         self.assertEqual(self.server.calls[-1], ("GET", "/v1/client/phone", None))
-        self.assertEqual(page["nodes"][0]["link"], "vless://k1@r")
+        self.assertNotIn("r.example", json.dumps(page))
+        self.assertNotIn("vless://", json.dumps(page))
+        old = page["nodes"][0]["copy"]
+        self.assertEqual(app.phone_copy(0, old), "vless://k1@r")
+        with self.assertRaises(ValueError):
+            app.phone_copy(1, old)
         page = app.phone(0, reset=True)
         self.assertEqual(self.server.calls[-1], ("POST", "/v1/client/phone/reset", {}))
-        self.assertEqual(page["nodes"][0]["link"], "vless://k2@r")
+        self.assertEqual(app.phone_copy(0, page["nodes"][0]["copy"]), "vless://k2@r")
+        with self.assertRaises(ValueError):
+            app.phone_copy(0, old)
         self.assertEqual(app.phone(1)["problem"], "还没审核通过")
         app.phone(0, status=True)  # the connect step's check: what the relays saw, no page
         self.assertEqual(self.server.calls[-1], ("GET", "/v1/client/phone?only=status", None))
@@ -1334,6 +1341,57 @@ class PageServerTests(unittest.TestCase):
         status, _, data = self.request("POST", "/api/action", {**self.cookie(), **json_type, **origin}, bad)
         self.assertEqual(status, 400)
 
+    def test_connection_errors_are_safe_in_state_log_diagnostics_and_actions(self):
+        raw = 'Get "https://backup.example.test/x?key=private": read tcp 192.0.2.45:443->[2001:db8::1]:1234'
+        server = self.app.server
+        server.json = server.open = server.health = unittest.mock.Mock(side_effect=TimeoutError(raw))
+        self.app.check_accounts(asked=True)
+        self.app.log(raw)
+        self.app.window_diag = lambda: [raw]
+        self.app.prompt_for(GOOD)(raw, None)
+        server.transport_status = lambda: {"active": False, "error": raw}
+        status, _, data = self.request("GET", "/api/state", self.cookie())
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(data)["tokens"][0]["state"], "offline")
+        output = [data.decode(), self.app.diagnostics(reason=raw)]
+        headers = {**self.cookie(), "Content-Type": "application/json", "Origin": f"http://127.0.0.1:{self.port}"}
+        for exc in (TimeoutError(raw), ValueError(raw), RuntimeError(raw), Exception(raw)):
+            with unittest.mock.patch.object(self.window, "act", side_effect=exc):
+                status, _, body = self.request("POST", "/api/action", headers, '{"action":"test"}')
+                self.assertIn(status, (400, 500))
+                output.append(json.loads(body)["error"])
+        for call in (lambda: self.app.phone(0, part="guide"), lambda: self.app.bark_test(0),
+                     lambda: self.app.personal(0, "players"), lambda: self.app.export(0),
+                     lambda: self.app.send_diagnostics()):
+            with self.assertRaises(ValueError) as caught:
+                call()
+            output.append(str(caught.exception))
+        sent = []
+        server.json = lambda path, token, body, timeout: sent.append(body["text"]) or {"id": 1}
+        self.app.send_diagnostics(reason=raw)
+        for result in output + sent:
+            for part in ("backup.example.test", "192.0.2.45", "2001:db8", "private"):
+                self.assertNotIn(part, result)
+
+    def test_phone_links_only_on_explicit_copy(self):
+        app = self.app
+        hidden = "https://phone.example.test"
+        app.accounts[GOOD] = {"bark": {"bound": True, "kind": "ntfy", "address": hidden + "/abcd",
+                                        "android": {"server": hidden, "topic": "abcd"}}}
+        self.assertNotIn(hidden, json.dumps(app.snapshot()))
+        self.assertEqual(self.window.act("phone_copy", {"index": 0, "handle": "push"}), hidden)
+        page = {"problem": None, "nodes": [{"host": "phone.example.test", "link": hidden + "/1", "qr": "one"}],
+                "rules": {"link": hidden + "/2", "qr": "two"}, "android": {"sub": hidden + "/3", "qr": "three"},
+                "relays": [hidden]}
+        app.server.open = lambda *a, **kw: Response(json.dumps(page).encode())
+        shown = self.window.act("phone", {"index": 0})
+        self.assertNotIn("phone.example.test", json.dumps(shown))
+        for i, item in enumerate((shown["nodes"][0], shown["rules"], shown["android"]), 1):
+            self.assertEqual(item["qr"], ("one", "two", "three")[i-1])
+            self.assertEqual(self.window.act("phone_copy", {"index": 0, "handle": item["copy"]}), f"{hidden}/{i}")
+        with self.assertRaises(ValueError):
+            self.window.act("phone_copy", {"index": 0, "handle": {}})
+
     def test_malformed_actions_and_cursors_return_errors(self):
         headers = {**self.cookie(), "Content-Type": "application/json",
                    "Origin": f"http://127.0.0.1:{self.port}"}
@@ -1481,7 +1539,8 @@ class PageServerTests(unittest.TestCase):
         cleaned = winsys._sanitize_window_line(
             f"failed http://127.0.0.1:1234/?k=secret_key_123&x=1 token {GOOD}"
         )
-        self.assertIn("?k=***&x=1", cleaned)
+        self.assertNotIn("127.0.0.1", cleaned)
+        self.assertNotIn("?k=", cleaned)
         self.assertNotIn("secret_key_123", cleaned)
         self.assertNotIn(GOOD, cleaned)
         self.assertIn("sta_***", cleaned)

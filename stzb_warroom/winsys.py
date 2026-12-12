@@ -14,6 +14,8 @@ import tempfile
 import threading
 from pathlib import Path
 
+from .privacy import redact
+
 WINDOWS = os.name == "nt"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "率土战局"
@@ -226,7 +228,7 @@ def read_window_diag_logs(profile, limit=12):
 
 
 def _sanitize_window_line(text):
-    return _SECRET_RE.sub(lambda m: f"{m.group(1)}***" if m.group(1) else "sta_***", text)
+    return _SECRET_RE.sub(lambda m: f"{m.group(1)}***" if m.group(1) else "sta_***", redact(text))
 
 
 def _drain_window_stderr(process, on_log, limit=40):

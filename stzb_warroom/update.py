@@ -23,6 +23,7 @@ from urllib.request import Request
 
 from . import __version__
 from .api import packaged, site
+from .privacy import network_error, redact
 from .runner import state_dir
 
 GITHUB = "https://api.github.com/repos/nzery/stzb-warroom/releases/latest"
@@ -92,7 +93,7 @@ def latest(opener):
                 "url": release.get("html_url"), "app": None, "notes": notes(release.get("body"))}
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         errors.append(exc)
-    raise ValueError(f"检查更新失败：{errors[0]}")
+    raise ValueError(f"检查更新失败：{network_error(errors[0])}")
 
 
 def _from_site(index, release):
@@ -169,7 +170,7 @@ def install(release, opener, place=None):
         with get(opener, app["url"], 60) as response:
             data = response.read(APP_LIMIT + 1)
     except OSError as exc:
-        raise ValueError(f"下载更新失败：{exc}") from None
+        raise ValueError(f"下载更新失败：{network_error(exc)}") from None
     if len(data) != app["size"] or hashlib.sha256(data).hexdigest() != app["sha256"]:
         raise ValueError("下载的更新不完整，稍后会再试")
     name = release["version"]
@@ -386,7 +387,7 @@ def transport_failed(place=None):
     try:
         data = json.loads((place / "failed.json").read_text(encoding="utf-8"))
         sha = str(data.get("sha256") or "").lower()
-        err = str(data.get("error") or "").strip()
+        err = redact(data.get("error") or "").strip()
         if len(sha) == 64 and set(sha) <= SHA256:
             return {"sha256": sha, "error": err}
     except (OSError, ValueError, AttributeError):
@@ -403,7 +404,7 @@ def mark_transport_failed(exe_sha, error, place=None):
     try:
         place.mkdir(parents=True, exist_ok=True)
         tmp = place / "failed.json.tmp"
-        tmp.write_text(json.dumps({"sha256": sha, "error": str(error or "")[:300]}, ensure_ascii=False),
+        tmp.write_text(json.dumps({"sha256": sha, "error": redact(error or "")[:300]}, ensure_ascii=False),
                        encoding="utf-8")
         os.replace(tmp, place / "failed.json")
     except OSError:
@@ -454,7 +455,7 @@ def install_transport(release, opener, place=None, bundled=None, keep_active=Non
         with get(opener, tr["url"], 120) as response:
             data = response.read(TRANSPORT_LIMIT + 1)
     except OSError as exc:
-        raise ValueError(f"下载网络组件失败：{exc}") from None
+        raise ValueError(f"下载网络组件失败：{network_error(exc)}") from None
     if len(data) != tr["size"] or hashlib.sha256(data).hexdigest() != tr["sha256"]:
         raise ValueError("下载的网络组件不完整，稍后会再试")
     with zipfile.ZipFile(io.BytesIO(data)) as archive:

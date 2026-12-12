@@ -24,6 +24,7 @@ from urllib.error import HTTPError
 
 from .api import ConnectTimeout
 from .frames import Splitter, body, message_id
+from .privacy import network_error, redact
 
 PATH = "/v2/capture/frames"
 # Report lists: the personal one and the alliance one.
@@ -741,7 +742,7 @@ class Uploader:
                 continue
             except (OSError, ValueError) as exc:
                 # A stalled or broken connection (Connection.json closed it): again on a new one.
-                busy, last_error = False, f"{type(exc).__name__}: {exc}"
+                busy, last_error = False, network_error(exc)
                 if not (self.failures or self.unanswered):
                     self.failed_at = time.monotonic()
                     self.log(event="upload_failed", error=last_error[:120], failures=1)
@@ -781,4 +782,4 @@ def _reply(exc):
 
 
 def _error(exc):
-    return str(_reply(exc).get("error", ""))
+    return redact(_reply(exc).get("error", ""))

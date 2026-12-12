@@ -42,6 +42,7 @@ STATIC_TYPES = {
 
 from . import __version__, winsys
 from .app import App
+from .privacy import connection_message, redact
 from .runner import lock
 from .update import version
 
@@ -221,10 +222,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             result = self.server.act(body.get("action"), body)
         except (ValueError, RuntimeError) as exc:
-            return self.send(400, {"error": str(exc)})
+            return self.send(400, {"error": redact(exc)})
+        except OSError as exc:
+            return self.send(500, {"error": connection_message(exc)})
         except Exception as exc:  # an answer, not a dropped connection the page shows as "Failed to fetch"
             self.server.app.log(f"{body.get('action')} 出错：{type(exc).__name__}: {exc}", "error")
-            return self.send(500, {"error": f"出错了：{type(exc).__name__}: {exc}"})
+            return self.send(500, {"error": f"出错了：{type(exc).__name__}"})
         self.send(200, {"ok": True, "result": result})
 
 
@@ -608,7 +611,7 @@ class Window(ThreadingHTTPServer):
     def act(self, action, body):
         app = self.app
         index = body.get("index")
-        if action in ("remove_token", "chat_use", "bark_bind", "ntfy_bind", "bark_copy", "bark_unbind", "bark_test", "set_local_notify", "personal", "export_players", "export", "phone", "phone_status", "rejoin_answer", "stop_computer") and type(index) is not int:
+        if action in ("remove_token", "chat_use", "bark_bind", "ntfy_bind", "bark_copy", "bark_unbind", "bark_test", "set_local_notify", "personal", "export_players", "export", "phone", "phone_status", "phone_copy", "rejoin_answer", "stop_computer") and type(index) is not int:
             raise ValueError("没有这个账号")
         if action == "bark_copy" and type(body.get("source")) is not int:
             raise ValueError("没有这个账号")
@@ -639,6 +642,7 @@ class Window(ThreadingHTTPServer):
             "export": lambda: app.export(int(index), body.get("kind"), body.get("role")),
             "phone": lambda: app.phone(int(index), reset=body.get("reset") is True, part=body.get("part")),
             "phone_status": lambda: app.phone(int(index), status=True),
+            "phone_copy": lambda: app.phone_copy(index, body.get("handle")),
             "chat_send": lambda: app.chat.send(body.get("text")),
             "chat_image": lambda: app.chat.send_image(image_data(body.get("data")), body.get("type"), body.get("w"), body.get("h")),
             "chat_older": lambda: app.chat.older(body.get("before")),

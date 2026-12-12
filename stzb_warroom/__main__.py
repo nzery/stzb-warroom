@@ -23,6 +23,7 @@ from pathlib import Path
 
 from . import notify
 from .api import Server, client_tokens, default_server, invite_code
+from .privacy import redact
 from .runner import run_capture, state_dir
 
 
@@ -32,7 +33,7 @@ def capture(args):
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
 
     def started(_uploader):
-        print(json.dumps({"event": "started", "server": args.server, "tokens": len(tokens)}), flush=True)
+        print(json.dumps({"event": "started", "tokens": len(tokens)}), flush=True)
 
     try:
         run_capture(Server(args.server), tokens, args.state_dir, stop, interface=args.interface,
@@ -40,7 +41,7 @@ def capture(args):
     except KeyboardInterrupt:
         pass
     except RuntimeError as exc:
-        print(f"capture stopped: {exc}", file=sys.stderr, flush=True)
+        print(f"capture stopped: {redact(exc)}", file=sys.stderr, flush=True)
         raise SystemExit(1)
 
 
@@ -96,7 +97,7 @@ def join(args):
             held = []
         reply = Server(args.server).join(code, held)
     except ValueError as exc:
-        raise SystemExit(str(exc))
+        raise SystemExit(redact(exc))
     path = Path(args.env_file) if args.env_file else token_file()
     add_to_file(path, reply["token"])
     print(reply.get("text") or "已加入。")

@@ -1774,12 +1774,16 @@ class LocalTransportTests(unittest.TestCase):
             "            self.send_response(403); self.end_headers(); return\n"
             "        length = int(self.headers.get('Content-Length') or 0)\n"
             "        body = self.rfile.read(length) if length else b''\n"
+            "        detail = b'Post https://other.example/path?key=hidden: dial tcp 192.0.2.4:443'\n"
+            "        if self.path == '/network':\n"
+            "            self.send_response(502); self.send_header('X-Transport-Error', 'network')\n"
+            "            self.end_headers(); self.wfile.write(detail); return\n"
             "        if self.path == '/ct':\n"
             "            self.send_response(504); self.send_header('X-Transport-Error', 'connect_timeout')\n"
-            "            self.end_headers(); self.wfile.write(b'ct'); return\n"
+            "            self.end_headers(); self.wfile.write(detail); return\n"
             "        if self.path == '/to':\n"
             "            self.send_response(504); self.send_header('X-Transport-Error', 'timeout')\n"
-            "            self.end_headers(); self.wfile.write(b'to'); return\n"
+            "            self.end_headers(); self.wfile.write(detail); return\n"
             "        if self.path == '/old':\n"
             "            self.send_response(426); self.end_headers(); self.wfile.write(b'{}'); return\n"
             "        if self.path == '/v1/client/join':\n"
@@ -1841,10 +1845,13 @@ class LocalTransportTests(unittest.TestCase):
                 self.assertEqual(res["auth"], "Bearer sta_1,sta_2")
                 self.assertGreater(res["len"], 0)
 
-                with self.assertRaises(api.ConnectTimeout):
-                    conn.json("/ct", "sta_1", timeout=5)
-                with self.assertRaises(TimeoutError):
-                    conn.json("/to", "sta_1", timeout=5)
+                for client in (server, conn):
+                    for path, kind, message in (("/ct", api.ConnectTimeout, "connect timeout"),
+                                                ("/to", TimeoutError, "request timed out"),
+                                                ("/network", ConnectionError, "connection failed")):
+                        with self.assertRaises(kind) as caught:
+                            client.json(path, "sta_1", timeout=5)
+                        self.assertEqual(str(caught.exception), message)
                 with self.assertRaises(api.HTTPError):
                     conn.json("/old", "sta_1", timeout=5)
                 self.assertEqual(outdated, [True])

@@ -39,6 +39,7 @@ from urllib.parse import urlencode, urlsplit
 from . import __version__, chat, notify, relay, update as updates, upload, vault, winpktmon, winsys
 from .api import client_tokens, invite_code, packaged, site, tokens_in
 from .capture import adapter_report, find_dumpcap
+from .privacy import connection_message, network_error, redact, server_error
 from .runner import run_capture
 
 ACCOUNT_EVERY = 60  # seconds between two looks at the accounts' status
@@ -150,6 +151,7 @@ class App:
         self.prefs_lock = threading.Lock()
         self.session = None
         self._restart_lock = threading.Lock()
+        self._phone_links = {}  # short-lived copy handles, per account
         self._kept_source = None  # running PktMonCapture kept across add/remove token to avoid repeat UAC prompts
         self.update = None  # a newer release: {"version", "url", "code_only", "state", "error"}
         self.update_lock = threading.Lock()  # one download at a time
@@ -214,14 +216,11 @@ class App:
             return self.version
 
     def _redact_server(self, text):
-        text = str(text)
-        origin = (getattr(self.server, "origin", None) or "").rstrip("/")
-        if origin:
-            text = text.replace(origin, "服务器")
-            host = urlsplit(origin).netloc
-            if host:
-                text = text.replace(host, "服务器")
-        return text
+        # The configured origin may be a single-label host on a development network.
+        text = redact(text)
+        origin = getattr(self.server, "origin", None)
+        host = urlsplit(origin).hostname if origin else None
+        return text.replace(host, "[hidden]") if host and "." not in host else text
 
     def log(self, text, level="info"):
         clean = self._redact_server(text)
@@ -289,10 +288,27 @@ class App:
 
     def _account(self, token):
         value = dict(self.accounts.get(token) or {"state": "checking"})
+        if value.get("error"):
+            value["error"] = redact(value["error"])
+        if isinstance(value.get("bark"), dict):
+            value["bark"] = self._push_view(value["bark"])
         value["token"] = mask(token)
         value["removable"] = self.removable(token)
         value["local_notify"] = self.local_notify_enabled(token)
         return value
+
+    @staticmethod
+    def _push_view(binding):
+        # A stable opaque value lets the window group accounts sharing a phone.
+        result = dict(binding)
+        address = result.pop("address", None)
+        if address:
+            result["binding"] = tag(address)
+        if isinstance(result.get("android"), dict):
+            result["android"] = {"topic": result["android"].get("topic")}
+        if result.get("error"):
+            result["error"] = redact(result["error"])
+        return result
 
     def _muted_tags(self):
         saved = self.settings.get("local_notify_off")
@@ -613,6 +629,7 @@ class App:
                 return
             self.tokens.remove(token)
             self.accounts.pop(token, None)
+            self._phone_links.pop(token, None)
             self.hints.pop(token, None)
             muted = self._muted_tags()
             if tag(token) in muted:
@@ -667,13 +684,9 @@ class App:
         try:
             value = self.server.json("/v1/client/devices", token, {"stop": device}, timeout=20)
         except HTTPError as exc:
-            try:
-                message = json.loads(exc.read() or b"{}").get("error")
-            except (OSError, ValueError):
-                message = None
-            raise ValueError(message or f"服务器返回 HTTP {exc.code}")
+            raise ValueError(server_error(exc)) from None
         except OSError as exc:
-            raise ValueError(f"连不上服务器：{exc}")
+            raise ValueError(connection_message(exc)) from None
         with self.lock:
             if token in self.accounts and isinstance(value.get("computers"), list):
                 self.accounts[token]["computers"] = value["computers"]
@@ -710,7 +723,7 @@ class App:
                 value = {"state": "invalid", "checked": time.monotonic()} if exc.code == 401 else dict(
                     self.accounts.get(token) or {}, state="offline", error=f"HTTP {exc.code}")
             except (OSError, ValueError) as exc:
-                value = dict(self.accounts.get(token) or {}, state="offline", error=f"{type(exc).__name__}: {exc}")
+                value = dict(self.accounts.get(token) or {}, state="offline", error=network_error(exc))
             with self.lock:
                 if token in self.tokens:
                     # A new device of this account asks whether it is the player's (server/rejoin.py):
@@ -769,13 +782,9 @@ class App:
         except HTTPError as exc:
             if exc.code == 404:
                 raise ValueError("服务器还不支持通知设置")
-            try:
-                message = json.loads(exc.read() or b"{}").get("error")
-            except (OSError, ValueError):
-                message = None
-            raise ValueError(message or f"服务器返回 HTTP {exc.code}")
+            raise ValueError(server_error(exc)) from None
         except OSError as exc:
-            raise ValueError(f"连不上服务器：{exc}")
+            raise ValueError(connection_message(exc)) from None
         if not isinstance(value, dict) or not isinstance(value.get("values"), dict):
             raise ValueError("服务器的回复不对")
         return value
@@ -801,7 +810,7 @@ class App:
                 value = self._prefs_request(token, {"values": chosen} if send else None)
                 page = page or value
             except ValueError as exc:
-                errors.append(f"{mask(token)}：{exc}")
+                errors.append(f"{mask(token)}：{redact(exc)}")
                 if send:
                     left.add(tag(token))
         with self.lock:
@@ -839,7 +848,7 @@ class App:
             try:
                 page = self._prefs_request(token, {"values": values})
             except ValueError as exc:
-                errors.append(f"{mask(token)}：{exc}")
+                errors.append(f"{mask(token)}：{redact(exc)}")
                 failed.append(token)
         if page is None:
             raise ValueError("没能保存：" + ("；".join(errors) or "没有可用的账号"))
@@ -858,18 +867,14 @@ class App:
                                   method=method) as response:
                 value = json.load(response)
         except HTTPError as exc:
-            try:
-                message = json.loads(exc.read() or b"{}").get("error")
-            except (OSError, ValueError):
-                message = None
-            raise ValueError(message or f"服务器返回 HTTP {exc.code}")
+            raise ValueError(server_error(exc)) from None
         except OSError as exc:
-            raise ValueError(f"连不上服务器：{exc}")
+            raise ValueError(connection_message(exc)) from None
         with self.lock:
             if token in self.accounts:
                 self.accounts[token]["bark"] = value
         self.touch()
-        return value
+        return self._push_view(value)
 
     def rejoin_answer(self, index, answer):
         """Whether the new device asking for this account (/v1/client/status ``confirm``) is the
@@ -880,13 +885,9 @@ class App:
         try:
             value = self.server.json("/v1/client/rejoin", token, {"answer": answer}, timeout=20)
         except HTTPError as exc:
-            try:
-                message = json.loads(exc.read() or b"{}").get("error")
-            except (OSError, ValueError):
-                message = None
-            raise ValueError(message or f"服务器返回 HTTP {exc.code}")
+            raise ValueError(server_error(exc)) from None
         except OSError as exc:
-            raise ValueError(f"连不上服务器：{exc}")
+            raise ValueError(connection_message(exc)) from None
         with self.lock:
             if token in self.accounts:
                 self.accounts[token].pop("confirm", None)
@@ -913,18 +914,14 @@ class App:
                                   timeout=40, method="POST") as response:
                 value = json.load(response)
         except HTTPError as exc:
-            try:
-                message = json.loads(exc.read() or b"{}").get("error")
-            except (OSError, ValueError):
-                message = None
-            raise ValueError(message or f"服务器返回 HTTP {exc.code}")
+            raise ValueError(server_error(exc)) from None
         except OSError as exc:
-            raise ValueError(f"连不上服务器：{exc}")
+            raise ValueError(connection_message(exc)) from None
         with self.lock:
             if target in self.accounts:
                 self.accounts[target]["bark"] = value
         self.touch()
-        return value
+        return self._push_view(value)
 
     def bark_unbind(self, index):
         return self._bark("DELETE", "/v1/client/bark", index)
@@ -952,13 +949,9 @@ class App:
                 raise ValueError("服务器还不支持这个页面")
             if exc.code == 403:
                 raise ValueError("这个账号还没登录认领角色，请先在电脑上登录一次游戏")
-            try:
-                message = json.loads(exc.read() or b"{}").get("error")
-            except (OSError, ValueError):
-                message = None
-            raise ValueError(message or f"服务器返回 HTTP {exc.code}")
+            raise ValueError(server_error(exc)) from None
         except OSError as exc:
-            raise ValueError(f"连不上服务器：{exc}")
+            raise ValueError(connection_message(exc)) from None
         if not isinstance(value, dict):
             raise ValueError("服务器的回复不对")
         return value
@@ -1001,13 +994,9 @@ class App:
         except HTTPError as exc:
             if exc.code == 404:
                 raise ValueError("服务器还不支持导出")
-            try:
-                message = json.loads(exc.read() or b"{}").get("error")
-            except (OSError, ValueError):
-                message = None
-            raise ValueError(message or f"服务器返回 HTTP {exc.code}")
+            raise ValueError(server_error(exc)) from None
         except OSError as exc:
-            raise ValueError(f"连不上服务器：{exc}")
+            raise ValueError(connection_message(exc)) from None
         if not isinstance(value, dict) or not isinstance(value.get("xlsx"), str):
             raise ValueError("服务器的回复不对")
         data = base64.b64decode(value["xlsx"])
@@ -1073,7 +1062,50 @@ class App:
             self.log("已重置手机节点：旧的二维码 30 秒内失效，手机要重新扫码")
         if reset or only in {"node", "sub"}:
             self._wake_exits()
-        return value
+        # Only QR images and opaque handles go to the page. A reset or account
+        # change must not silently make an old button copy a different link.
+        page = {k: value[k] for k in ("problem", "guide", "selection", "status") if k in value}
+        if isinstance(page.get("problem"), str):
+            page["problem"] = redact(page["problem"])
+
+        def image(row, field):
+            item = {"qr": row.get("qr")}
+            link = row.get(field)
+            if isinstance(link, str) and link:
+                handle = tag(link)
+                links[handle] = link
+                if len(links) > 8:  # accommodate overlapping reads of the three steps
+                    del links[next(iter(links))]
+                item["copy"] = handle
+            return item
+
+        with self.lock:
+            if token not in self.tokens:
+                raise ValueError("没有这个账号")
+            links = self._phone_links.setdefault(token, {})
+            if reset:
+                links.clear()
+            nodes = value.get("nodes")
+            if isinstance(nodes, list) and nodes and isinstance(nodes[0], dict):
+                page["nodes"] = [image(nodes[0], "link")]
+            if isinstance(value.get("rules"), dict):
+                page["rules"] = image(value["rules"], "link")
+            if isinstance(value.get("android"), dict):
+                page["android"] = image(value["android"], "sub")
+        return page
+
+    def phone_copy(self, index, handle):
+        """Resolve the selected phone link only after the player clicks Copy."""
+        with self.lock:
+            token = self._token(index)
+            if handle == "push":
+                binding = self.accounts.get(token, {}).get("bark") or {}
+                link = (binding.get("android") or {}).get("server")
+            else:
+                link = self._phone_links.get(token, {}).get(handle) if isinstance(handle, str) else None
+            if not isinstance(link, str) or not link:
+                raise ValueError("请刷新后再复制")
+            return link
 
     def _wake_exits(self):
         with self.lock:
@@ -1090,13 +1122,9 @@ class App:
         except HTTPError as exc:
             if exc.code == 404:
                 raise ValueError("服务器还不支持用手机玩")
-            try:
-                message = json.loads(exc.read() or b"{}").get("error")
-            except (OSError, ValueError, AttributeError):
-                message = None
-            raise ValueError(message if isinstance(message, str) and message else f"服务器返回 HTTP {exc.code}")
+            raise ValueError(server_error(exc)) from None
         except OSError as exc:
-            raise ValueError(f"连不上服务器：{exc}")
+            raise ValueError(connection_message(exc)) from None
         if not isinstance(value, dict):
             raise ValueError("服务器的回复不对")
         return value
@@ -1338,9 +1366,9 @@ class App:
                 if text is None:  # the server says the problem is over
                     self.hints.pop(token, None)
                 else:
-                    self.hints[token] = {"id": f"{mask(token)}:{time.time()}", "text": text, "time": time.time()}
+                    self.hints[token] = {"id": f"{mask(token)}:{time.time()}", "text": redact(text), "time": time.time()}
             if text is not None:
-                self.log("服务器提示：" + (text.splitlines() or [""])[0])
+                self.log("服务器提示：" + (redact(text).splitlines() or [""])[0])
             self.touch()
             return None
         return show
@@ -1519,7 +1547,7 @@ class App:
             run_capture(self.server, session["tokens"], self.state_dir, session["stop"], dumpcap=dumpcap,
                         started=started, **extra)
         except Exception as exc:
-            error = str(exc) or type(exc).__name__
+            error = redact(exc) or type(exc).__name__
         finally:
             session["stop"].set()  # also stop notifications when setup failed before capture began
             self._stop_exits(session)
@@ -1663,7 +1691,7 @@ class App:
                 state, error = "ready", None
                 self.log(f"新版本 {release['version']} 已下载，重启程序后生效")
             except (OSError, ValueError, zipfile.BadZipFile) as exc:
-                state, error = "failed", str(exc)
+                state, error = "failed", redact(exc)
                 self.log(f"下载新版本失败：{exc}", "warn")
         with self.lock:
             if self.update and self.update["version"] == release["version"]:
@@ -1808,7 +1836,7 @@ class App:
             with ctx as response:
                 reach = f"HTTP {response.status}"
         except OSError as exc:
-            reach = self._redact_server(f"{type(exc).__name__}: {exc}")
+            reach = network_error(exc)
         mode = snapshot["capture"].get("backend") or snapshot["settings"].get("capture_mode")
         mode_text = {"pktmon": "Windows 内置（PktMon）", "dumpcap": "Wireshark（dumpcap）"}.get(mode, "无")
         pktmon_line = []
@@ -1873,7 +1901,7 @@ class App:
             pass
         lines.append("最近日志：")
         lines += [f"  {datetime.fromtimestamp(line['time']):%H:%M:%S} {line['text']}" for line in snapshot["logs"][-60:]]
-        return "\n".join(lines)
+        return self._redact_server("\n".join(lines))
 
     def send_diagnostics(self, reason=None):
         """Send the diagnostics to the administrator -> {"id"}; ValueError says why not.
@@ -1895,13 +1923,10 @@ class App:
                 status = exc.code
                 if exc.code == 401:
                     continue
-                try:
-                    message = json.loads(exc.read() or b"{}").get("error")
-                except (OSError, ValueError):
-                    message = None
-                raise ValueError(message or f"发送失败（HTTP {exc.code}），请复制诊断信息，粘贴发给管理员")
+                fallback = f"发送失败（HTTP {exc.code}），请复制诊断信息，粘贴发给管理员"
+                raise ValueError(server_error(exc, fallback)) from None
             except OSError as exc:
-                raise ValueError(f"连不上服务器：{exc}。请复制诊断信息，粘贴发给管理员")
+                raise ValueError(f"{connection_message(exc)}。请复制诊断信息，粘贴发给管理员") from None
             if not isinstance(value, dict) or "id" not in value:
                 raise ValueError("服务器的回复不对，请复制诊断信息，粘贴发给管理员")
             self.log(f"诊断信息已发送给管理员（编号 {value['id']}）")

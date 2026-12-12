@@ -1,0 +1,77 @@
+"""End-to-end failure handling using only synthetic addresses."""
+
+import io
+import json
+import socket
+import tempfile
+import threading
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError, URLError
+
+from stzb_warroom import api, notify, privacy, relay, update
+
+
+DETAIL = ('Post "https://other.example.test/x?key=private": read tcp '
+          '192.0.2.11:55340->[2001:db8::1234]:443: lookup SECOND.example.test on 192.0.2.12:53')
+FORBIDDEN = ("example.test", "192.0.2.", "2001:db8", "private")
+
+
+class OutputTests(unittest.TestCase):
+    def assert_clean(self, text):
+        for part in FORBIDDEN:
+            self.assertNotIn(part, str(text).lower())
+
+    def test_diagnostic_formats(self):
+        for text in (DETAIL, "TLS: certificate for *.EXAMPLE.TEST, not Third.example.test.",
+                     "网络故障（other.example.test:8443）", "::ffff:192.0.2.11", "2001:db8::1111",
+                     "wss://node.example.test:443/connect", "vless://private@relay.example.test:443"):
+            self.assert_clean(privacy.redact(text))
+        self.assertEqual(privacy.redact("api%2Eexample%2Etest"), "[hidden]")
+        useful = "18:10:05.112 1.40.20 HTTP 403 dumpcap.exe icudtl.dat"
+        self.assertEqual(privacy.redact(useful), useful)
+
+    def test_business_message_or_status_only(self):
+        for msg, expected in ((DETAIL, "服务器返回 HTTP 503"), ("请稍后再试", "请稍后再试")):
+            with HTTPError("local", 503, DETAIL, {}, io.BytesIO(json.dumps({"error": msg}).encode())) as exc:
+                self.assertEqual(privacy.server_error(exc), expected)
+
+    def test_unknown_helper_errors_are_never_displayed(self):
+        with self.assertRaisesRegex(ConnectionError, "^connection failed$"):
+            api._raise_transport_error(HTTPError("local", 502, DETAIL, {"X-Transport-Error": DETAIL},
+                                                 io.BytesIO(DETAIL.encode())))
+
+    def test_join_and_updates_accessing_network_directly(self):
+        with patch.object(api, "_find_transport_binary", return_value=None):
+            server = api.Server("https://main.example.test")
+        server.opener.open = Mock(side_effect=URLError(socket.gaierror(1, DETAIL)))
+        for call in (lambda: server.join(None), lambda: update.latest(server.opener.open)):
+            with self.assertRaises(ValueError) as caught:
+                call()
+            self.assert_clean(caught.exception)
+
+    def test_both_new_and_old_update_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            place = Path(directory)
+            key = "a" * 64
+            update.mark_transport_failed(key, DETAIL, place)
+            self.assert_clean((place / "failed.json").read_text(encoding="utf-8"))
+            (place / "failed.json").write_text(json.dumps({"sha256": key, "error": DETAIL}), encoding="utf-8")
+            self.assert_clean(update.transport_failed(place))
+            self.assertEqual(update.transport_failed(place)["sha256"], key)
+
+    def test_notification_and_relay_console(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stop = threading.Event()
+            stream = notify.Follower(None, "fake", Path(directory) / "cursor", warn=Mock())
+            stream.follow_once = Mock(side_effect=TimeoutError(DETAIL))
+            stop.wait = lambda delay: stop.set()
+            stream.follow(stop)
+            self.assert_clean(stream.warn.call_args)
+            self.assertIn("timed out", stream.problem)
+        exit_ = relay.Exit("https://relay.example.test", ["fake"])
+        with redirect_stdout(io.StringIO()) as out:
+            exit_.console_log(event="relay_unreachable", relay=exit_.origin, host="192.0.2.11", error=DETAIL)
+        self.assert_clean(out.getvalue())

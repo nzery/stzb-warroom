@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 from .pcap import read_timed_packets
+from .privacy import redact
 
 GAME_PORT = 8001
 ROUTE_EVERY = 15  # seconds between two looks at which adapter the default route uses
@@ -142,7 +143,7 @@ def default_interface():
                     addresses += value if isinstance(value, list) else [value]
                 if local_ip in addresses:
                     return rf"\Device\NPF_{guid.upper()}", local_ip
-    raise RuntimeError(f"no adapter found for local address {local_ip}; pass --interface")
+    raise RuntimeError("no adapter found for the default route; pass --interface")
 
 
 def interface_addresses(interface):
@@ -296,7 +297,7 @@ class Capture:
                                    + "); install Wireshark or pass --dumpcap")
         elif not Path(self.dumpcap).is_file():
             raise RuntimeError(f"dumpcap not found at {self.dumpcap}; install Wireshark or pass --dumpcap")
-        print(f"dumpcap: {self.dumpcap}", flush=True)
+        print(redact(f"dumpcap: {self.dumpcap}"), flush=True)
         if self.follows_route:
             try:
                 self.route = default_interface()
@@ -315,7 +316,7 @@ class Capture:
             return
         except (OSError, RuntimeError) as exc:
             failed = exc
-        print(f"cannot capture on {route[0]}: {failed}", flush=True)
+        print(redact(f"cannot capture on {route[0]}: {failed}"), flush=True)
         # A real hardware/USB adapter (e.g. phone USB tethering) does not wrap its traffic in PPPoE
         # on another card: falling back to `pppoes` on unrelated NICs would report "running" with 0 packets.
         if adapter_is_hardware(route[0]):
@@ -331,14 +332,14 @@ class Capture:
                 print("dial-up connection: reading its packets on the network card", flush=True)
                 return
             except (OSError, RuntimeError) as exc:
-                print(f"cannot capture on {', '.join(choice)}: {exc}", flush=True)
+                print(redact(f"cannot capture on {', '.join(choice)}: {exc}"), flush=True)
         raise AdapterCaptureError(f"cannot capture on the network adapter: {failed}") from failed
 
     def _run(self, timeout=15, settle=0):
         """Start dumpcap on self.interface and self.hosts; RuntimeError if it does not run for `settle` seconds."""
         bpf = capture_filter(GAME_PORT, () if self.all_hosts else self.hosts, self.pppoe)
         interfaces = [self.interface] if isinstance(self.interface, str) else self.interface
-        print(f"capture interface: {', '.join(interfaces)} filter: {bpf}", flush=True)
+        print(redact(f"capture interface: {', '.join(interfaces)} port: {GAME_PORT}"), flush=True)
         self.error = None
         self.stderr.clear()
         selected = [option for interface in interfaces for option in ("-i", interface, "-f", bpf)]

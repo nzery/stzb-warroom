@@ -20,6 +20,8 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 
+from .privacy import network_error
+
 GAME_TZ = timezone(timedelta(hours=8))  # the game's and the players' clock
 STYLES = {"alarm": ("\033[1;97;41m", "\033[1;31m"), "warn": ("\033[1;30;43m", "\033[33m"),
           "info": ("\033[1;36m", "")}
@@ -213,7 +215,7 @@ class Follower:
                     self.warn(f"notifications unavailable: {summary}")
                     self.problem = summary
             except (OSError, ValueError) as exc:
-                summary, delay = f"{type(exc).__name__}: {exc}", min(delay * 2, RECONNECT_MAX)
+                summary, delay = network_error(exc), min(delay * 2, RECONNECT_MAX)
                 if summary != self.problem:
                     self.warn(f"notifications interrupted: {summary}")
                     self.problem = summary

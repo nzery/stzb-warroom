@@ -23,6 +23,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
 
 from . import __version__
+from .privacy import connection_message, network_error, redact, server_error
 
 INVITE = re.compile(r"stj_[A-Za-z0-9_-]{22}")
 # A code or token inside what was copied ("邀请码：stj_…", a chat line, full-width punctuation around it).
@@ -282,21 +283,23 @@ def _find_transport_binary():
     return None
 
 
-def _raise_transport_error(exc):
-    """Translate local transport error markers back to standard network exceptions."""
-    headers = getattr(exc, "headers", None)
-    kind = str(headers.get("X-Transport-Error") or "").strip().lower() if headers is not None else ""
-    if not kind:
-        return
-    try:
-        detail = exc.read().decode("utf-8", "replace").strip()
-    except OSError:
-        detail = ""
+def _transport_failure(headers):
+    """Older helpers may include addresses in the body. Only use known categories."""
+    kind = str(headers.get("X-Transport-Error") or "").strip().lower() if headers else ""
     if kind == "connect_timeout":
-        raise ConnectTimeout(detail or "connect timeout") from None
+        return ConnectTimeout("connect timeout")
     if kind == "timeout":
-        raise TimeoutError(detail or "request timed out") from None
-    raise ConnectionError(detail or f"transport error ({kind})") from None
+        return TimeoutError("request timed out")
+    if kind:
+        return ConnectionError("connection failed")
+    return None
+
+
+def _raise_transport_error(exc):
+    failure = _transport_failure(exc.headers)
+    if failure is not None:
+        exc.close()
+        raise failure from None
 
 
 class TransportStartError(ConnectionError):
@@ -334,8 +337,8 @@ class _LocalTransport:
             try:
                 proc = subprocess.Popen([str(self.binary)], **kwargs)
             except OSError as exc:
-                self.last_error = f"{type(exc).__name__}: {exc}"
-                raise TransportStartError(f"local transport failed to start: {self.last_error}") from exc
+                self.last_error = network_error(exc)
+                raise TransportStartError(f"local transport failed to start: {self.last_error}") from None
             try:
                 config_line = json.dumps({"ipc_key": key, "base_url": self.origin}) + "\n"
                 proc.stdin.write(config_line.encode("utf-8"))
@@ -346,36 +349,15 @@ class _LocalTransport:
                 if not (1 <= port <= 65535):
                     raise ValueError("invalid port")
             except Exception as exc:
-                stderr_hint = self._read_stderr_hint(proc)
                 self._terminate(proc)
-                detail = f"{exc} ({stderr_hint})" if stderr_hint else str(exc)
-                self.last_error = detail
-                raise TransportStartError(f"local transport failed to start: {detail}") from exc
+                self.last_error = network_error(exc)
+                raise TransportStartError(f"local transport failed to start: {self.last_error}") from None
             self._drain_stderr(proc)
             self._proc = proc
             self._port = port
             self._key = key
             self.last_error = None
             return port, key
-
-    @staticmethod
-    def _read_stderr_hint(proc):
-        stream = getattr(proc, "stderr", None)
-        if stream is None:
-            return ""
-        chunks = []
-
-        def _reader():
-            try:
-                chunks.append(stream.read(512))
-            except OSError:
-                pass
-
-        t = threading.Thread(target=_reader, daemon=True)
-        t.start()
-        t.join(0.5)
-        raw = chunks[0] if chunks else b""
-        return raw.decode("utf-8", "replace").strip()[:240]
 
     @staticmethod
     def _drain_stderr(proc):
@@ -486,7 +468,7 @@ class Server:
                 "active": tr is not None,
                 "running": proc is not None and proc.poll() is None,
                 "binary": str(tr.binary) if tr is not None else None,
-                "error": err,
+                "error": redact(err) if err else None,
             }
 
     def _disable_transport(self, transport, reason):
@@ -497,10 +479,10 @@ class Server:
         with self._transport_lock:
             if self._transport is transport:
                 self._transport = None
-                self._transport_error = str(reason or "启动失败")[:240]
+                self._transport_error = redact(reason or "启动失败")[:240]
                 removed = True
             elif self._transport is None and not self._transport_error:
-                self._transport_error = str(reason or "启动失败")[:240]
+                self._transport_error = redact(reason or "启动失败")[:240]
         if removed:
             transport.close()
         return True
@@ -531,7 +513,7 @@ class Server:
                         raise ValueError(f"health HTTP {getattr(resp, 'status', '?')}")
             except Exception as exc:
                 probe.close()
-                reason = f"{type(exc).__name__}: {exc}"
+                reason = network_error(exc)
                 with self._transport_lock:
                     self._transport_error = reason[:240]
                 raise ValueError(reason) from None
@@ -656,13 +638,9 @@ class Server:
             with ctx as response:
                 reply = json.load(response)
         except HTTPError as exc:
-            try:
-                message = json.loads(exc.read() or b"{}").get("error")
-            except (OSError, ValueError):
-                message = None
-            raise ValueError(message or f"服务器返回 HTTP {exc.code}") from None
+            raise ValueError(server_error(exc)) from None
         except (OSError, ValueError) as exc:
-            raise ValueError(f"连不上服务器：{exc}") from None
+            raise ValueError(connection_message(exc)) from None
         if not isinstance(reply, dict) or not str(reply.get("token") or "").startswith("sta_"):
             raise ValueError("服务器的回复不对，请稍后再试")
         return reply
@@ -848,18 +826,14 @@ class Connection:
                 if attempt == 0:
                     transport.reset()
                     continue
-                raise ConnectionError(f"{type(exc).__name__}: {exc}") from exc
+                raise ConnectionError(network_error(exc)) from None
             finally:
                 conn.close()
-            err_kind = str(resp_headers.get("X-Transport-Error") or "").strip().lower()
-            if err_kind:
-                detail = payload.decode("utf-8", "replace").strip()
-                if err_kind == "connect_timeout":
-                    raise ConnectTimeout(detail or f"no answer to connect within {self.CONNECT} s")
-                if err_kind == "timeout":
+            failure = _transport_failure(resp_headers)
+            if failure is not None:
+                if isinstance(failure, TimeoutError) and not isinstance(failure, ConnectTimeout):
                     self._fresh_next = True
-                    raise TimeoutError(detail or "request timed out")
-                raise ConnectionError(detail or f"transport error ({err_kind})")
+                raise failure
             if status >= 300:
                 if status == 426 and self.server.outdated:
                     self.server.outdated()
@@ -893,10 +867,10 @@ class Connection:
                 self.close()
                 if reused:
                     continue  # the server closed it between requests: once more on a new one
-                raise ConnectionError(f"{type(exc).__name__}: {exc}") from exc
+                raise ConnectionError(network_error(exc)) from None
             except http.client.HTTPException as exc:  # not an OSError: the upload counts it as one
                 self.close()
-                raise ConnectionError(f"{type(exc).__name__}: {exc}") from exc
+                raise ConnectionError(network_error(exc)) from None
             except TimeoutError:
                 self.close(abort=True)
                 raise

@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 from .api import CLIENT_HEADERS, doh_cached, doh_clear, doh_remember, doh_resolve, tls_context
 from .capture import GAME_PORT
 from .frames import CLIENT_HEADER, Direction, is_game
+from .privacy import network_error, redact
 
 GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_MESSAGE = 1 << 20
@@ -469,11 +470,8 @@ class Exit:
 
     def console_log(self, **fields):
         fields.pop("relay", None)
-        if fields.get("error"):
-            host = urlsplit(self.origin).hostname
-            if host:
-                fields["error"] = fields["error"].replace(host, "手机中转")
-        print(json.dumps(fields, ensure_ascii=False), flush=True)
+        fields.pop("host", None)
+        print(json.dumps({k: redact(v) if isinstance(v, str) else v for k, v in fields.items()}), flush=True)
 
     def _state(self, state):
         if state != self.state:
@@ -510,7 +508,7 @@ class Exit:
                 wait = 300 if exc.status == 401 else wait
             except OSError as exc:
                 self._state("unreachable")
-                self.log(event="relay_unreachable", relay=self.origin, error=str(exc))
+                self.log(event="relay_unreachable", relay=self.origin, error=network_error(exc))
             finally:
                 if self.control:
                     self.control.close()
@@ -574,7 +572,7 @@ class Exit:
         try:
             self.open(conn, host, port)
         except Exception as exc:  # one order going wrong never takes the exit down
-            self.log(event="pipe_failed", relay=self.origin, error=f"{type(exc).__name__}: {exc}")
+            self.log(event="pipe_failed", relay=self.origin, error=network_error(exc))
         finally:
             self.handlers.release()
 
@@ -610,7 +608,7 @@ class Exit:
                 pipe = WebSocket(self.origin + "/relay/pipe", {"Authorization": self.auth, "X-Relay-Conn": conn})
             except (Refused, OSError) as exc:
                 game.close()
-                self.log(event="pipe_failed", error=str(exc))
+                self.log(event="pipe_failed", error=network_error(exc))
                 return
             with self.games_lock:
                 stopped = self.stop.is_set()  # close() came while this was connecting
@@ -718,7 +716,7 @@ def relays_of(server, tokens, scoped=None, errors=None, state=None):
         if isinstance(relays, list):
             found += [r for r in relays if isinstance(r, str) and r.startswith("https://")]
     if failed is not None and not found and not scoped:
-        raise ConnectionError(str(failed))
+        raise ConnectionError(network_error(failed)) from None
     if state is not None:
         state["enroll"] = bool(enroll and failed is None and not found and not scoped)
         state["pending"] = bool(pending and failed is None and not found and not scoped and not enroll)

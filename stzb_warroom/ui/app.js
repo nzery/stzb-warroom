@@ -1224,7 +1224,7 @@ function reusablePushSources(index, os) {
     if (i === index || other.state === 'invalid') return;
     const b = other.bark;
     if (!b || !b.bound || b.kind !== want) return;
-    const key = b.kind === 'ntfy' ? (b.android?.topic || b.address) : b.address;
+    const key = b.android?.topic || b.binding;
     if (key && seen.has(key)) return;
     if (key) seen.add(key);
     const label = other.role ? roleName(other.role.label) : (other.name || other.token);
@@ -1240,8 +1240,8 @@ function pushBlock(a, index, os) {
     const phone = a.bark.kind === 'ntfy' ? '安卓手机' : 'iPhone';
     const ntfy = a.bark.kind === 'ntfy' ? a.bark.android : null;
     const sub = ntfy ? `<p class="phone-sub">在 ntfy 里点右下角“+”手动添加：主题 <code>${esc(ntfy.topic)}</code> ${copyLink(ntfy.topic, '复制')}，
-      勾选“使用其他服务器”填 <code>${esc(ntfy.server)}</code> ${copyLink(ntfy.server, '复制')}</p>` : '';
-    return `${sub}<div class="row-actions"><span class="token-text">已绑定 ${esc(a.bark.address)}</span></div>
+      勾选“使用其他服务器”，<button class="link" data-copy-phone="push">复制服务器地址</button> 后粘贴</p>` : '';
+    return `${sub}<div class="row-actions"><span class="token-text">已绑定 ${phone}</span></div>
       <div class="row-actions"><button class="btn ghost small" data-action="bark_test" data-index="${index}">发测试推送</button>
       <button class="btn ghost small" data-action="bark_unbind" data-index="${index}" data-confirm="解绑后这台${phone}不再收到推送，确定吗？">解绑</button></div>`;
   }
@@ -1254,7 +1254,7 @@ function pushBlock(a, index, os) {
     const text = sources.length ? '或新建独立安卓推送' : '绑定安卓';
     return `${reuse}<div class="row-actions"><button class="${cls}" data-action="ntfy_bind" data-index="${index}">${text}</button></div>`;
   }
-  return `${reuse}<form class="inline-form phone-bark" data-bark-form="${index}"><input type="text" data-bark-input="${index}" spellcheck="false" autocomplete="off" placeholder="粘贴 Bark 里的地址：https://api.day.app/…">
+  return `${reuse}<form class="inline-form phone-bark" data-bark-form="${index}"><input type="password" data-bark-input="${index}" spellcheck="false" autocomplete="off" placeholder="粘贴 Bark 里的地址和 Key">
     <button class="btn ${sources.length ? '' : 'primary'}" type="submit">绑定</button></form>`;
 }
 
@@ -1316,9 +1316,9 @@ function watchPhone(on) {
 
 // The QR codes a step shows (the server's `show`), their part of the page and what copying gives.
 const PHONE_QR = {
-  node: { alt: '节点的二维码', link: (q) => q.link, copy: '复制节点链接', keyed: true },
-  rules: { alt: '规则的二维码', link: (q) => q.link, copy: '复制规则地址' },  // the same for everyone: nothing to reset
-  sub: { alt: '订阅的二维码', link: (q) => q.sub, copy: '复制订阅地址', keyed: true },
+  node: { alt: '节点的二维码', copy: '复制节点链接', keyed: true },
+  rules: { alt: '规则的二维码', copy: '复制规则地址' },  // the same for everyone: nothing to reset
+  sub: { alt: '订阅的二维码', copy: '复制订阅地址', keyed: true },
 };
 
 // The page: the account / phone / step choosers on one line, then the step: its QR code on the
@@ -1352,7 +1352,7 @@ function renderPhone(d) {
   watchPhone(S.page === 'phone' && Boolean(account) && step?.check === 'connect');
   const qrPart = step && PHONE_QR[step.show] ? step.show : null;
   const { key: _drawn, ...shown } = view;
-  const key = JSON.stringify([shown, accounts.map(({ a }) => [a.role.id, a.bark?.bound, a.bark?.kind, a.bark?.address, a.site]), account?.a.role.id, account?.a.bark, account?.a.site, os, pipes, S.phoneStep, S.phoneSeen]);
+  const key = JSON.stringify([shown, accounts.map(({ a }) => [a.role.id, a.bark?.bound, a.bark?.kind, a.bark?.binding, a.site]), account?.a.role.id, account?.a.bark, account?.a.site, os, pipes, S.phoneStep, S.phoneSeen]);
   if (key === view.key) return;
   const box = $('phone-box');
   if (!account) {
@@ -1405,7 +1405,7 @@ function renderPhone(d) {
       const part = view.parts[qrPart];
       media = part && part.qr ? `<img class="qr" alt="${PHONE_QR[qrPart].alt}" src="${svgImage(part.qr)}">`
         : part ? '<div class="qr-none">服务器没给二维码，复制下面的地址到手机上导入</div>' : '<div class="qr-none"><span class="spin dark"></span></div>';
-      extra = part ? `<p class="phone-links">${copyLink(PHONE_QR[qrPart].link(part), PHONE_QR[qrPart].copy)}（手机上扫不了码时用）</p>` : '';
+      extra = part?.copy ? `<p class="phone-links"><button class="link" data-copy-phone="${esc(part.copy)}">${PHONE_QR[qrPart].copy}</button>（手机上扫不了码时用）</p>` : '';
       if (part?.selection) extra += `<p class="muted">本机测速 ${esc(part.selection.ms)} ms</p>`;
       if (PHONE_QR[qrPart].keyed && (part || view.progress)) {
         const disabled = view.loading ? ' disabled' : '';
@@ -1429,6 +1429,15 @@ function renderPhone(d) {
 
 async function phoneClick(event) {
   if (S.page !== 'phone') return false;
+  const phoneCopy = event.target.closest('[data-copy-phone]');
+  if (phoneCopy) {
+    try {
+      const text = await act('phone_copy', { index: personalAccount().index, handle: phoneCopy.dataset.copyPhone }, { quiet: true });
+      await navigator.clipboard.writeText(text);
+      toast('已复制');
+    } catch { toast('复制失败，请刷新后重试', true); }
+    return true;
+  }
   const copy = event.target.closest('[data-copy-text]');
   if (copy) {
     try { await navigator.clipboard.writeText(copy.dataset.copyText); toast('已复制'); }
