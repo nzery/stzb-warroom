@@ -33,6 +33,20 @@ class OutputTests(unittest.TestCase):
         useful = "18:10:05.112 1.40.20 HTTP 403 dumpcap.exe icudtl.dat"
         self.assertEqual(privacy.redact(useful), useful)
 
+    def test_page_masks_service_addresses_without_changing_web_links(self):
+        site = "https://stzb.nzery.dev/page?lang=zh"
+        text = "网站 " + site + " 见 https://example.test/help 18:03:00 1.40.20"
+        self.assertEqual(privacy.page_content(text), text)
+        private_host = "other" + ".nzery.dev"
+        original = {"items": [text, f'https://{private_host}/path?key=secret', "[2001:db8::2]:443", "192.0.2.1"]}
+        result = privacy.page_content(original)
+        self.assertEqual(result["items"][0], text)
+        for part in ("secret", "2001:db8", "192.0.2.1", private_host):
+            self.assertNotIn(part, str(result))
+        self.assertIn(private_host, str(original))
+        self.assertNotIn("other", privacy.page_content(private_host.replace(".", "%2e")))
+        self.assertEqual(privacy.page_content("STZB.NZERY.DEV"), "STZB.NZERY.DEV")
+
     def test_business_message_or_status_only(self):
         for msg, expected in ((DETAIL, "服务器返回 HTTP 503"), ("请稍后再试", "请稍后再试")):
             with HTTPError("local", 503, DETAIL, {}, io.BytesIO(json.dumps({"error": msg}).encode())) as exc:

@@ -44,6 +44,44 @@ def redact(text):
     return text
 
 
+_SERVICE_HOST = re.compile(r"(?ai)(?<![a-z0-9-])(?:\*\.)?(?:[a-z0-9_-]{1,63}\.){1,126}nzery\.dev"
+                           r"(?![a-z0-9-])\.?(?::[0-9]+)?")
+
+
+def _service_host(match):
+    if match[0].lower().partition(":")[0].rstrip(".") == "stzb.nzery.dev":
+        return match[0]
+    return "[hidden]"
+
+
+def _display_text(text):
+    """Keep public website links in regular page content, including cached chat."""
+    if "." not in text and text.count(":") < 2 and "%" not in text:
+        return text
+    candidate = re.sub(r"(?i)%2e", ".", text) if "%" in text else text
+    if ".nzery.dev" in candidate.lower():
+        candidate = _SERVICE_HOST.sub(_service_host, candidate)
+    if candidate.count(".") >= 3:
+        candidate = _IPV4.sub("[hidden]", candidate)
+    if candidate.count(":") >= 2:
+        candidate = _IPV6.sub(_ipv6, candidate)
+    if "[hidden]" not in candidate:
+        return text
+    # Do not leave a path, query or credentials attached to a hidden URL.
+    return _URL.sub(lambda m: "[hidden]" if "[hidden]" in m[0] else m[0], candidate)
+
+
+def page_content(value):
+    """Filter only what is sent to the renderer. Leave original data and actions intact."""
+    if isinstance(value, str):
+        return _display_text(value)
+    if isinstance(value, dict):
+        return {key: page_content(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [page_content(item) for item in value]
+    return value
+
+
 def network_error(exc):
     """Only stable categories and numeric codes can cross from the network to logs."""
     if isinstance(exc, HTTPError):

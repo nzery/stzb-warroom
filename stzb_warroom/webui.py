@@ -42,7 +42,7 @@ STATIC_TYPES = {
 
 from . import __version__, winsys
 from .app import App
-from .privacy import connection_message, redact
+from .privacy import connection_message, page_content, redact
 from .runner import lock
 from .update import version
 
@@ -93,9 +93,9 @@ class Handler(BaseHTTPRequestHandler):
         value = jar[COOKIE].value if COOKIE in jar else ""
         return hmac.compare_digest(value.encode(), self.server.key.encode())
 
-    def send(self, status, body, kind="application/json; charset=utf-8", headers=()):
+    def send(self, status, body, kind="application/json; charset=utf-8", headers=(), *, clipboard=False):
         if isinstance(body, (dict, list)):
-            body = json.dumps(body, ensure_ascii=False).encode()
+            body = json.dumps(body if clipboard else page_content(body), ensure_ascii=False).encode()
         elif isinstance(body, str):
             body = body.encode()
         self.send_response(status)
@@ -228,7 +228,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # an answer, not a dropped connection the page shows as "Failed to fetch"
             self.server.app.log(f"{body.get('action')} 出错：{type(exc).__name__}: {exc}", "error")
             return self.send(500, {"error": f"出错了：{type(exc).__name__}"})
-        self.send(200, {"ok": True, "result": result})
+        self.send(200, {"ok": True, "result": result}, clipboard=body.get("action") == "phone_copy")
 
 
 class Window(ThreadingHTTPServer):

@@ -1392,6 +1392,43 @@ class PageServerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.window.act("phone_copy", {"index": 0, "handle": {}})
 
+    def test_cached_and_live_chat_pins_and_popups_hide_endpoints(self):
+        app = self.app
+        public = "https://stzb.nzery.dev/help"
+        raw = 'API.NZERY.DEV:443 192.0.2.6:433 连接失败 ' + public
+        message = {"id": 1, "name": "甲", "text": raw, "time": 1, "seq": 1}
+        (app.state_dir / "chat.jsonl").write_text(json.dumps(message) + "\n", encoding="utf-8")
+        app.chat.use(GOOD)
+        app.chat._take("hello", {"name": "乙", "conn": "c1", "pinned": raw})
+        app.chat._take("msg", dict(message, id=2))
+        app.set_ui("desktop", True)
+        app.on_notice({"title": raw, "banner": {"title": "通知", "body": raw}})
+        headers = {**self.cookie(), "Content-Type": "application/json", "Origin": f"http://127.0.0.1:{self.port}"}
+        state = json.loads(self.request("GET", "/api/state", self.cookie())[2])
+        banners = json.loads(self.request("GET", "/api/banners?after=0", self.cookie())[2])
+        older = json.loads(self.request("POST", "/api/action", headers, '{"action":"chat_older","before":2}')[2])
+        self.assertEqual(len(state["chat"]["messages"]), 2)
+        for text in (state["chat"]["pinned"], *(m["text"] for m in state["chat"]["messages"]),
+                     state["notices"][0]["title"], banners["items"][0]["body"], older["result"][0]["text"]):
+            self.assertNotIn("API.NZERY.DEV", text)
+            self.assertNotIn("192.0.2.", text)
+            self.assertIn(public, text)
+        self.assertEqual(app.chat.view()["messages"][0]["text"], raw)
+
+    def test_only_explicit_copy_returns_the_unmodified_link(self):
+        original = "https://api.nzery.dev/test?key=sample"
+        self.app.server.open = lambda *a, **kw: Response(json.dumps({"rules": {"link": original}}).encode())
+        headers = {**self.cookie(), "Content-Type": "application/json", "Origin": f"http://127.0.0.1:{self.port}"}
+
+        def post(action, **kw):
+            status, _, data = self.request("POST", "/api/action", headers,
+                                           json.dumps(dict(action=action, index=0, **kw)))
+            self.assertEqual(status, 200)
+            return json.loads(data)["result"]
+        rules = post("phone", part="rules")["rules"]
+        self.assertNotIn(original, json.dumps(rules))
+        self.assertEqual(post("phone_copy", handle=rules["copy"]), original)
+
     def test_malformed_actions_and_cursors_return_errors(self):
         headers = {**self.cookie(), "Content-Type": "application/json",
                    "Origin": f"http://127.0.0.1:{self.port}"}
