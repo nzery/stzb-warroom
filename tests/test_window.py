@@ -863,6 +863,24 @@ class AppTests(unittest.TestCase):
         self.assertIn("能上网", appmod.hint("no adapter found for local address 10.0.0.1; pass --interface"))
         self.assertIn("Npcap", appmod.hint("dumpcap did not start capturing: "))
 
+    def test_manual_repair_after_failed_start(self):
+        app = self.app()
+        release = {"version": appmod.__version__, "transport": {"exe_sha256": "a" * 64}}
+        self.server.transport_binary = lambda: None
+        self.server.use_transport = unittest.mock.Mock(side_effect=[ValueError("offline"), True])
+        patch = unittest.mock.patch.object
+        with patch(appmod.updates, "latest", return_value=release), patch(appmod.updates, "newer", return_value=False), \
+                patch(appmod.updates, "transport_required", return_value=True), \
+                patch(appmod.updates, "install_transport", return_value="component") as install, \
+                patch(appmod.updates, "mark_transport_failed"), patch(appmod.updates, "clear_transport_failed"):
+            app._outdated()
+            self.assertIn("修复失败", app.check_update(manual=True)["repair"])
+            app.check_update()
+            self.assertEqual(install.call_count, 1)
+            self.assertIn("已修复", app.check_update(manual=True)["repair"])
+            self.assertIsNone(app.outdated_at)
+            self.assertEqual(install.call_count, 2)
+
     def test_newer_releases_are_noticed(self):
         app = self.app()
         with unittest.mock.patch.object(appmod.updates, "site", lambda: None):
@@ -902,7 +920,7 @@ class AppTests(unittest.TestCase):
         self.addCleanup(unittest.mock.patch.stopall)
         app._outdated()
         app._outdated()  # told once
-        self.assertEqual(sum("不再支持" in line["text"] for line in app.logs), 1)
+        self.assertEqual(sum("正在检查更新和网络组件" in line["text"] for line in app.logs), 1)
         self.assertTrue(app.poke.is_set())
         # nothing downloaded yet: the release is looked for at once, then not again for a while
         self.assertFalse(app._update_outdated())

@@ -1752,6 +1752,18 @@ class LocalTransportTests(unittest.TestCase):
             script.chmod(0o755)
         return script
 
+    def test_reactivate_idle_transport(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = self._write_fake_transport(Path(tmp))
+            with unittest.mock.patch.object(api, "_find_transport_binary", return_value=binary):
+                server = api.Server("https://example.test")
+            try:
+                self.assertTrue(server.use_transport(binary, restart_idle=True))
+                self.assertTrue(server.transport_status()["running"])
+                self.assertFalse(server.use_transport(binary))
+            finally:
+                server._transport.close()
+
     def test_server_and_connection_use_local_transport_when_present(self):
         with tempfile.TemporaryDirectory() as tmp:
             binary = self._write_fake_transport(Path(tmp))

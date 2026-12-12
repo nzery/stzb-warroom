@@ -418,42 +418,37 @@ def clear_transport_failed(place=None):
         pass
 
 
-def transport_installed(release, place=None, bundled=None):
-    """Whether the release's optional transport helper is already present locally (or not applicable)."""
+def transport_required(release, place=None):
     tr = (release or {}).get("transport")
-    if not isinstance(tr, dict):
-        return True
-    exe_sha = str(tr.get("exe_sha256") or "").lower()
-    if len(exe_sha) != 64 or not (set(exe_sha) <= SHA256):
-        return True
-    if place is None and not (sys.platform == "win32" and getattr(sys, "frozen", False)):
-        return True
-    target_dir = place or transport_folder()
-    failed = transport_failed(target_dir)
-    if failed and failed["sha256"] == exe_sha:
-        return True
-    try:
-        current = json.loads((target_dir / "current.json").read_text(encoding="utf-8"))
-        if (isinstance(current, dict) and str(current.get("sha256") or "").lower() == exe_sha
-                and (target_dir / exe_sha[:16] / TRANSPORT_EXE).is_file()):
-            return True
-    except (OSError, ValueError, AttributeError):
-        pass
-    local_bundled = bundled_transport_binary() if bundled is None else bundled
-    if local_bundled is not None and Path(local_bundled).is_file():
+    sha = str(tr.get("exe_sha256") or "").lower() if isinstance(tr, dict) else ""
+    return (len(sha) == 64 and set(sha) <= SHA256 and
+            (place is not None or (sys.platform == "win32" and getattr(sys, "frozen", False))))
+
+
+def matching_transport(release, place=None, bundled=None):
+    """A previous failed attempt or a matching manifest alone cannot prove readiness."""
+    expected = release["transport"]["exe_sha256"].lower()
+    for candidate in (transport_binary(place), bundled_transport_binary() if bundled is None else bundled):
         try:
-            if _sha256_file(local_bundled) == exe_sha:
-                return True
+            if candidate and Path(candidate).is_file() and _sha256_file(candidate) == expected:
+                return Path(candidate)
         except OSError:
-            pass
-    return False
+            continue
+    return None
+
+
+def transport_installed(release, place=None, bundled=None):
+    return not transport_required(release, place) or matching_transport(release, place, bundled) is not None
 
 
 def install_transport(release, opener, place=None, bundled=None, keep_active=None):
     """Download and atomically activate the release's transport helper zip. Returns its Path or None."""
-    tr = (release or {}).get("transport")
-    if transport_installed(release, place=place, bundled=bundled):
-        return transport_binary(place)
+    if not transport_required(release, place):
+        return None
+    tr = release["transport"]
+    existing = matching_transport(release, place, bundled)
+    if existing:
+        return existing
     exe_sha = str(tr["exe_sha256"]).lower()
     try:
         with get(opener, tr["url"], 120) as response:
@@ -474,7 +469,7 @@ def install_transport(release, opener, place=None, bundled=None, keep_active=Non
     target = target_root / slot
     target_exe = target / TRANSPORT_EXE
     if target.exists() and not (target_exe.is_file() and _sha256_file(target_exe) == exe_sha):
-        shutil.rmtree(target, ignore_errors=True)
+        shutil.rmtree(target)
     if not target_exe.is_file():
         if target.exists():
             tmp_exe = target / (TRANSPORT_EXE + ".tmp")

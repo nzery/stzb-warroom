@@ -154,6 +154,7 @@ class App:
         self.update = None  # a newer release: {"version", "url", "code_only", "state", "error"}
         self.update_lock = threading.Lock()  # one download at a time
         self._transport_downloading = False
+        self._transport_retry = None
         # The downloaded version the launcher could not start, so the exe's own runs: only a start changes it.
         self.load_failed = updates.load_failed(self.state_dir / "app")
         self.relaunch = False  # start again once quit (to run the code an update downloaded)
@@ -1577,7 +1578,7 @@ class App:
 
     # release check, diagnostics -----------------------------------------------------
 
-    def check_update(self):
+    def check_update(self, *, manual=False):
         """Look for a newer release. When only its code is needed it is downloaded right away
         (in the background) and runs from the next start; otherwise the player downloads it."""
         release = updates.latest(self.opener)
@@ -1602,35 +1603,55 @@ class App:
             if target and release.get("notes") and kept.get("version") != target["version"]:
                 self.settings["update_notes"] = {"version": target["version"], "notes": release["notes"]}
                 self._write_settings()
-        need_transport = False
+        result = {"latest": release["version"], "newer": newer}
         if update and update["state"] == "downloading" and not busy:
             threading.Thread(target=self._download_update, args=(release,), name="update", daemon=True).start()
-        else:
+        elif not busy:
             if update and update["state"] == "ready":
                 self.poke.set()
-            if not busy and not updates.transport_installed(release):
-                with self.lock:
-                    if not self._transport_downloading:
-                        self._transport_downloading = True
-                        need_transport = True
-        if need_transport:
-            threading.Thread(target=self._download_transport, args=(release,), name="transport-update", daemon=True).start()
+            message = self._check_transport(release, manual=manual and not newer)
+            if message:
+                result["repair"] = message
         self.touch()
-        return {"latest": release["version"], "newer": newer}
+        return result
+
+    def _check_transport(self, release, *, manual=False):
+        if not updates.transport_required(release):
+            return
+        sha = release["transport"]["exe_sha256"]
+        with self.lock:
+            if self._transport_downloading:
+                return "正在修复网络组件，请稍后查看诊断"
+            if not manual and self._transport_retry and self._transport_retry[0] == sha and time.monotonic() < self._transport_retry[1]:
+                return
+            self._transport_downloading = True
+        if manual:
+            return self._download_transport(release)
+        threading.Thread(target=self._download_transport, args=(release,), name="transport-update", daemon=True).start()
 
     def _download_transport(self, release):
-        exe_sha = str(((release or {}).get("transport") or {}).get("exe_sha256") or "").lower()
+        exe_sha = release["transport"]["exe_sha256"].lower()
         try:
             with self.update_lock:
-                active = self.server.transport_binary() if hasattr(self.server, "transport_binary") else None
+                active = self.server.transport_binary()
                 path = updates.install_transport(release, self.opener, keep_active=active)
-            if path and hasattr(self.server, "use_transport") and self.server.use_transport(path):
-                updates.clear_transport_failed()
-                self.log("网络组件已更新并启用")
+            if path and active == path and self.server.transport_status()["running"]:
+                return
+            if not path or not self.server.use_transport(path, restart_idle=True):
+                raise ValueError("网络组件未能启用")
+            updates.clear_transport_failed()
+            with self.lock:
+                self._transport_retry = None
+                self.outdated_at = self.outdated_checked = None
+            self.poke.set()
+            self.log("网络组件已更新并启用")
+            return "网络组件已修复并启用"
         except (OSError, ValueError, zipfile.BadZipFile) as exc:
-            if exe_sha:
-                updates.mark_transport_failed(exe_sha, str(exc))
+            with self.lock:
+                self._transport_retry = (exe_sha, time.monotonic() + 600)
+            updates.mark_transport_failed(exe_sha, str(exc))
             self.log(f"更新网络组件失败：{exc}", "warn")
+            return "网络组件修复失败，请重新下载完整包并解压到新文件夹运行，或联系管理员"
         finally:
             with self.lock:
                 self._transport_downloading = False
@@ -1650,14 +1671,8 @@ class App:
         if state == "ready":
             self.poke.set()
         self.touch()
-        if state == "ready" and not updates.transport_installed(release):
-            need_transport = False
-            with self.lock:
-                if not self._transport_downloading:
-                    self._transport_downloading = True
-                    need_transport = True
-            if need_transport:
-                threading.Thread(target=self._download_transport, args=(release,), name="transport-update", daemon=True).start()
+        if state == "ready":
+            self._check_transport(release)
 
     def restart_for_update(self):
         """Quit and start again, running the code the update downloaded."""
@@ -1754,7 +1769,7 @@ class App:
             if self.outdated_at is not None:
                 return
             self.outdated_at = time.monotonic()
-        self.log(f"服务器不再支持 {__version__}，正在检查更新；新版本的代码下载好后会自动重启", "warn")
+        self.log("连接异常，正在检查更新和网络组件", "warn")
         self.poke.set()
 
     def _update_outdated(self):

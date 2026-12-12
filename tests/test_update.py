@@ -367,6 +367,14 @@ class RuntimeTests(unittest.TestCase):
         update.install_transport(release, fake_open, place=place, bundled=self.root / "missing.exe")
         self.assertEqual(len(calls), 1)
 
+        update.mark_transport_failed(exe_sha, "offline", place)
+        installed_path.write_bytes(b"broken")
+        self.assertFalse(update.transport_installed(release, place, self.root / "missing.exe"))
+        repaired = update.install_transport(release, fake_open, place, self.root / "missing.exe")
+        self.assertEqual(repaired.read_bytes(), exe_bytes)
+        self.assertIsNone(update.transport_failed(place))
+        self.assertEqual(len(calls), 2)
+
         # Tampered exe content inside zip is rejected.
         bad_release = {
             "version": "1.40.1",

@@ -2321,7 +2321,7 @@ $('forget-dumpcap').addEventListener('click', () => act('forget_dumpcap').catch(
 $('install-wireshark').addEventListener('click', () => act('open_installer').then(() => toast(MESSAGES.open_installer)).catch(() => {}));
 $('check-update').addEventListener('click', (e) => withBusy(e.currentTarget, '检查中', async () => {
   const result = await act('check_update');
-  toast(result.newer ? `有新版本 ${result.latest}` : `已经是最新版本（${S.data.app_version}）`);
+  toast(result.repair || (result.newer ? `有新版本 ${result.latest}` : `已经是最新版本（${S.data.app_version}）`));
 }).catch(() => {}));
 $('send-diag').addEventListener('click', (e) => withBusy(e.currentTarget, '发送中', async () => {
   const sent = await act('send_diagnostics');

@@ -480,10 +480,11 @@ class Server:
     def transport_status(self):
         with self._transport_lock:
             tr = self._transport
+            proc = tr._proc if tr is not None else None
             err = self._transport_error or (tr.last_error if tr is not None else None)
             return {
                 "active": tr is not None,
-                "running": bool(tr is not None and tr._proc is not None and tr._proc.poll() is None),
+                "running": proc is not None and proc.poll() is None,
                 "binary": str(tr.binary) if tr is not None else None,
                 "error": err,
             }
@@ -504,7 +505,7 @@ class Server:
             transport.close()
         return True
 
-    def use_transport(self, binary, verify=True):
+    def use_transport(self, binary, verify=True, *, restart_idle=False):
         """Verify and hot-activate an incrementally updated transport helper without breaking active traffic."""
         if self._custom_ca or self._transport_explicit:
             return False
@@ -515,8 +516,13 @@ class Server:
             self._transport_error = "文件不存在（可能被安全软件拦截）"
             raise ValueError(self._transport_error)
         with self._transport_lock:
-            if self._transport is not None and self._transport.binary == candidate:
-                return False
+            current = self._transport
+            if current is not None and current.binary == candidate:
+                if not restart_idle:
+                    return False
+                proc = current._proc
+                if proc is not None and proc.poll() is None:
+                    return True
         probe = _LocalTransport(candidate, self.origin)
         if verify:
             try:
@@ -531,7 +537,7 @@ class Server:
                 raise ValueError(reason) from None
         old = None
         with self._transport_lock:
-            if self._transport is not None and self._transport.binary == candidate:
+            if self._transport is not current and self._transport is not None and self._transport.binary == candidate:
                 probe.close()
                 return False
             old = self._transport

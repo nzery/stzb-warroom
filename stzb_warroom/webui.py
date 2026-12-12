@@ -650,7 +650,7 @@ class Window(ThreadingHTTPServer):
             "chat_use": lambda: app.use_chat(int(index)),
             "pick_dumpcap": app.pick_dumpcap,
             "forget_dumpcap": app.forget_dumpcap,
-            "check_update": app.check_update,
+            "check_update": lambda: app.check_update(manual=True),
             "restart_for_update": lambda: self.restart_for_update(),
             "defer_update": app.defer_update,
             "diagnostics": app.diagnostics,
