@@ -301,12 +301,27 @@ class Chat:
 
     # for the page ---------------------------------------------------------------------
 
+    def _mention_names(self):
+        """Recent speakers from this account's local history, independent of page size. Called under lock."""
+        names = {"战局助手": None}
+        for message in reversed(self.messages):
+            if message.get("mine") or message.get("recalled"):
+                continue
+            # Only the chat nickname belongs in a mention, even for cached display names.
+            name = message["name"].partition("（")[0].strip()
+            if name and name != self.name and name != "群聊":
+                names[name] = None
+                if len(names) == 21:  # assistant plus up to 20 speakers
+                    break
+        return list(names)
+
     def view(self, after=0):
         """The chat's state, and the messages after seq `after` (the newest FIRST when 0: a page
         opening it is not handed everything kept)."""
         with self.lock:
             messages = [m for m in self.messages if m["seq"] > after] if after else list(self.messages)[-FIRST:]
             return {"account": self.key, "state": self.state, "name": self.name, "online": self.online, "error": self.error,
+                    "mention_names": self._mention_names(),
                     "messages": messages, "oldest": self.messages[0]["seq"] if self.messages else None,
                     "admin": self.admin, "recall": self.recall_seconds, "can_rename": self.can_rename,
                     "mention_push": self.mention_push, "phone": self.phone, "pinned": self.pinned,

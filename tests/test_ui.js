@@ -672,8 +672,7 @@ async function main() {
     },
   });
   vm.runInContext(`
-    S.chat.messages = [{name:'旧'}, ...Array(94).fill({name:'甲'}), {name:'乙'}, {name:'甲'},
-      {name:'江东周郎'}, {name:'本人',mine:true}, {name:'丙',recalled:true}, {name:'战局助手'}];
+    S.data.chat.mention_names = ['战局助手', '甲', '乙'];
   `, context);
   nodes.get('chat-at-button').listeners.click();
   assert.deepEqual(names(), ['战局助手', '甲', '乙']);
@@ -688,17 +687,37 @@ async function main() {
   assert.equal(panel.hidden, true);
   input.setRangeText('＠乙', 4, 4);
   input.listeners.input({});
+  nodes.get('chat-at-button').listeners.click();
+  assert.equal(input.value, '前@甲 ＠乙后');
   assert.deepEqual(names(), ['乙']);
   panel.listeners.click({ target: { dataset: { at: '0' } } });
   assert.equal(input.value, '前@甲 @乙 后');
+  await vm.runInContext(`
+    act = async (action, payload) => { sentChat = { action, payload }; };
+    render = () => {};
+    chatSend();
+  `, context);
+  assert.equal(vm.runInContext('sentChat.action', context), 'chat_send');
+  assert.equal(vm.runInContext('sentChat.payload.text', context), '前@甲 @乙 后');
+  input.value = '@演示角色';
+  input.selectionStart = input.selectionEnd = input.value.length;
+  input.listeners.input({});
+  assert.equal(panel.hidden, true, 'role annotations must not be searchable');
+  input.value = '前@甲 @乙 后';
   input.setRangeText('@', 7, 7);
   input.listeners.input({});
   key('Escape');
   assert.equal(panel.hidden, true);
   input.listeners.input({});
-  vm.runInContext("takeChat({account:'other', messages:[]})", context);
+  await vm.runInContext(`
+    act = async () => {
+      takeChat({account:'other', messages:[]});
+      return [{ name:'旧群友', seq:1 }];
+    };
+    chatOlder();
+  `, context);
+  assert.equal(vm.runInContext('S.chat.messages.length', context), 0);
   assert.equal(panel.hidden, true);
-  assert.equal(vm.runInContext("chatAtNames(Array.from({length:60}, (_,i) => ({name:'群友'+i}))).length", context), 21);
   // empty notices ready state: no phone/prefs buttons, shows desktop FAQ guidance
   vm.runInContext(`
     S.notices = [];

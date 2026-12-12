@@ -1996,16 +1996,17 @@ async function chatOlder() {
   if (S.chat.loading || !S.chat.messages.length) return;
   S.chat.loading = true;
   render();
-  const list = $('chat-list'), height = list.scrollHeight;
+  const list = $('chat-list'), height = list.scrollHeight, messages = S.chat.messages;
   try {
     const older = await act('chat_older', { before: S.chat.messages[0].seq });
-    S.chat.messages.unshift(...older);
+    if (messages !== S.chat.messages) return;  // 等待历史消息时已切换账号
+    messages.unshift(...older);
     S.chat.more = older.length >= 30;
   } catch { /* shown */ } finally {
     S.chat.loading = false;
     S.chat.key = '';
     render();
-    list.scrollTop += list.scrollHeight - height;  // stays at what was read
+    if (messages === S.chat.messages) list.scrollTop += list.scrollHeight - height;  // stays at what was read
   }
 }
 function chatCount() {
@@ -2013,15 +2014,6 @@ function chatCount() {
   $('chat-count').textContent = length > 400 ? `${length}/500` : '';
   $('chat-count').className = length > 500 ? 'over' : '';
 }
-function chatAtNames(messages, me) {
-  const names = new Set(['战局助手']);
-  for (let i = messages.length - 1; i >= Math.max(0, messages.length - 100) && names.size < 21; i--) {
-    const m = messages[i];
-    if (m.name && !m.recalled && !m.mine && m.name !== me) names.add(m.name);
-  }
-  return [...names];
-}
-
 const atPanel = $('chat-at'), chatInput = $('chat-text');
 let chatAt = null;
 function closeChatAt() {
@@ -2035,7 +2027,7 @@ function updateChatAt() {
   const match = /[@＠]([^\s@＠]*)$/.exec(chatInput.value.slice(0, end));
   if (!match) return closeChatAt();
   const query = match[1].toLowerCase();
-  const names = chatAtNames(S.chat.messages, S.data.chat?.name).filter(name => name.toLowerCase().includes(query));
+  const names = (S.data.chat?.mention_names || []).filter(name => name.toLowerCase().includes(query));
   if (!names.length) return closeChatAt();
   chatAt = { start: match.index, end, names, index: 0 };
   $('chat-emoji').hidden = true;
@@ -2061,11 +2053,14 @@ function chooseChatAt(index) {
 $('chat-at-button').addEventListener('click', () => {
   chatInput.focus();
   const { selectionStart: start, selectionEnd: end } = chatInput;
-  if (start !== end || !/[@＠]$/.test(chatInput.value.slice(0, start))) {
-    if (start === end && chatInput.value.length >= chatInput.maxLength) return;
-    chatInput.setRangeText('@', start, end, 'end');
-    chatCount();
+  // 已经输入部分昵称时，点击按钮继续筛选，不再追加一个 @。
+  if (start === end) {
+    updateChatAt();
+    if (chatAt) return;
   }
+  if (start === end && chatInput.value.length >= chatInput.maxLength) return;
+  chatInput.setRangeText('@', start, end, 'end');
+  chatCount();
   updateChatAt();
 });
 atPanel.addEventListener('mousedown', event => event.preventDefault());

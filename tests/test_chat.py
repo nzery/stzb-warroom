@@ -58,6 +58,29 @@ class ChatTests(unittest.TestCase):
     def chat(self, server):
         return Chat(server, self.dir, lambda: self.token)
 
+    def test_mentions_use_recent_distinct_speakers_beyond_the_first_page(self):
+        room = self.chat(None)
+        def add(name, **flags):
+            room._keep(dict(message_of({"name": name, "text": "hi", "time": 1}), **flags))
+
+        for i in range(25):
+            add(f"群友{i}")
+        for _ in range(125):
+            add("群友24（旧标注）")
+        add("群友24（示例（一区））")
+        add("本人", mine=True)
+        add("撤回", recalled=True)
+        add("群聊")
+        add("战局助手")
+        expected = ["战局助手"] + [f"群友{i}" for i in range(24, 4, -1)]
+        self.assertEqual(len(room.view()["messages"]), 30)
+        self.assertEqual(room.view()["mention_names"], expected)
+        self.assertEqual(room.view(room.seq)["mention_names"], expected)
+        again = self.chat(None)
+        self.assertEqual(again.view()["mention_names"], expected)
+        again.use(TOKEN + "other")
+        self.assertEqual(again.view()["mention_names"], ["战局助手"])
+
     def test_what_comes_is_checked(self):
         self.assertIsNone(message_of({"name": "甲", "text": "", "time": 1}))
         self.assertIsNone(message_of({"name": ["x"], "text": "a", "time": 1}))
