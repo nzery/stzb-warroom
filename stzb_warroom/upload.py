@@ -47,6 +47,10 @@ WAIT_FIRST, WAIT_MAX = 15, 300  # a held-back stream is tried again after this, 
 # connection. The limit grows with failures in a row so that a slow but working line still gets
 # a large batch through.
 STALL_AFTER = (4, 4, 6, 8, 10)
+# A successful reply may announce a planned service update. Scope the
+# longer wait to the next attempt only, and never persist it across runs.
+GRACE_WINDOW = 20
+GRACE_TIMEOUT = 15
 RETRY_AFTER = (0, 0, 0.5, 1, 2, 4, 8, 15, 25)  # seconds before the next try, by failures in a row
 # First two missed SYN handshakes retry immediately (single-packet evening loss);
 # sustained connect timeouts back off with jitter so a temporary route blackhole is not flooded.
@@ -302,6 +306,7 @@ class Uploader:
         self.whole = set()  # report lists the server also wants as they came, besides their reports
         self.flush = {"client": set(), "server": set()}  # message ids that flush any coalesced batch at once
         self.batch_ms = 0  # milliseconds to coalesce ordinary frames (0: send immediately)
+        self._grace_until = 0.0
         self._batch_lock = threading.Lock()
         self._urgent_seq = {}  # stream id -> highest queued urgent seq not yet acknowledged
         self._held_streams = {}  # stream id -> [deadline, rows, bytes, last_seq]
@@ -339,12 +344,14 @@ class Uploader:
         self.drop = {"client": set(), "server": set()}
         self.flush = {"client": set(), "server": set()}
         self.batch_ms = 0
+        self._grace_until = 0.0
 
     def network_moved(self):
         """The computer changed network; only counts when a game was being captured just before."""
         now = time.monotonic()
         if self.heard and now - self.heard_at <= PLAYING_WITHIN:
             self.moved_at = now
+        self._grace_until = 0.0
         self.moved = True  # the upload's connection went by the old network: open it again
 
     def lost_after_move(self):
@@ -625,16 +632,24 @@ class Uploader:
                 if envelope:
                     payload["captureLocal"] = envelope
             timeout = STALL_AFTER[min(self.failures, len(STALL_AFTER) - 1)]
+            planned = started < self._grace_until and not (self.failures or self.unanswered)
+            if planned:
+                timeout = GRACE_TIMEOUT
+            self._grace_until = 0.0
             try:
                 result = self.http.json(PATH, self.tokens, payload, compress=True, timeout=timeout)
             except HTTPError as exc:
-                # An older server (or a rollback) may not know the optional envelope. Keep the
-                # same stream and sequence and let the ordinary upload decide its disposition.
-                if ("captureLocal" not in payload or
-                        not (exc.code == 413 or exc.code == 400 and _error(exc) == "invalid frame batch")):
+                if planned and exc.code == 502:
+                    # The previous worker may have closed just as this batch
+                    # arrived. Retry the identical sequence once, never ack here.
+                    exc.close()
+                elif ("captureLocal" in payload and
+                      (exc.code == 413 or exc.code == 400 and _error(exc) == "invalid frame batch")):
+                    # A rollback may not know the optional envelope.
+                    payload.pop("captureLocal")
+                    self.local_capture.unavailable_until = time.monotonic() + 60
+                else:
                     raise
-                payload.pop("captureLocal")
-                self.local_capture.unavailable_until = time.monotonic() + 60
                 result = self.http.json(PATH, self.tokens, payload, compress=True, timeout=timeout)
             took = time.monotonic() - started
             if took > SLOW_BATCH:
@@ -663,6 +678,8 @@ class Uploader:
         if self.local_capture:
             self.local_capture.remember(stream_id, result)
         self.queue.acknowledge(stream_id, result["cursor"])
+        if result.get("upload_grace") is True and not self.moved:
+            self._grace_until = started + GRACE_WINDOW
         self._acknowledged(stream_id, result["cursor"])
         self.stalls = []  # told
         self.told = bool(self.failures or self.unanswered)  # the one going on too

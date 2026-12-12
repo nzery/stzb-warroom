@@ -118,6 +118,60 @@ class UploadTests(unittest.TestCase):
             uploader.on_packet(1.0, 1, packet(frame, seq[client], from_client=client, port=port))
             seq[client] += len(frame)
 
+    def test_planned_grace_is_bounded_and_does_not_ack_a_failed_attempt(self):
+        notify = lambda body: dict(accept()(body), upload_grace=True)
+        u = self.uploader(notify, TimeoutError(), accept(), accept())
+        with unittest.mock.patch.object(u.http, "json", wraps=u.http.json) as send:
+            self.queue.add("a", 1, {"frame": "a"})
+            self.assertTrue(u.upload_once())
+            self.queue.add("a", 2, {"frame": "b"})
+            with self.assertRaises(TimeoutError):
+                u.upload_once()
+            self.assertEqual(self.queue.batch()[1], 2)
+            self.assertTrue(u.upload_once())
+            self.assertIsNone(self.queue.batch())
+            self.queue.add("a", 3, {"frame": "c"})
+            self.assertTrue(u.upload_once())
+            self.assertEqual([c.kwargs["timeout"] for c in send.call_args_list], [4, 15, 4, 4])
+
+    def test_grace_retries_one_gateway_disconnect_only(self):
+        notify = lambda body: dict(accept()(body), upload_grace=True)
+        u = self.uploader(notify, refuse(502), accept(), refuse(502), notify, refuse(502), refuse(502))
+        self.queue.add("s", 1, {"frame": "a"})
+        u.upload_once()
+        self.queue.add("s", 2, {"frame": "b"})
+        self.assertTrue(u.upload_once())
+        self.assertEqual(u.server.requests[1][2], u.server.requests[2][2])
+        self.assertIsNone(self.queue.batch())
+        self.queue.add("s", 3, {"frame": "c"})
+        with self.assertRaises(HTTPError) as ordinary:
+            u.upload_once()
+        ordinary.exception.close()
+        self.assertEqual(self.queue.batch()[1], 3)
+        u.upload_once()
+        self.queue.add("s", 4, {"frame": "d"})
+        with self.assertRaises(HTTPError) as retry:
+            u.upload_once()
+        retry.exception.close()
+        self.assertEqual(self.queue.batch()[1], 4)
+        self.assertEqual(len(u.server.requests), 7)
+
+    def test_grace_ends_on_normal_reply_expiry_or_network_change(self):
+        notify = lambda body: dict(accept()(body), upload_grace=True)
+        u = self.uploader(notify, accept(), notify, notify, notify,
+                          lambda body: dict(accept()(body), upload_grace=1), accept())
+        with unittest.mock.patch.object(u.http, "json", wraps=u.http.json) as send:
+            for seq in range(1, 8):
+                self.queue.add("s", seq, {"frame": "value"})
+                if seq == 4:
+                    u._grace_until -= 21
+                if seq == 5:
+                    u.network_moved()
+                if seq == 6:
+                    u.reset_policy()
+                self.assertTrue(u.upload_once())
+            self.assertEqual([c.kwargs["timeout"] for c in send.call_args_list], [4, 15, 4, 4, 4, 4, 4])
+
     def test_optional_local_reply_does_not_ack_the_queue_and_old_servers_can_retry(self):
         from unittest.mock import Mock
         legacy = HTTPError("https://example.test", 400, "", {},
