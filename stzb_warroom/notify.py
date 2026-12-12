@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -145,14 +146,19 @@ class Follower:
         query = urlencode({"after": self.after, "notify": 1, **({"epoch": self.epoch} if self.epoch else {}), **role})
         with self.server.open("/v1/state/stream?" + query, self.token, timeout=STREAM_TIMEOUT) as stream:
             for kind, event_id, data in events(stream, stop):
+                if not isinstance(data, dict):
+                    raise ValueError("invalid notification data")
+                if kind in ("notify", "cursor") and event_id is None:
+                    raise ValueError("missing notification cursor")
                 if kind == "ready":
                     self.epoch = data.get("event_epoch")
                     if self.problem:  # the problem's line would otherwise stay the last word
                         self.warn("notifications resumed")
                         self.problem = None
                 elif kind == "notify":
+                    cursor = int(event_id)
                     self.show(data)
-                    self.after = int(event_id)
+                    self.after = cursor
                     self.save()
                 elif kind == "cursor":  # read past other events: a reconnect need not rescan them
                     self.after = int(event_id)
@@ -189,7 +195,7 @@ class Follower:
                         payload = json.loads((exc.read() or b"{}").decode("utf-8", errors="replace"))
                         if isinstance(payload, dict):
                             code = payload.get("code")
-                    except (OSError, ValueError):
+                    except (OSError, ValueError, HTTPException):
                         pass
                     if code == "notices_disabled":
                         self.problem = None
@@ -214,7 +220,7 @@ class Follower:
                 if summary != self.problem:
                     self.warn(f"notifications unavailable: {summary}")
                     self.problem = summary
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, HTTPException) as exc:
                 summary, delay = network_error(exc), min(delay * 2, RECONNECT_MAX)
                 if summary != self.problem:
                     self.warn(f"notifications interrupted: {summary}")
@@ -243,7 +249,7 @@ def follow_prompts(server, token, stop, show=ask_terminal, on_relogin=None):
                 stop.wait(60)
                 continue
             value, start = {}, False
-        except (OSError, ValueError):
+        except (OSError, ValueError, HTTPException):
             stop.wait(30)
             continue
         prompt_id = value.get("id") if isinstance(value.get("id"), str) else None
@@ -254,7 +260,7 @@ def follow_prompts(server, token, stop, show=ask_terminal, on_relogin=None):
             if value.get("ask") and answer is not None and not stop.is_set():
                 try:
                     server.json("/v1/client/prompt", token, {"id": prompt_id, "answer": answer.strip()})
-                except (OSError, ValueError):
+                except (OSError, ValueError, HTTPException):
                     pass
         shown = prompt_id
         # Every 2 s only while the server asks for an answer. A prompt that only tells (an alliance short of

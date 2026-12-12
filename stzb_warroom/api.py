@@ -608,8 +608,11 @@ class Server:
         return self._send_direct(request.Request(self.origin + path, data=data, headers=headers, method="POST"), timeout)
 
     def json(self, path, tokens, body=None, compress=False, timeout=45):
-        with self.open(path, tokens, body, compress, timeout) as response:
-            return json.load(response)
+        try:
+            with self.open(path, tokens, body, compress, timeout) as response:
+                return json.load(response)
+        except http.client.HTTPException as exc:
+            raise ConnectionError("incomplete HTTP response") from exc
 
     def join(self, code, tokens=(), timeout=30):
         """Trade an invitation code for a new token -> {"token", "scope", "text"}; code None joins

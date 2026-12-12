@@ -1,6 +1,7 @@
 """The group chat (chat.py): what is kept, what the page is given, the stream and sending."""
 
 import io
+from http.client import IncompleteRead
 import json
 import os
 import tempfile
@@ -405,6 +406,23 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(opened, [TOKEN, other])
         self.token = TOKEN  # the first one's are where they were
         self.assertEqual([m["text"] for m in self.chat(Server()).messages], ["第一个号的"])
+
+    def test_cut_chat_response_reconnects(self):
+        stop = threading.Event()
+        server = Server(IncompleteRead(b"partial"))
+        room = self.chat(server)
+
+        def pause(_stop, delay, token):
+            if len(server.opened) == 1:
+                self.assertEqual(room.state, "offline")
+                server.stream = sse(("hello", {"conn": "restored", "name": "玩家"}))
+            else:
+                stop.set()
+
+        room._pause = pause
+        room.run(stop)
+        self.assertEqual(len(server.opened), 2)
+        self.assertEqual(room.name, "玩家")
 
     def test_run_waits_for_an_approved_account_and_reports_problems(self):
         stop = threading.Event()

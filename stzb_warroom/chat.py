@@ -32,6 +32,7 @@ import re
 import socket
 import threading
 import time
+from http.client import HTTPException
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -498,7 +499,7 @@ class Chat:
         try:
             with self.server.open(f"{IMAGE}/{name}", token, timeout=30) as response:
                 data = response.read(ANIMATED_MAX + 1)
-        except (OSError, ValueError):
+        except (OSError, ValueError, HTTPException):
             return None
         if not data or len(data) > ANIMATED_MAX:
             return None
@@ -631,7 +632,7 @@ class Chat:
                 # 403: not approved after all (the account check will say); 503: the chat is full.
                 wait = 60 if exc.code == 403 else 30
                 self._set(state="offline", conn=None, error=server_error(exc))
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, HTTPException) as exc:
                 if self.token() == token:  # not the stream cut by a switch
                     delay = min(delay * 2, RECONNECT_MAX)
                     self._set(state="offline", conn=None, error=f"连不上群聊：{type(exc).__name__}")

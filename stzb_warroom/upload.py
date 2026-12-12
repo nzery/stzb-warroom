@@ -380,6 +380,8 @@ class Uploader:
             for ends, link in list(self.links.items()):
                 if now - link[2] > LINK_IDLE:
                     del self.links[ends]
+                    self.dead.discard(link[0])
+                    self.roles.pop(link[0], None)
                     self.splitter.forget(ends)
 
     def game_clock(self, at, frame):
@@ -419,6 +421,8 @@ class Uploader:
     def stream(self, ends):
         link = self.links.get(ends)
         if link is None or link[0] in self.dead:
+            if link is not None:
+                self.dead.discard(link[0])
             link = self.links[ends] = [uuid.uuid4().hex, 0, time.monotonic()]
         link[2] = time.monotonic()
         return link
@@ -666,22 +670,30 @@ class Uploader:
             if exc.code not in (400, 409):
                 raise
             # The server will never take this stream (a gap, invalid data): it would block the rest.
-            self.dead.add(stream_id)
+            if any(link[0] == stream_id for link in list(self.links.values())):
+                self.dead.add(stream_id)
+            self.roles.pop(stream_id, None)
+            with self.queued_lock:
+                self.queued_at.pop(stream_id, None)
             self.waiting.pop(stream_id, None)
             self._batch_clear(stream_id)
             self.log(event="stream_dropped", status=exc.code, reason=_error(exc),
                      rows=self.queue.drop(stream_id))
             return True
-        if result.get("stream_id") != stream_id or type(result.get("cursor")) is not int:
+        cursor = result.get("cursor") if isinstance(result, dict) else None
+        if type(cursor) is not int or cursor < start or result.get("stream_id") != stream_id:
             raise ValueError("server did not acknowledge the batch")
+        # After a lost reply a smaller retry can see a cursor ahead of its last
+        # row. Only retire rows included here, never concurrent additions.
+        cursor = min(cursor, start + len(rows) - 1)
         if self.on_relogin and "relogin" in result:
             self.on_relogin(result["relogin"])
         if self.local_capture:
             self.local_capture.remember(stream_id, result)
-        self.queue.acknowledge(stream_id, result["cursor"])
+        self.queue.acknowledge(stream_id, cursor)
         if result.get("upload_grace") is True and not self.moved:
             self._grace_until = started + GRACE_WINDOW
-        self._acknowledged(stream_id, result["cursor"])
+        self._acknowledged(stream_id, cursor)
         self.stalls = []  # told
         self.told = bool(self.failures or self.unanswered)  # the one going on too
         self.waiting.pop(stream_id, None)
@@ -698,7 +710,7 @@ class Uploader:
         if type(result.get("batch_ms")) is int:
             self.batch_ms = max(0, min(MAX_BATCH_MS, result["batch_ms"]))
         self.whole = set(result.get("whole") or ())
-        self._batch_acked(stream_id, result["cursor"])
+        self._batch_acked(stream_id, cursor)
         if result.get("rejected_tokens"):
             self.log(event="tokens_rejected", count=result["rejected_tokens"])
         return True

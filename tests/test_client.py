@@ -1,5 +1,6 @@
 import base64
 import hashlib
+from http.client import IncompleteRead
 import io
 import json
 import os
@@ -260,6 +261,32 @@ class UploadTests(unittest.TestCase):
         self.assertEqual([base64.b64decode(row["frame"]) + bytes(row.get("pad", 0)) for row in rows],
                          [request, login])
 
+    def test_ack_only_covers_rows_in_flight_even_on_a_shorter_retry(self):
+        def ahead(body):
+            u.add("link", {"frame": "later"})
+            return dict(accept()(body), cursor=2)
+
+        u = self.uploader(TimeoutError(), ahead, accept())
+        u.add("link", {"frame": "first"})
+        with self.assertRaises(TimeoutError):
+            u.upload_once()
+        self.assertTrue(u.upload_once())
+        stream, start, rows = self.queue.batch()
+        self.assertEqual((start, rows), (2, [{"frame": "later"}]))
+        self.assertEqual(u.queued_at[stream][0][0], 2)
+        self.assertEqual(u._urgent_seq[stream], 2)
+        self.assertTrue(u.upload_once())
+        self.assertIsNone(self.queue.batch())
+
+    def test_stale_ack_cannot_spin_or_apply_settings(self):
+        u = self.uploader(lambda body: dict(accept()(body), cursor=0, batch_ms=200), accept())
+        u.add("link", {"frame": "first"})
+        with self.assertRaises(ValueError):
+            u.upload_once()
+        self.assertEqual(u.batch_ms, 0)
+        self.assertEqual(self.queue.batch()[1], 1)
+        self.assertTrue(u.upload_once())
+
     def test_a_refused_stream_is_dropped_and_its_connection_starts_another(self):
         uploader = self.uploader(refuse(409), accept())
         self.feed(uploader, (server_frame(9, [1]), False))
@@ -268,6 +295,8 @@ class UploadTests(unittest.TestCase):
         self.assertIsNone(self.queue.batch())
         uploader.on_packet(1.0, 1, packet(server_frame(9, [2]), 100 + len(server_frame(9, [1]))))
         stream, start, _rows = self.queue.batch()
+        self.assertNotIn(first, uploader.queued_at)
+        self.assertNotIn(first, uploader.dead)
         self.assertNotEqual(stream, first)
         self.assertEqual(start, 1)
 
@@ -825,6 +854,55 @@ class NotifyTests(unittest.TestCase):
             self.assertFalse(printed.called)
             follower.print({"title": "敌袭", "level": "info"})
             self.assertTrue(printed.called)
+
+    def test_truncated_json_uses_the_normal_connection_error_path(self):
+        server = unittest.mock.Mock()
+        response = unittest.mock.MagicMock()
+        response.__enter__.return_value.read.side_effect = IncompleteRead(b"partial")
+        server.open.return_value = response
+        with self.assertRaises(ConnectionError):
+            api.Server.json(server, "/sample", "t")
+        response.__exit__.assert_called_once()
+
+    def test_invalid_notice_id_is_not_displayed_or_saved(self):
+        with tempfile.TemporaryDirectory() as folder:
+            server = unittest.mock.Mock()
+            server.json.return_value = {"event_epoch": "e", "next_id": 10}
+            path = Path(folder) / "c.json"
+            shown = []
+            follower = Follower(server, "t", path, show=shown.append)
+            for prefix in (b"", b"id: invalid\n"):
+                server.open.return_value = io.BytesIO(prefix + b"event: notify\ndata: {}\n\n")
+                with self.assertRaises(ValueError):
+                    follower.follow_once(threading.Event())
+                self.assertEqual(json.loads(path.read_text())["after"], 10)
+            self.assertEqual(shown, [])
+
+    def test_cut_stream_reconnects_from_last_complete_notice(self):
+        class Broken(io.BytesIO):
+            def __iter__(self):
+                yield from self.readlines()
+                raise IncompleteRead(b"partial")
+
+        stop = threading.Event()
+        stop.wait = lambda delay: stop.is_set()
+        server = unittest.mock.Mock()
+        server.json.return_value = {"event_epoch": "e", "next_id": 10}
+        server.open.side_effect = [
+            Broken(b'id: 11\nevent: notify\ndata: {"title":"one"}\n\nid: 12\nevent: notify\n'),
+            io.BytesIO(b'id: 12\nevent: notify\ndata: {"title":"two"}\n\n')]
+        shown = []
+
+        def show(data):
+            shown.append(data["title"])
+            if len(shown) == 2:
+                stop.set()
+
+        with tempfile.TemporaryDirectory() as folder:
+            follower = Follower(server, "t", Path(folder) / "c.json", show=show, warn=lambda _: None)
+            follower.follow(stop)
+            self.assertIn("after=11", server.open.call_args.args[0])
+            self.assertEqual((shown, follower.after), (["one", "two"], 12))
 
     def test_follower_prints_notifications_and_keeps_its_cursor(self):
         folder = tempfile.TemporaryDirectory()

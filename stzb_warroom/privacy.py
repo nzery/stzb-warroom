@@ -5,6 +5,7 @@ import json
 import re
 import socket
 import ssl
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 
 # Logs can contain messages from older helpers, the OS, or a different machine.
@@ -114,7 +115,7 @@ def server_error(exc, fallback=None):
     """Keep business messages, never the HTTP reason, a URL or a raw response."""
     try:
         message = json.loads(exc.read() or b"{}").get("error")
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, HTTPException):
         message = None
     if isinstance(message, str) and message and redact(message) == message:
         return message
