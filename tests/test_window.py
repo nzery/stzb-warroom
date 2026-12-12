@@ -167,6 +167,31 @@ class AppTests(unittest.TestCase):
         app.add_token(f" {GOOD} , {NEW} ")
         self.assertEqual(app.tokens, [GOOD, NEW])
 
+    def test_pasting_an_existing_account_does_not_restart_capture(self):
+        app = self.app(saved=GOOD)
+        with unittest.mock.patch.object(app, "restart") as restart:
+            self.assertEqual(app.add_token(GOOD), {"existing": True})
+            restart.assert_not_called()
+            app.add_token(f"{GOOD} {NEW}")
+            restart.assert_called_once_with(keep_capture=True)
+        self.assertEqual(app.tokens, [GOOD, NEW])
+
+    def test_missing_status_is_not_a_login_or_permission_diagnosis(self):
+        app = self.app(saved=GOOD)
+        app.check_accounts()
+        for value in [None, {}, {"approved": "false"}, [], TimeoutError("private")]:
+            with self.subTest(value=value):
+                with unittest.mock.patch.object(self.server, "json", side_effect=[value, OSError()]):
+                    app.check_accounts()
+                result = app.snapshot()["tokens"][0]
+                self.assertEqual(result["state"], "offline")
+                self.assertEqual(result["role"], ROLE)
+                self.assertNotIn("private", result["error"])
+                self.assertIn("重试" if not isinstance(value, TimeoutError) else "超时", result["error"])
+                self.assertFalse(result["removable"])
+        app.check_accounts()
+        self.assertEqual(app.snapshot()["tokens"][0]["state"], "ok")
+
     def test_an_invitation_code_is_traded_for_a_token(self):
         app = self.app()
         self.assertEqual(app.add_token(f" {INVITE} "), {"joined": "已加入「某盟」"})
@@ -417,7 +442,9 @@ class AppTests(unittest.TestCase):
         real = self.server.json
         self.server.json = lambda path, token, body=None, timeout=45: (
             (_ for _ in ()).throw(OSError("down")) if token == NEW and body else real(path, token, body, timeout))
-        again.set_notice_pref("mode", "active")
+        result = again.set_notice_pref("mode", "active", report=True)
+        self.assertTrue(result["partial"])
+        self.assertEqual(result["values"]["mode"], "active")
         self.assertIn("没保存上", again.snapshot()["notice_prefs"]["error"])
         self.server.json = real
         sent = len(posts())
@@ -591,7 +618,7 @@ class AppTests(unittest.TestCase):
     def test_a_game_lost_after_the_network_changed_shows(self):
         app = self.app(saved=GOOD)
         self.assertFalse(app.snapshot()["capture"]["lost"])  # not capturing
-        uploader = unittest.mock.Mock(uploaded=0, uploaded_at=None)
+        uploader = unittest.mock.Mock(uploaded=0, uploaded_at=None, failures=0, unanswered=0)
         uploader.connections.return_value = 0
         uploader.queue.pending.return_value = 0
         app.session = {"stop": threading.Event(), "tokens": [GOOD], "exits": [], "uploader": uploader}
@@ -599,6 +626,9 @@ class AppTests(unittest.TestCase):
         for lost in (True, False):
             uploader.lost_after_move.return_value = lost
             self.assertEqual(app.snapshot()["capture"]["lost"], lost)
+        for failures, unanswered, retrying in [(0, 1, False), (1, 1, True), (2, 0, True), (0, 0, False)]:
+            uploader.failures, uploader.unanswered = failures, unanswered
+            self.assertEqual(app.snapshot()["capture"]["retrying"], retrying)
         app.session = None
 
     def test_the_phone_exit_is_always_on_and_follows_the_capture(self):
@@ -798,6 +828,9 @@ class AppTests(unittest.TestCase):
             return opener
 
         fallback = "https://site.example/download/Wireshark-x64.exe"
+        with unittest.mock.patch("webbrowser.open", return_value=False), \
+                unittest.mock.patch.object(winsys, "WINDOWS", False), self.assertRaisesRegex(ValueError, "默认浏览器"):
+            webui.open_installer(site_says(None))
         cases = ((b'{"url": "https://mirror.example/w.exe"}', "https://mirror.example/w.exe"),
                  (b'{"url": "file:///c:/evil.exe"}', fallback), (b"not json", fallback), (None, fallback))
         with unittest.mock.patch.object(winsys, "WINDOWS", False), unittest.mock.patch("webbrowser.open") as opened:
@@ -847,6 +880,10 @@ class AppTests(unittest.TestCase):
         self.assertIn("VPN", appmod.hint(adapter))
         self.assertIn("VPN", appmod.hint("cannot capture on the network adapter: dumpcap stopped"))
         self.assertIn("Windows 内置抓包", appmod.hint("cannot capture on the network adapter: dumpcap stopped"))
+        self.assertNotIn("账号", appmod.hint("pktmon helper exited: 4010"))
+        self.assertIn("账号", appmod.hint("every token was rejected (HTTP 401)"))
+        self.assertIn("托盘", appmod.hint("another process is using example"))
+        self.assertIn("磁盘", appmod.hint("database or disk is full"))
 
     def test_capture_backend_setting_overrides_auto_choice(self):
         app = self.app()
@@ -1320,7 +1357,7 @@ class PageServerTests(unittest.TestCase):
         # the page then never ran and stayed on "正在连接…"
         import mimetypes
         with unittest.mock.patch.object(mimetypes, "guess_type", return_value=("text/plain", None)):
-            for name, kind in (("app.js", "text/javascript"), ("app.css", "text/css"),
+            for name, kind in (("app.js", "text/javascript"), ("app.css", "text/css"), ("window.css", "text/css"),
                                ("icon.ico", "image/x-icon"), ("phone/sr-scan.webp", "image/webp")):
                 status, headers, _ = self.request("GET", "/ui/" + name, self.cookie())
                 self.assertEqual(status, 200, name)
@@ -1395,7 +1432,7 @@ class PageServerTests(unittest.TestCase):
     def test_cached_and_live_chat_pins_and_popups_hide_endpoints(self):
         app = self.app
         public = "https://stzb.nzery.dev/help"
-        raw = 'API.NZERY.DEV:443 192.0.2.6:433 连接失败 ' + public
+        raw = 'API.NZERY.DEV:443 192.0.2.6:433 API%252ENZERY%252EDEV 192。0。2。5 连接失败 ' + public
         message = {"id": 1, "name": "甲", "text": raw, "time": 1, "seq": 1}
         (app.state_dir / "chat.jsonl").write_text(json.dumps(message) + "\n", encoding="utf-8")
         app.chat.use(GOOD)
@@ -1412,6 +1449,8 @@ class PageServerTests(unittest.TestCase):
                      state["notices"][0]["title"], banners["items"][0]["body"], older["result"][0]["text"]):
             self.assertNotIn("API.NZERY.DEV", text)
             self.assertNotIn("192.0.2.", text)
+            self.assertNotIn("%252E", text)
+            self.assertNotIn("192。", text)
             self.assertIn(public, text)
         self.assertEqual(app.chat.view()["messages"][0]["text"], raw)
 

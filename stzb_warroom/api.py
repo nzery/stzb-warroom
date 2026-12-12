@@ -642,7 +642,7 @@ class Server:
                 reply = json.load(response)
         except HTTPError as exc:
             raise ValueError(server_error(exc)) from None
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, http.client.HTTPException) as exc:
             raise ValueError(connection_message(exc)) from None
         if not isinstance(reply, dict) or not str(reply.get("token") or "").startswith("sta_"):
             raise ValueError("服务器的回复不对，请稍后再试")

@@ -146,16 +146,6 @@ nav { display: grid; gap: 4px; }
 .mini .main-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mini .time { color: var(--faint); font-size: 12px; flex: none; font-variant-numeric: tabular-nums; }
 .empty { color: var(--faint); padding: 18px 4px; text-align: center; font-size: 13px; }
-.guide-card { max-width: 620px; margin: 12px auto; text-align: left; }
-.guide-card h3 { margin: 0 0 10px; font-size: 16px; color: var(--text); }
-.guide-card p { margin: 0 0 12px; color: var(--muted); line-height: 1.75; }
-.guide-steps { margin: 0 0 16px; padding-left: 20px; color: var(--text); line-height: 1.9; }
-.guide-steps li { margin-bottom: 4px; }
-.guide-faq-title { margin: 14px 0 8px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 13px; font-weight: 600; color: var(--text); }
-.guide-faq { margin: 0 0 4px; padding-left: 18px; color: var(--muted); font-size: 13px; line-height: 1.75; }
-.guide-faq li { margin-bottom: 6px; }
-.guide-faq b { color: var(--text); font-weight: 600; }
-.guide-card .row-actions { margin-top: 12px; }
 .tag { flex: none; display: inline-block; padding: 1px 8px; border-radius: 5px; font-size: 12px; line-height: 20px;
   background: #24342f; color: var(--blue); border: 1px solid #2f4741; }
 .tag.alarm { background: #4a2420; color: #ffc4ba; border-color: #7a3c33; }

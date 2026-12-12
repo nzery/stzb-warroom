@@ -754,8 +754,8 @@ def run(server, tokens, stop, log=None, origins=None):
     explicit = bool(origins)
     try:
         origins = origins or relays_of(server, tokens, scoped, state=state)
-    except ConnectionError as exc:
-        raise SystemExit(f"连不上服务器：{exc}")
+    except ConnectionError:
+        raise SystemExit("暂时连不上服务器，请检查网络后重试。") from None
     if not origins and not scoped:
         raise SystemExit("手机线路尚未开通，请先在客户端“手机”页按步骤扫码开通" if state.get("enroll") else "暂时没有可用的手机线路")
     exits = start(origins, tokens, log=log)

@@ -635,7 +635,7 @@ class Chat:
             except (OSError, ValueError, HTTPException) as exc:
                 if self.token() == token:  # not the stream cut by a switch
                     delay = min(delay * 2, RECONNECT_MAX)
-                    self._set(state="offline", conn=None, error=f"连不上群聊：{type(exc).__name__}")
+                    self._set(state="offline", conn=None, error="群聊连接中断，正在自动重连")
             if self.token() != token:  # another account chosen (or this one removed): connect with it now
                 self._set(state="connecting", conn=None, online=None, error=None)
                 delay = RECONNECT_FIRST

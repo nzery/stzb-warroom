@@ -6,6 +6,7 @@
   <title>工作台</title>
   <link rel="icon" href="/ui/icon.ico" sizes="16x16 20x20 24x24 32x32 40x40 48x48 64x64 96x96 128x128 256x256">
   <link rel="stylesheet" href="/ui/app.css" id="style">
+  <link rel="stylesheet" href="/ui/window.css">
   <link rel="stylesheet" href="/ui/mini.css">
   <script src="/ui/app.js" defer></script>
 </head>
@@ -16,7 +17,7 @@
       <span class="mark"><i data-icon="chat"></i></span>
       <div><strong>工作台</strong></div>
     </div>
-    <nav id="nav">
+    <nav id="nav" aria-label="主要功能">
       <button class="nav-item nav-main active" id="nav-notices" data-page="notices"><i data-icon="bell"></i><span>通知</span><b class="badge" id="badge-notices"></b></button>
       <button class="nav-item" data-page="chat"><i data-icon="chat"></i><span>群聊</span><b class="badge" id="badge-chat"></b></button>
       <div class="nav-sep"></div>
@@ -39,14 +40,14 @@
   <main class="main">
     <header class="topbar">
       <div>
-        <h1 id="page-title">概览</h1>
-        <p id="page-sub" class="sub">点开地块和收到敌袭时自动弹出阵容与推荐</p>
+        <h1 id="page-title">通知</h1>
+        <p id="page-sub" class="sub"></p>
       </div>
-      <div class="top-stats" id="top-stats">
+      <div class="top-stats hidden" id="top-stats">
         <span title="这台电脑累计上传的战报">已上传战报 <b id="m-uploaded">0</b></span>
         <span title="还没传上去的战报：网络断开时先存在本机，连上后补传">待上传战报 <b id="m-pending">-</b></span>
-        <span id="m-last-at" title="还没有上传">最近上传 <b id="m-last">-</b></span>
-        <span title="最近 5 分钟看到的游戏连接">连接 <b id="m-conn">0</b><small id="m-relogin" hidden></small></span>
+        <span id="m-last-at" title="还没有上传战报">最近上传战报 <b id="m-last">-</b></span>
+        <span title="最近 5 分钟看到的游戏连接，没在玩时为 0 很正常">游戏连接 <b id="m-conn">0</b><small id="m-relogin" hidden></small></span>
       </div>
     </header>
     <div id="relogin-detail" class="banner warn relogin-detail" role="status" hidden></div>
@@ -75,8 +76,8 @@
     </section>
 
     <section class="page active" id="page-notices">
-      <div class="toolbar">
-        <div class="chips" id="filters">
+      <div class="toolbar hidden" id="notice-tools">
+        <div class="chips" id="filters" role="group" aria-label="按通知类型筛选">
           <button class="chip active" data-filter="all">全部</button>
           <button class="chip" data-filter="alarm">紧急</button>
           <button class="chip" data-filter="warn">提醒</button>
@@ -84,13 +85,13 @@
         </div>
         <div class="toolbar-right">
           <label class="check"><input type="checkbox" id="opt-sound"><span>紧急通知响铃</span></label>
-          <label class="check"><input type="checkbox" id="opt-desktop"><span>桌面弹窗</span></label>
-          <button class="btn ghost small hidden" id="test-desktop">试一下</button>
-          <button class="btn ghost small" id="clear-notices">清空列表</button>
+          <label class="check" id="desktop-toggle"><input type="checkbox" id="opt-desktop"><span>桌面弹窗</span></label>
+          <button class="btn ghost small hidden" id="test-desktop">测试弹窗</button>
+          <button class="btn ghost small" id="clear-notices" title="清空所有分类中已有的通知，不影响接收新通知">清空列表</button>
           <button class="btn primary small hidden" id="open-mini" title="只放通知的小窗口，一直在游戏上面；拖动、拉大小和普通窗口一样">置顶小窗</button>
         </div>
       </div>
-      <div id="notice-list" class="notice-list"></div>
+      <div id="notice-list" class="notice-list"><div class="empty">正在读取通知…</div></div>
     </section>
 
     <section class="page" id="page-chat">
@@ -127,15 +128,15 @@
     <section class="page" id="page-accounts">
       <div id="account-list" class="account-list"></div>
       <div class="card add-card">
-        <div class="add-head"><h3>添加账号</h3><span class="muted">同一网易账号的不同区角色共用 1 个账号，直接切角色登录即可；不同网易账号才需要再点一次</span></div>
+        <div class="add-head"><h3>添加账号</h3><span class="muted">每个网易账号只需加入一次。切区或切换角色，直接登录游戏即可。</span></div>
         <div class="add-public" id="add-public">
           <button class="btn primary add-public-btn" type="button" data-action="join_public">一键加入</button>
-          <span class="muted">点一下立刻可用（同赛季成员共享战报分析，敌袭等通知仅你自己可见）</span>
+          <span class="muted" id="add-help">加入后在这台电脑上登录游戏。同赛季的成员能看到战报，敌情通知仅自己可见。</span>
         </div>
         <details class="add-manual">
-          <summary>已有 Token？点此手动输入</summary>
+          <summary>已有 Token 或邀请码？手动添加</summary>
           <form id="add-form" class="inline-form">
-            <input id="add-token" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 Token（sta_ 开头）">
+            <input id="add-token" type="password" autocomplete="off" spellcheck="false" aria-label="Token 或邀请码" placeholder="粘贴 Token 或邀请码">
             <button class="btn ghost" type="submit">添加</button>
           </form>
         </details>
@@ -157,25 +158,25 @@
         <h3>运行</h3>
         <div class="setting">
           <div><b>开机自动启动</b><p id="autostart-desc">登录 Windows 后自动在后台开始上报，不弹窗口；这样启动时，关掉窗口也不会停。</p></div>
-          <label class="switch"><input type="checkbox" id="set-autostart"><span></span></label>
+          <label class="switch"><input type="checkbox" id="set-autostart" aria-label="开机自动启动"><span></span></label>
         </div>
         <div class="setting">
-          <div><b>关闭窗口后继续在后台运行</b><p>默认开启，关掉窗口也不停止上报。点击托盘图标可重新打开窗口，右键选择“退出”可关闭程序。</p></div>
-          <label class="switch"><input type="checkbox" id="set-keep"><span></span></label>
+          <div><b>关闭窗口后继续在后台运行</b><p>点击托盘图标可重新打开窗口。要完全退出，请右键托盘图标，选择“退出”。</p></div>
+          <label class="switch"><input type="checkbox" id="set-keep" aria-label="关闭窗口后继续在后台运行"><span></span></label>
         </div>
       </div>
       <div class="card settings">
         <h3>网络组件</h3>
         <div class="setting column">
-          <div><b>当前抓包方式</b><p id="capture-mode" class="path">-</p></div>
+          <div><b>当前抓包方式</b><p id="capture-mode">-</p></div>
           <div class="options" id="set-capture-backend">
-            <label class="option"><input type="radio" name="capture_backend" value="auto"><div><b>自动（推荐）</b><small>优先 Wireshark，网卡不支持时自动切换内置抓包</small></div></label>
-            <label class="option"><input type="radio" name="capture_backend" value="pktmon"><div><b>Windows 内置抓包</b><small>支持手机热点与 USB 网卡，启动时需点一次权限“是”</small></div></label>
-            <label class="option"><input type="radio" name="capture_backend" value="dumpcap"><div><b>仅 Wireshark</b><small>免权限弹窗，需已安装 Wireshark 与 Npcap</small></div></label>
+            <label class="option"><input type="radio" name="capture_backend" value="auto"><div><b>自动（推荐）</b><small>优先使用可用的 Wireshark，必要时尝试内置抓包。</small></div></label>
+            <label class="option"><input type="radio" name="capture_backend" value="pktmon"><div><b>Windows 内置抓包</b><small>用热点或 USB 网卡时可试。启动时可能要确认权限。</small></div></label>
+            <label class="option"><input type="radio" name="capture_backend" value="dumpcap"><div><b>仅 Wireshark</b><small>需安装 Wireshark 和 Npcap，不会自动切换。</small></div></label>
           </div>
         </div>
         <div class="setting">
-          <div><b>Wireshark（可选）</b><p>Windows 10/11 已支持免安装直接上报（启动时在系统权限弹窗点“是”即可）。不想每次确认权限，或老系统不支持时，再安装 Wireshark（保持勾选 Npcap）。</p></div>
+          <div><b>Wireshark</b><p id="install-help">内置方式不可用时再安装。安装时保留 Npcap，完成后重启电脑。</p></div>
           <button class="btn ghost small" id="install-wireshark">安装 Wireshark</button>
         </div>
         <div class="setting">
@@ -197,7 +198,7 @@
           </div>
         </div>
         <div id="checks" class="checks"></div>
-        <p class="muted small-note">遇到问题时点“发送给管理员”，只有管理员能看到，不会发到群里。发不出去时再点“复制诊断信息”，粘贴发给管理员。诊断信息里没有 Token 和推送密钥。</p>
+        <p class="muted small-note" id="diag-help">诊断包含角色、运行环境和近期日志。请只发给管理员，勿发到群里。</p>
       </div>
       <div class="card log-card">
         <div class="card-head"><h3>运行日志</h3>
@@ -213,7 +214,7 @@
         <h2>率土战局</h2>
         <p class="muted">电脑客户端</p>
         <p class="version">版本 <b id="about-version">-</b></p>
-        <p id="update-state" class="muted"></p>
+        <p id="update-state" class="muted" role="status"></p>
         <div class="row-actions center">
           <button class="btn ghost" id="check-update">检查更新</button>
           <a class="btn ghost hidden" id="site-link" href="#" target="_blank" rel="noopener">打开网站</a>
@@ -221,14 +222,14 @@
         </div>
         <ul class="facts">
           <li>只读取这台电脑上游戏的网络数据，不向游戏发送任何东西，不操作游戏。</li>
-          <li>通知内容由服务器生成；绑定手机推送后（iPhone 用 Bark，安卓用 ntfy），紧急通知也会推送到手机。</li>
-          <li>Token 用 Windows 加密保存在本机，只有你的 Windows 账户能读取。</li>
+          <li>同赛季的成员能看到你上传的战报，敌情通知仅自己可见。</li>
+          <li>Windows 会加密保存本机账号。请勿分享 Token、个人网站链接或手机配置码。</li>
         </ul>
       </div>
     </section>
   </main>
 </div>
-<div id="toasts" class="toasts"></div>
+<div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 <div id="chat-rename-modal" class="modal-mask" hidden>
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="chat-rename-title">
     <h3 id="chat-rename-title">修改群聊昵称</h3>
@@ -245,7 +246,7 @@
   </div>
 </div>
 <div id="gone" class="gone hidden">
-  <div><span class="mark big"><i data-icon="chat"></i></span><h2>程序已退出</h2><p>需要时双击 stzb-warroom.exe 重新打开。</p></div>
+  <div role="status"><span class="mark big"><i data-icon="chat"></i></span><h2>暂时连不上本机程序</h2><p>窗口会自动重连。如果程序已退出，请双击 stzb-warroom.exe 重新打开。</p></div>
 </div>
 </body>
 </html>

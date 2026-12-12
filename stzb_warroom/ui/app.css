@@ -12,12 +12,12 @@
   --text: #1f2329;
   --muted: #646a73;
   --faint: #8f959e;
-  --gold: #0082ef;
+  --gold: #0869c3;
   --gold2: #3a9bf0;
-  --green: #1ea34a;
-  --red: #e5463c;
+  --green: #137a37;
+  --red: #c8332c;
   --blue: #0082ef;
-  --amber: #e08a00;
+  --amber: #9a5c00;
   --soft: #e6f2fe;
   --radius: 6px;
   font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", "Noto Sans SC", system-ui, sans-serif;
@@ -92,7 +92,7 @@ nav { display: grid; gap: 4px; }
 .btn:hover:not(:disabled) { background: var(--panel2); border-color: #b9bfc8; }
 .btn:disabled { opacity: .5; cursor: default; }
 .btn.primary { background: var(--gold); border-color: var(--gold); color: #fff; }
-.btn.primary:hover:not(:disabled) { background: #1a8ff2; border-color: #1a8ff2; }
+.btn.primary:hover:not(:disabled) { background: #095da9; border-color: #095da9; }
 .btn.danger { background: var(--panel); border-color: #f1b4ae; color: var(--red); }
 .btn.danger:hover:not(:disabled) { background: #fdeeed; border-color: var(--red); }
 .btn.ghost { background: var(--panel); }
@@ -148,16 +148,6 @@ nav { display: grid; gap: 4px; }
 .mini .main-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mini .time { color: var(--faint); font-size: 12px; flex: none; font-variant-numeric: tabular-nums; }
 .empty { color: var(--faint); padding: 18px 4px; text-align: center; font-size: 13px; }
-.guide-card { max-width: 620px; margin: 12px auto; text-align: left; }
-.guide-card h3 { margin: 0 0 10px; font-size: 16px; color: var(--text); }
-.guide-card p { margin: 0 0 12px; color: var(--muted); line-height: 1.75; }
-.guide-steps { margin: 0 0 16px; padding-left: 20px; color: var(--text); line-height: 1.9; }
-.guide-steps li { margin-bottom: 4px; }
-.guide-faq-title { margin: 14px 0 8px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 13px; font-weight: 600; color: var(--text); }
-.guide-faq { margin: 0 0 4px; padding-left: 18px; color: var(--muted); font-size: 13px; line-height: 1.75; }
-.guide-faq li { margin-bottom: 6px; }
-.guide-faq b { color: var(--text); font-weight: 600; }
-.guide-card .row-actions { margin-top: 12px; }
 .tag { flex: none; display: inline-block; padding: 1px 8px; border-radius: 3px; font-size: 12px; line-height: 20px;
   background: var(--soft); color: var(--blue); border: 1px solid #b8dafb; }
 .tag.alarm { background: #fdeeed; color: var(--red); border-color: #f6c6c2; }

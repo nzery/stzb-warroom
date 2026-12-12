@@ -1,0 +1,375 @@
+// Optional visual regression pass with a locally installed Chrome and Playwright.
+// All requests are intercepted. No live account, clipboard, game or network needed.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { chromium } = require('playwright');
+
+const ui = path.join(__dirname, '../stzb_warroom/ui');
+const now = Math.floor(Date.now() / 1000);
+const sample = (id, name) => ({
+  state: 'ok', role: { id, label: name + ' · 示例同盟 · 体验服' }, token: 'sta_…' + id,
+  bark: { bound: false }, name: '邀请加入', site: 'https://example.test/guide/', local_notify: true,
+});
+const base = {
+  app_version: '1.2.3', site: 'https://example.test', hints: [], logs: [], tokens: [], notices: [],
+  capture: { state: 'stopped' }, stats: { uploaded: 0, pending: null, connections: 0 },
+  settings: { windows: true, pktmon: true, capture_mode: 'pktmon', autostart_available: true, keep_running: true },
+  chat: { state: 'unavailable', messages: [] }, notice_prefs: {}, phone: { running: false, exits: [] },
+};
+const prefs = {
+  note: '对这台电脑上的所有账号生效。', values: { garrison: true, mode: 'passive', push: 'all' },
+  groups: [
+    { title: '敌情', items: [
+      { type: 'choice', key: 'mode', label: '提醒方式', options: [
+        { label: '被动（全部）', value: 'passive', help: '敌袭和点开地块都提醒。' },
+        { label: '主动（只看我点的）', value: 'active', help: '只提醒点开的地块。' },
+      ] },
+      { type: 'switch', key: 'garrison', label: '点开地块时提醒', help: '点开地块时列出敌军。' },
+    ] },
+    { title: '手机推送', items: [{ type: 'choice', key: 'push', label: '推送哪些', options: [
+      { value: 'all', label: '全部', help: '推送所有敌情。' }, { value: 'off', label: '不推送', help: '只在电脑上显示。' },
+    ] }] },
+  ],
+};
+const ready = {
+  ...base, capture: { state: 'running', backend: 'pktmon', since: now - 300 },
+  stats: { uploaded: 123456, pending: 0, connections: 2, uploaded_at: now - 600 },
+  phone: { running: true, exits: [{ state: 'online', pipes: 0 }] }, tokens: [
+    { ...sample(1001, '角色甲'), bark: { bound: true, kind: 'ntfy', android: { topic: 'example' } } },
+    sample(1002, '角色乙'),
+  ], notice_prefs: prefs,
+  chat: { state: 'online', account: 'sample', name: '群友甲', choices: [0, 1], using: 0, online: 53,
+    phone: true, mention_push: false, can_rename: true, pinned: '请勿在群聊里发送个人链接和账号信息。',
+    messages: [{ text: '如何设置提醒？', seq: 1, id: 1, time: now - 180, name: '群友乙' },
+      { text: '左侧点“提醒”。', seq: 2, id: 2, time: now - 160, name: '群友甲', mine: true }] },
+};
+const notice = {
+  seq: 10, time: now, level: 'info', tag: '查看', title: '要塞附近有 2 支队伍', tapped: '示例', role: 1001,
+  view: { blocks: [{ table: { columns: ['到达', '阵容', '玩家', '推荐', '来源', '最近兵力'], key: 1,
+    rows: [['待命', '武将甲/武将乙/武将丙', '示例甲', '无', '记录', '未知'], ['驻守', '新队伍', '示例乙', '无', '记录', '未知']],
+    countdown: { col: 0, at: [now + 900, null] }, details: [['第一名武将', '第二名武将'], []] } }] },
+};
+const step = (title, show, pics, check) => ({ title, text: '按图完成此步骤。请勿转发个人配置。', show, pics, check });
+const guide = {
+  iphone: [step('绑定通知', 'push', ['bark-home', 'bark-copy'], 'push'), step('安装连接软件'),
+    step('添加配置', 'node', ['sr-scan']), step('添加规则', 'rules', ['sr-config']), step('打开连接', 'exit', ['sr-connect'], 'connect')],
+  android: [step('绑定通知', 'push', ['ntfy-add', 'ntfy-subscribe'], 'push'), step('设置常驻', null, ['ntfy-autostart', 'ntfy-battery']),
+    step('安装连接软件'), step('扫订阅', 'sub', ['v2-scan']), step('启动', 'exit', ['v2-start'], 'connect')],
+};
+const code = { copy: 'sample', qr: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M2 2h16v16H2z" fill="none" stroke="black"/></svg>' };
+const personal = { cards: [{ title: '示例队伍', subtitle: '最近记录', tags: [{ text: '示例', level: 'good' }],
+  stats: [{ label: '参考场次', value: 38 }], lines: [{ text: '仅供参考' }],
+  table: { columns: ['武将', '兵种', '战法'], rows: [['武将甲', '示例', '战法甲、战法乙']] } }] };
+
+async function open(browser, width, height, theme, mode = '') {
+  const page = await browser.newPage({ viewport: { width, height }, reducedMotion: 'reduce', locale: 'zh-CN' });
+  page.setDefaultTimeout(5000);
+  const errors = [], actions = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', line => { if (line.type() === 'error' && !line.text().includes('Failed to load resource')) errors.push(line.text()); });
+  const fixture = { data: structuredClone(base), actions, errors };
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem('browser')) window.warroomWindow = { openMini() {} };
+    window.bannerWindow = { fit() {}, open() {}, hide() {}, quit() {} };
+  });
+  let sent = false;
+  await page.route('**/*', async route => {
+    const req = route.request(), url = new URL(req.url());
+    const p = url.pathname;
+    if (url.host !== 'localhost') { errors.push('unexpected network request'); return route.abort(); }
+    if (p === '/' || p === '/banner') return route.fulfill({
+      path: path.join(ui, p === '/' ? 'index.html' : 'banner.html'),
+      headers: { 'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'" },
+    });
+    if (p.startsWith('/ui/') && fs.existsSync(path.join(ui, p.slice(4)))) return route.fulfill({ path: path.join(ui, p.slice(4)) });
+    if (p === '/api/ui') return route.fulfill({ json: { theme, desktop: true } });
+    if (p === '/api/events') return route.fulfill({ status: 204, body: '' });
+    if (p === '/api/banners') {
+      const items = sent ? [] : [{ title: '桌面弹窗测试', body: '这是一条测试通知。' }];
+      const on = !sent;
+      sent = true;
+      return route.fulfill({ json: { on, after: 1, items } });
+    }
+    if (p === '/api/state') {
+      const data = fixture.data;
+      const notices = data.notices.filter(n => n.seq > Number(url.searchParams.get('n')));
+      const messages = data.chat.messages.filter(m => m.seq > Number(url.searchParams.get('c')));
+      return route.fulfill({ json: { ...data, notices, chat: { ...data.chat, messages } } });
+    }
+    if (p === '/api/action') {
+      const body = req.postDataJSON();
+      actions.push(body.action);
+      if (fixture.reply) {
+        const response = await fixture.reply(body);
+        if (response) return route.fulfill(response);
+      }
+      const result = {
+        phone: ({ node: { nodes: [code] }, sub: { android: code }, rules: { rules: code } })[body.part] || { guide },
+        phone_status: { status: { checked: 10, check_ok: true, game: null } },
+        personal, check_update: { latest: '1.2.3', newer: false },
+      }[body.action] || null;
+      return route.fulfill({ json: { ok: true, result } });
+    }
+    return route.fulfill({ status: 404, body: '' });
+  });
+  await page.goto('http://localhost/' + mode);
+  const shot = async name => {
+    await page.evaluate(() => document.fonts.ready);
+    await page.evaluate(() => Promise.all([...document.images].map(img => img.decode().catch(() => {}))));
+    const overflow = await page.evaluate(() => [...document.querySelectorAll('html,body,.main,.page.active,.toolbar,.setup,.chat,.phone-step-body')]
+      .filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 1).map(el => [el.className, el.scrollWidth, el.clientWidth]));
+    assert.deepEqual(overflow, [], name);
+    assert.equal(await page.locator('td.cd').evaluateAll(cells => cells.every(el => !el.clientWidth || el.scrollWidth <= el.clientWidth)), true, name + ' countdown clipped');
+    assert.equal(await page.locator('.chat-head').evaluateAll(heads => heads.every(el => !el.clientHeight || el.scrollHeight <= el.clientHeight + 1)), true, name + ' chat controls clipped');
+    if (process.env.ST_UI_SHOTS) await page.screenshot({ path: path.join(process.env.ST_UI_SHOTS, theme + '-' + width + '-' + name + '.png'), animations: 'disabled' });
+  };
+  const sync = async data => {
+    fixture.data = structuredClone(data);
+    await page.evaluate(async () => { while (refreshing) await new Promise(r => setTimeout(r, 10)); await refresh(); });
+  };
+  return { page, fixture, shot, sync, nav: key => page.click('[data-page="' + key + '"]') };
+}
+
+async function check(browser, width, height, theme) {
+  const { page, fixture, shot, sync, nav } = await open(browser, width, height, theme);
+  const text = selector => page.locator(selector).innerText();
+  await page.waitForSelector('#notice-list [data-action="join_public"]');
+  await shot('first');
+  await page.click('#notice-list [data-manual]');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'add-token');
+  await nav('notices');
+  const pending = { ...base, tokens: [{ state: 'pending', token: 'sta_…0001', pending: { label: '还没登录游戏', title: '等待登录', text: '请登录。' } }],
+    capture: { state: 'starting', backend: 'pktmon' } };
+  await sync(pending);
+  assert.match(await text('#notice-list'), /Windows 权限/);
+  await sync({ ...pending, capture: { state: 'error', error: 'pktmon uac cancelled', hint: '点“重试”，在 Windows 权限提示中选“是”。' } });
+  assert.equal(await page.locator('.main [data-action="start"]:visible').count(), 1);
+  await shot('denied');
+  await sync({ ...pending, capture: ready.capture });
+  await shot('login');
+  await sync(ready);
+  await shot('empty');
+  assert.ok((await text('#notice-list')).length < 85);
+  await page.click('.notice-help summary');
+  await sync(ready);
+  assert.equal(await page.locator('.notice-help').getAttribute('open'), '');
+  await shot('help');
+  await sync({ ...ready, tokens: ready.tokens.map(a => ({ ...a, local_notify: false })) });
+  assert.match(await text('#notice-list'), /本机通知已关闭/);
+  await sync(ready);
+  for (const key of ['chat', 'overview', 'players', 'recommend', 'prefs', 'phone', 'accounts', 'settings', 'diagnostics', 'about']) {
+    await nav(key);
+    if (key === 'players') {
+      assert.ok(!fixture.actions.includes('personal'));
+      await page.fill('[data-psearch] input', '示例');
+      await page.press('[data-psearch] input', 'Enter');
+    }
+    if (['players', 'recommend'].includes(key)) await page.waitForSelector('#page-' + key + ' .vcard');
+    if (key === 'about') {
+      await page.click('#check-update');
+      await page.getByText('已经是最新版本').waitFor();
+    }
+    if (key === 'phone') await page.waitForSelector('[data-phone-os="iphone"]');
+    await shot(key);
+    if (key === 'phone') {
+      for (const os of ['iphone', 'android']) {
+        await page.click('[data-phone-os="' + os + '"]');
+        for (let i = 0; i < 5; i++) {
+          await page.click('.phone-dot[data-phone-step="' + i + '"]');
+          if (['node', 'sub', 'rules'].includes(guide[os][i].show)) await page.waitForSelector('.qr');
+          if (os === 'iphone' && !i) assert.doesNotMatch(await text('#phone-box'), /ntfy/);
+          if (i === 4) await page.getByText(/最近一次连通性测试通过/).waitFor();
+          await shot(os + i);
+        }
+      }
+    }
+  }
+  await nav('notices');
+  await sync({ ...ready, notices: [notice] });
+  await shot('notice');
+  await page.focus('tr.has-detail');
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('tr.detail').count(), 1);
+  await page.keyboard.press('Space');
+  assert.equal(await page.locator('tr.detail').count(), 0);
+  await page.click('[data-filter="alarm"]');
+  await page.click('[data-filter-all]');
+  await page.waitForSelector('.notice');
+  const card = await page.locator('.notice').elementHandle();
+  await sync({ ...ready, notices: [notice] });
+  assert.equal(await card.evaluate(el => el.isConnected), true, 'stable refresh should keep the card');
+  await sync({ ...ready, notices: [notice], clock: { offset: 1000 } });
+  assert.doesNotMatch(await text('#notice-list'), /示例甲/);
+  assert.match(await text('#notice-list'), /示例乙/);
+  const newer = structuredClone(notice);
+  newer.seq = 11;
+  newer.view.blocks[0].table.armies = [5, 6];
+  await sync({ ...ready, notices: [newer] });
+  assert.equal(await page.locator('.notice').count(), 1);
+  assert.match(await text('#notice-list'), /示例甲/);
+  await sync({ ...ready, notices: [{ seq: 12, hidden: true, withdrawn: [6] }] });
+  assert.doesNotMatch(await text('#notice-list'), /示例乙/);
+  await page.click('#clear-notices');
+  await page.waitForSelector('.notice-help');
+  assert.deepEqual(fixture.errors, []);
+  await page.close();
+  console.log(theme, width, 'all pages passed');
+}
+
+async function checkRecovery(browser) {
+  const { page, fixture, shot, sync, nav } = await open(browser, 704, 480, 'light');
+  const text = selector => page.locator(selector).innerText();
+  const toasts = page.locator('#toasts');
+  const resetToast = () => toasts.evaluate(el => el.replaceChildren());
+  const failure = error => ({ status: 400, json: { error } });
+  const ok = result => ({ json: { ok: true, result } });
+  const one = { ...ready, tokens: [ready.tokens[1]] };
+  const mute = { ...one, notice_prefs: { ...prefs, values: { garrison: false } } };
+  await page.waitForSelector('#notice-list [data-action="join_public"]');
+  for (const key of ['chat', 'overview', 'players', 'recommend', 'prefs', 'phone', 'accounts', 'settings', 'diagnostics', 'about', 'notices']) {
+    await nav(key);
+    assert.ok(await page.locator('.main [data-action="join_public"]:visible').count() <= 1, key + ' repeated join');
+    assert.doesNotMatch(await text('.main'), /上报已停止|账号已就绪|连不上游戏/);
+    if (key === 'diagnostics') assert.equal(await page.locator('#send-diag').isVisible(), false);
+    if (key === 'overview') assert.doesNotMatch(await text('.main'), /没有积压|都传上去了/);
+  }
+  let release;
+  fixture.reply = ({ action }) => action === 'join_public' && new Promise(r => { release = r; });
+  await page.click('#notice-list [data-action="join_public"]');
+  await page.getByText('加入中').waitFor();
+  await nav('accounts');
+  await page.click('#add-public button');
+  assert.equal(fixture.actions.filter(k => k === 'join_public').length, 1);
+  release(failure('暂时无法加入，请稍后再试。'));
+  await toasts.getByText(/暂时无法加入/).waitFor();
+  await resetToast();
+  fixture.reply = undefined;
+  await nav('notices');
+  for (const [token, expected] of [
+    [{ state: 'checking' }, /正在检查账号/],
+    [{ state: 'pending', pending: { label: '等原电脑确认', title: '请确认' } }, /等原电脑确认/],
+    [{ state: 'problem', problem: { title: '账号需要处理', text: '请确认' } }, /账号需要处理/],
+    [{ state: 'invalid', removable: true }, /Token 无效/],
+    [{ state: 'offline', error: '网络连接超时' }, /无法确认账号状态/],
+  ]) {
+    await sync({ ...one, tokens: [{ token: 'sta_…1001', ...token }] });
+    assert.match(await text('#notice-list'), expected);
+    assert.doesNotMatch(await text('#notice-list'), /登录游戏，绑定角色|点开有敌军/);
+    assert.equal((await text('#banners')).trim(), '');
+  }
+  await sync({ ...one, capture: { state: 'stopped' } });
+  assert.match(await text('#notice-list'), /开始上报/);
+  await sync({ ...one, capture: { ...one.capture, retrying: true } });
+  assert.match(await text('#notice-list'), /自动重试/);
+  await sync({ ...one, capture: { ...one.capture, lost: true } });
+  assert.match(await text('#notice-list'), /重新抓包/);
+  await sync({ ...one, phone: { ...one.phone, blind: true } });
+  assert.match(await text('#notice-list'), /未读到手机游戏数据/);
+  await sync({ ...one, relogin: { short: '请重登', messages: ['请重新登录游戏。'] } });
+  assert.doesNotMatch(await text('#notice-list'), /点开有敌军/);
+  assert.equal(await text('#relogin-detail'), '请重新登录游戏。');
+  await sync({ ...one, capture: { state: 'error', error: 'dumpcap not found' } });
+  await page.click('#notice-list [data-goto="settings"]');
+  await page.locator('#capture-mode').waitFor();
+  assert.ok(await page.locator('#capture-mode').evaluate(el => el.getBoundingClientRect().bottom < innerHeight));
+  await nav('notices');
+  await sync(mute);
+  await page.click('#notice-list [data-goto="prefs"]');
+  fixture.reply = ({ action }) => action === 'set_notice_pref' && ok({ partial: true });
+  await page.click('.pref .switch');
+  await toasts.getByText(/部分账号未保存成功/).waitFor();
+  await resetToast();
+  await sync(ready);
+  await nav('players');
+  fixture.reply = ({ action }) => action === 'personal' && failure('临时错误，请重试。');
+  await page.fill('[data-psearch] input', '示例');
+  await page.press('[data-psearch] input', 'Enter');
+  await page.waitForSelector('#personal-players .banner');
+  fixture.reply = ({ action }) => action === 'personal' && new Promise(r => { release = r; });
+  await page.click('[data-prefresh]');
+  await page.getByText('正在查询玩家…').waitFor();
+  await page.fill('[data-psearch] input', '下一位');
+  release(ok(personal));
+  await page.waitForSelector('#personal-players .vcard');
+  assert.equal(await page.inputValue('[data-psearch] input'), '下一位');
+  await nav('chat');
+  await sync({ ...ready, chat: { ...ready.chat, state: 'offline', error: '正在自动重连' } });
+  for (const id of ['chat-text', 'chat-emoji-button', 'chat-image-button', 'chat-at-button', 'chat-submit']) {
+    assert.equal(await page.isDisabled('#' + id), true);
+  }
+  await sync(ready);
+  fixture.reply = ({ action }) => action === 'chat_send' && new Promise(r => { release = r; });
+  await page.fill('#chat-text', '第一条');
+  await page.press('#chat-text', 'Enter');
+  await page.getByText('发送中', { exact: true }).waitFor();
+  await page.fill('#chat-text', '第二条');
+  release(ok({}));
+  await page.waitForSelector('#chat-submit:enabled');
+  assert.equal(await page.inputValue('#chat-text'), '第二条');
+  fixture.reply = ({ action }) => action === 'chat_send' && failure('发送失败，请稍后重试');
+  await page.press('#chat-text', 'Enter');
+  await toasts.getByText(/发送失败/).waitFor();
+  assert.equal(await page.inputValue('#chat-text'), '第二条');
+  await resetToast();
+  await nav('phone');
+  await page.click('[data-phone-os="iphone"]');
+  await page.click('[data-phone-role="1002"]');
+  await page.fill('[data-bark-input]', 'example draft');
+  await page.click('[data-phone-role="1001"]');
+  await page.waitForSelector('[data-action="bark_unbind"]');
+  await page.click('[data-phone-role="1002"]');
+  assert.equal(await page.inputValue('[data-bark-input]'), '');
+  fixture.reply = ({ action, part }) => action === 'phone' && part === 'node' && ok({ nodes: [] });
+  await page.click('[data-phone-step="2"]');
+  await page.getByText(/暂时取不到二维码/).waitFor();
+  const attempts = fixture.actions.filter(a => a === 'phone').length;
+  await sync(ready);
+  assert.equal(fixture.actions.filter(a => a === 'phone').length, attempts);
+  fixture.reply = undefined;
+  await page.click('[data-phone-retry]');
+  await page.waitForSelector('.qr');
+  await nav('about');
+  fixture.reply = ({ action }) => action === 'check_update' && ({ status: 502, body: 'bad gateway' });
+  await page.click('#check-update');
+  await page.getByText(/未能确认操作结果/).waitFor();
+  assert.doesNotMatch(await text('#update-state'), /最新版本|502|gateway/);
+  await sync({ ...ready, update: { state: 'ready', version: '2.0.0', auto_restart_at: now + 300, notes: '这是一条测试说明。' } });
+  await page.click('.release-notes summary');
+  await shot('update');
+  await nav('notices');
+  await page.evaluate(() => sessionStorage.setItem('browser', 'true'));
+  await page.reload();
+  await page.waitForSelector('#notice-tools:not(.hidden)');
+  for (const id of ['open-mini', 'desktop-toggle', 'test-desktop']) assert.equal(await page.locator('#' + id).isVisible(), false);
+  assert.deepEqual(fixture.errors, []);
+  await page.close();
+  console.log('failure, retry, draft and fallback checks passed');
+}
+
+(async () => {
+  const browser = await chromium.launch({ executablePath: process.env.ST_UI_BROWSER, headless: true });
+  try {
+    for (const theme of ['light', 'classic']) {
+      for (const [width, height] of [[1036, 622], [704, 480]]) await check(browser, width, height, theme);
+      const mini = await open(browser, 360, 200, theme, '?mini=1');
+      await mini.sync(ready);
+      await mini.shot('mini-empty');
+      assert.equal(await mini.page.locator('.main').evaluate(el => el.clientWidth), 360);
+      await mini.sync({ ...ready, notices: [notice] });
+      await mini.shot('mini');
+      assert.deepEqual(mini.fixture.errors, []);
+      await mini.page.close();
+    }
+    await checkRecovery(browser);
+    const popup = await open(browser, 640, 120, 'light', 'banner');
+    await popup.page.waitForSelector('.banner.in');
+    await popup.shot('popup');
+    await popup.page.locator('.banner').dispatchEvent('pointercancel');
+    assert.equal(await popup.page.locator('.banner.dragging').count(), 0);
+    await popup.page.click('.banner');
+    await popup.page.locator('.banner').waitFor({ state: 'detached' });
+    assert.deepEqual(popup.fixture.errors, []);
+    await popup.page.close();
+  } finally { await browser.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });

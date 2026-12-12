@@ -1,0 +1,128 @@
+/* Shared layout for both themes. Keep the window usable at its minimum size. */
+.sidebar { overflow-y: auto; overflow-x: hidden; }
+.topbar > :first-child { min-width: 90px; }
+.topbar .sub:empty, .account-list:empty, .account-actions:empty { display: none; }
+.top-stats, .topbar .sub, .ov-stat small, .empty { color: var(--muted); }
+.hero-actions, .setup .row-actions { align-items: center; gap: 12px; }
+.hero-actions:empty { display: none; }
+.banner .text, .notice .body, .account-head .who b, .toast, .chat-pinned, .vtitle, .guide-card {
+  min-width: 0; overflow-wrap: anywhere;
+}
+.account-head .who b { flex-wrap: wrap; }
+.notice-list, .mini-list, .account-list { grid-template-columns: minmax(0, 1fr); }
+.notice .title { overflow-wrap: anywhere; }
+.toolbar-right { margin-left: auto; gap: 10px; }
+.toast { max-width: min(420px, 85vw); max-height: 30vh; overflow: auto; }
+.guide-card { max-width: 620px; margin: 12px auto; }
+.guide-card h3 { margin: 0 0 8px; font-size: 17px; font-weight: 600; }
+.guide-card p { margin: 0; color: var(--muted); line-height: 1.7; }
+.guide-card .row-actions { margin-top: 16px; }
+.setup { width: min(100%, 500px); margin: clamp(28px, 13vh, 128px) auto 24px; text-align: center; }
+.setup > i { display: inline-grid; place-items: center; width: 50px; height: 50px; margin-bottom: 12px;
+  border-radius: 50%; color: var(--gold); background: color-mix(in srgb, currentColor 9%, transparent); }
+.setup > i svg { width: 25px; height: 25px; }
+.setup.err > i { color: var(--red); }
+.setup > p, .facts li { text-wrap: balance; }
+.setup > .row-actions { justify-content: center; }
+.setup .btn.primary { min-width: 108px; }
+.setup small { display: block; font-size: 12px; color: var(--muted); margin-top: 20px; }
+.notice-help { margin: 14px auto 0; font-size: 13px; }
+.notice-help summary { color: var(--gold); width: fit-content; margin: auto; padding: 4px; cursor: pointer; }
+.notice-help > div { text-align: left; margin-top: 8px; padding: 14px 18px; border-radius: var(--radius);
+  border: 1px solid var(--line); background: var(--panel); }
+.notice-help p + p { margin-top: 6px; }
+.notice-help .row-actions { margin-top: 10px; }
+.notice-group, .notice .when, .chat-head small, .chat-time, .chat-who { color: var(--muted); }
+.account-problem .row-actions { margin-top: 8px; }
+.notice .body.view .vtable { overflow-x: auto; }
+.notice .body.view .vtable td.cd { padding-inline: 5px; }
+.notice .body.view tr[tabindex]:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
+.settings, .setup, .inline-form { scroll-margin-top: 98px; }
+
+/* Keep guidance, pinned messages and actions reachable even with several warnings. */
+.main:has(#page-chat.active) .banners { max-height: 25%; flex: none; overflow-y: auto; }
+.chat-head, .chat-pinned { flex: none; max-height: max(88px, 18vh); overflow: auto; }
+.chat-head { justify-content: flex-start; padding-block: 8px; }
+.chat-who { min-width: 0; flex-wrap: wrap; display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.chat-who .chip { padding: 2px 10px; }
+.chat-who .chips { flex-wrap: wrap; }
+.chat-pending { max-height: 20vh; overflow-y: auto; padding: 8px; }
+.chat-list .setup { margin-top: clamp(12px, 5vh, 40px); }
+#page-phone.active { overflow-y: auto; }
+#phone-box, #phone-status { flex-shrink: 0; }
+#phone-box { min-height: min-content; }
+.phone-step { flex-shrink: 0; min-height: 280px; }
+.phone-step-nav { padding-top: 10px; margin-top: 10px; }
+.phone-step-text > p { margin-bottom: 8px; line-height: 1.65; }
+.phone-step-text .row-actions { margin-top: 8px; }
+.phone-step-media .qr { max-width: 100%; height: auto; aspect-ratio: 1; }
+.phone-step-text .btn, .account-actions .btn { white-space: normal; overflow-wrap: anywhere; }
+.phone-step-text p { overflow-wrap: anywhere; }
+.phone-bar:empty { display: none; }
+.phone-guide-bar { margin-bottom: 10px; }
+.phone-pics img { height: clamp(110px, 40cqh, 194px); max-width: 100%; object-fit: contain; }
+.phone-pics { margin-block: 12px 4px; }
+.phone-pics .small-note { font-size: 12px; }
+.phone-step-media .phone-links { text-align: center; margin: 6px 0 0 !important; }
+.phone-step-media .phone-links .link { font-size: 13px; }
+.phone-step-text .phone-qr-note { font-size: 12px; margin-block: 8px; }
+.spin.dark { display: inline-block; vertical-align: middle; border-style: solid; border-width: 2px; border-radius: 50%;
+  animation: spin .8s linear infinite; }
+.vsearch input { flex: 1; min-width: 0; max-width: 22em; }
+.vtoolbar .vactions { flex-wrap: wrap; }
+.vsearch { max-width: 100%; }
+.segmented input { display: inline; opacity: 0; width: 1px; height: 1px; margin: 0; position: absolute; }
+.switch input:focus-visible + span, .segmented label:has(input:focus-visible) { outline: 2px solid var(--text); outline-offset: -2px; }
+.link:disabled { color: var(--muted); cursor: default; }
+.nav-item:focus-visible, .btn:focus-visible, .link:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--gold); outline-offset: 2px;
+}
+@media (max-width: 900px) {
+  .sidebar { width: 94px; }
+  #side-state { display: inline; font-size: 12px; }
+  .side-status { padding-inline: 0; text-align: center; }
+  .side-status .dot { margin-right: 4px; }
+  .brand { justify-content: center; }
+  .nav-item span { display: inline; }
+  .nav-item, .nav-item.nav-main { gap: 8px; padding: 8px 4px; font-size: 13px; }
+  .nav-item .badge, .nav-item.nav-main .badge { right: -4px; top: -4px; padding: 0 4px; min-width: 16px; font: 11px/16px sans-serif; }
+  .topbar { gap: 12px; padding-block: 10px; }
+  .topbar .sub { display: none; }
+  .top-stats { gap: 4px 10px; }
+  .hero-text { min-width: 220px; }
+  .vtoolbar { flex-direction: column; }
+  .vfilters { width: 100%; }
+  .chat-head { padding-inline: 16px; }
+  .chat-input { margin-inline: 10px; }
+  .phone-step { padding: 14px; }
+  .phone-step-body { gap: 16px; }
+  .notice .body.view .vtable :is(th, td) { padding-inline: 5px; }
+  .toolbar { gap: 8px; }
+  #filters .chip { padding-inline: 9px; }
+  .phone-guide-bar { gap: 6px; }
+  .phone-guide-bar .btn { padding: 4px 8px; }
+  .phone-guide-bar .muted { font-size: 11px; }
+  .chat-head { gap: 6px 8px; }
+}
+@media (max-height: 650px) {
+  .sidebar { padding-block: 10px; }
+  .sidebar .brand { padding-bottom: 12px; }
+  .sidebar nav { gap: 2px; }
+  .sidebar .nav-item { padding-block: 7px; }
+  .side-status { padding-block: 6px 0; }
+  .chat-input { padding-block: 6px; gap: 4px; margin-bottom: 8px; }
+  .chat-input textarea { height: 40px; }
+  .chat-pinned { max-height: 12vh; }
+}
+@media (max-height: 554px) {
+  .sidebar .brand, .side-status small { display: none; }
+  .setup { margin-top: 32px; }
+  .phone-step { min-height: 262px; }
+  .phone-step-nav { margin-top: 6px; padding-top: 6px; }
+  .phone-step-nav .btn { padding-block: 6px; }
+  .phone-bar { margin-bottom: 8px; }
+  #page-phone.active { padding-block: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .page.active, .dot.run, .toast { animation: none; }
+}

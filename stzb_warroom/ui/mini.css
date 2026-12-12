@@ -1,6 +1,7 @@
 /* The notices alone, in the small window kept above the game (electron/main.js, ?mini=1): the list
    alone (no filter: as much of it as fits), packed tighter; the colours stay those of the theme chosen (app.css / classic.css). */
-body.mini { user-select: none; -webkit-user-select: none; }
+body.mini { display: block; padding: 0; border: 0; user-select: none; -webkit-user-select: none; }
+body.mini .notice-list .empty { margin-top: min(24vh, 100px); }
 body.mini .sidebar, body.mini .topbar, body.mini #banners, body.mini .toolbar { display: none; }
 body.mini .page { padding: 8px 8px 12px; }
 body.mini .page.active { animation: none; }

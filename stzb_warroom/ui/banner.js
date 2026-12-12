@@ -56,6 +56,8 @@ function build(item) {
   card.addEventListener('mouseleave', () => { if (!card.classList.contains('dragging')) arm(card); });
   let start = null;
   card.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    clearTimeout(card.timer);
     start = event.clientY;
     card.setPointerCapture(event.pointerId);
     card.classList.add('dragging');
@@ -63,12 +65,18 @@ function build(item) {
   card.addEventListener('pointermove', (event) => {
     if (start !== null) card.style.setProperty('--drag', `${Math.min(0, event.clientY - start)}px`);
   });
-  card.addEventListener('pointerup', (event) => {
-    if (start === null) return;
-    const moved = event.clientY - start;
+  const endDrag = () => {
     start = null;
     card.classList.remove('dragging');
     card.style.removeProperty('--drag');
+    if (!card.matches(':hover')) arm(card);
+  };
+  card.addEventListener('pointercancel', endDrag);
+  card.addEventListener('lostpointercapture', () => { if (start !== null) endDrag(); });
+  card.addEventListener('pointerup', (event) => {
+    if (start === null) return;
+    const moved = event.clientY - start;
+    endDrag();
     if (Math.abs(moved) < 5) bridge.open();
     if (Math.abs(moved) < 5 || moved < -24) leave(card);  // clicked, or swiped up
   });

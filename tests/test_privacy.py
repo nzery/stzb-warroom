@@ -6,7 +6,8 @@ import socket
 import tempfile
 import threading
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
+from http.client import IncompleteRead
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
@@ -48,9 +49,42 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(privacy.page_content("STZB.NZERY.DEV"), "STZB.NZERY.DEV")
 
     def test_business_message_or_status_only(self):
-        for msg, expected in ((DETAIL, "服务器返回 HTTP 503"), ("请稍后再试", "请稍后再试")):
+        for msg, expected in ((DETAIL, "服务暂时不可用，请稍后再试"), ("请稍后再试", "请稍后再试")):
             with HTTPError("local", 503, DETAIL, {}, io.BytesIO(json.dumps({"error": msg}).encode())) as exc:
                 self.assertEqual(privacy.server_error(exc), expected)
+
+    def test_escaped_addresses_in_notices_prompts_and_diagnostics(self):
+        name = "sample-endpoint" + ".nzery.dev"
+        for addr in (name, "192.0.2.13"):
+            for sep in (".", "%2E", "%252e", "．", "。", "[.]", "&#46;", r"\u002e"):
+                value = "连接失败 " + addr.upper().replace(".", sep) + ":443"
+                with self.subTest(sep=sep), redirect_stderr(io.StringIO()) as messages:
+                    notify.ask_terminal(value, None)
+                    for shown in (messages.getvalue(), notify.render({"title": value}, False),
+                                  privacy.page_content(value), privacy.redact(value)):
+                        self.assertIn("[hidden]", shown)
+                        self.assertNotIn("sample-endpoint", shown.lower())
+                        self.assertNotIn("192", shown)
+        for text in ("运行正常。游戏连接 0。", "https://stzb.nzery.dev/help?q=%66oo", "99.9%  12:03:55"):
+            self.assertEqual(privacy.page_content(text), text)
+
+    def test_errors_do_not_echo_credentials_or_raw_exceptions(self):
+        for value in ("sta_" + "x" * 43, "stj_" + "y" * 22):
+            self.assertNotIn(value, privacy.redact("连接失败 " + value))
+            with HTTPError("local", 401, DETAIL, {}, io.BytesIO(json.dumps({"error": "认证失败 " + value}).encode())) as exc:
+                self.assertEqual(privacy.server_error(exc), "账号验证未通过，请在“账号”页查看状态")
+        with HTTPError("local", 426, DETAIL, {}, io.BytesIO(b'{"error":"upgrade required"}')) as exc:
+            self.assertIn("检查更新", privacy.server_error(exc))
+        self.assertEqual(privacy.redact("sta_…1234"), "sta_…1234")
+
+    def test_incomplete_replies_offer_a_retry_for_join_and_update(self):
+        with patch.object(api, "_find_transport_binary", return_value=None):
+            server = api.Server("https://main.example.test")
+        server.opener.open = Mock(side_effect=IncompleteRead(DETAIL.encode()))
+        for call in (lambda: server.join(None), lambda: update.latest(server.opener.open)):
+            with self.assertRaisesRegex(ValueError, "重试") as caught:
+                call()
+            self.assert_clean(caught.exception)
 
     def test_unknown_helper_errors_are_never_displayed(self):
         with self.assertRaisesRegex(ConnectionError, "^connection failed$"):

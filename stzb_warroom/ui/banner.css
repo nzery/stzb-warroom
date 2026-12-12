@@ -24,3 +24,6 @@ body { font: 14px/1.32 -apple-system, "PingFang SC", "Segoe UI", "Microsoft YaHe
 .banner time { flex: none; color: var(--when); font-size: 12px; }
 .banner p { margin: 1px 0 0; color: var(--text); white-space: pre-line; overflow-wrap: anywhere; }  /* all of it: the server keeps it short */
 .banner p:empty { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .banner, .banner.out { transition: none; }
+}

@@ -29,13 +29,34 @@ def _ipv6(match):
     return "[hidden]"
 
 
-def redact(text):
-    """Remove network addresses before any display, truncation or logging."""
-    text = str(text)
+_ESCAPE = re.compile(r"(?i)%([0-9a-f]{2})")
+_DOT = re.compile(r"(?ai)\\u002e|\\x2e|&#(?:46|x2e);|[．｡]|\[\.\]|(?<=[a-z0-9-])。(?=[a-z0-9-])")
+
+
+def _normalize(text):
+    """Inspect escaped host names too. Never decode controls into a terminal."""
     if "%" in text:
-        # Escaped host separators in older URL diagnostics.
-        text = re.sub(r"(?i)%2e", ".", text)
-        text = re.sub(r"(?i)%3a%2f%2f", "://", text)
+        def decode(match):
+            char = chr(int(match[1], 16))
+            return char if char.isascii() and (char.isalnum() or char in "%-_.:/") else match[0]
+        for _ in range(2):
+            if "%" not in text:
+                break
+            text = _ESCAPE.sub(decode, text)
+    if any(c in text for c in ("\\", "&#", "．", "｡", "。", "[.]")):
+        text = _DOT.sub(".", text)
+    return text
+
+
+def _credentials(text):
+    if "sta_" in text or "stj_" in text:
+        return re.sub(r"(st[aj]_)[A-Za-z0-9_-]{16,}", r"\1***", text)
+    return text
+
+
+def redact(text):
+    """Remove credentials and network addresses before display, truncation or logging."""
+    text = _credentials(_normalize(str(text)))
     if ":" in text:
         text = _URL.sub("[hidden]", text)
         text = _IPV6.sub(_ipv6, text)
@@ -57,16 +78,17 @@ def _service_host(match):
 
 def _display_text(text):
     """Keep public website links in regular page content, including cached chat."""
-    if "." not in text and text.count(":") < 2 and "%" not in text:
-        return text
-    candidate = re.sub(r"(?i)%2e", ".", text) if "%" in text else text
+    original = _normalize(text)
+    candidate = _credentials(original)
+    if "." not in candidate and candidate.count(":") < 2:
+        return candidate if candidate != original else text
     if ".nzery.dev" in candidate.lower():
         candidate = _SERVICE_HOST.sub(_service_host, candidate)
     if candidate.count(".") >= 3:
         candidate = _IPV4.sub("[hidden]", candidate)
     if candidate.count(":") >= 2:
         candidate = _IPV6.sub(_ipv6, candidate)
-    if "[hidden]" not in candidate:
+    if candidate == original:
         return text
     # Do not leave a path, query or credentials attached to a hidden URL.
     return _URL.sub(lambda m: "[hidden]" if "[hidden]" in m[0] else m[0], candidate)
@@ -102,10 +124,12 @@ def network_error(exc):
 
 
 def connection_message(exc):
+    if isinstance(exc, (ValueError, HTTPException)):
+        return "未收到完整回复，请稍后重试"
     detail = network_error(exc)
     return {
         "timed out": "连接服务器超时，请稍后再试",
-        "DNS lookup failed": "网络解析失败，请检查网络后重试",
+        "DNS lookup failed": "无法找到服务器地址，请检查网络后重试",
         "certificate verification failed": "证书验证失败，请检查电脑时间和网络",
         "TLS failed": "无法建立安全连接，请稍后再试",
     }.get(detail, "连不上服务器，请稍后再试")
@@ -117,6 +141,11 @@ def server_error(exc, fallback=None):
         message = json.loads(exc.read() or b"{}").get("error")
     except (OSError, ValueError, AttributeError, HTTPException):
         message = None
-    if isinstance(message, str) and message and redact(message) == message:
-        return message
-    return fallback or f"服务器返回 HTTP {exc.code}"
+    if isinstance(message, str) and re.search(r"[\u3400-\u9fff]", message) and redact(message) == message:
+        return message.strip()
+    return fallback or {
+        401: "账号验证未通过，请在“账号”页查看状态",
+        403: "暂时无法进行此操作，请稍后再试或联系管理员",
+        413: "提交的内容过大，请缩小后重试",
+        426: "请到“关于”页点“检查更新”，更新后再试",
+    }.get(exc.code, "服务暂时不可用，请稍后再试")

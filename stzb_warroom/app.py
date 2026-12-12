@@ -39,7 +39,7 @@ from urllib.parse import urlencode, urlsplit
 from . import __version__, chat, notify, relay, update as updates, upload, vault, winpktmon, winsys
 from .api import client_tokens, invite_code, packaged, site, tokens_in
 from .capture import adapter_report, find_dumpcap
-from .privacy import connection_message, network_error, redact, server_error
+from .privacy import connection_message, network_error, page_content, redact, server_error
 from .runner import run_capture
 
 ACCOUNT_EVERY = 60  # seconds between two looks at the accounts' status
@@ -63,21 +63,27 @@ OUTDATED_CHECK_EVERY = 600
 # A computer clock this far off the game's is told in the log (the countdowns go by the game's anyway).
 CLOCK_TOLD = 2
 BLIND_AFTER = 60  # seconds of the phone's game flowing with no packet captured before the window says so
-ADAPTER_HINT = ("抓不到当前网络的数据，重装 Wireshark 通常没用：如果正在用手机热点或 USB 网卡，请到“设置 → 网络组件”切换为“Windows 内置抓包”；"
-                "其他情况先关掉 VPN 和加速器再点重试，宽带拨号的电脑可改用路由器或光猫拨号，或把“诊断”页的诊断信息发给管理员。")
-HINTS = (  # what a player can do about a capture failure, from its text
-    ("another capture process", "已经有一个程序在上报（可能是另一个窗口），先关掉它。"),
-    ("401", "所有 Token 都无效：到“账号”检查 Token。"),
-    ("pktmon uac cancelled", "未授予管理员权限：点“重试”，在弹出的系统权限提示中点“是”即可开始上报（也可以到“设置”安装 Wireshark 后免弹窗运行）。"),
-    ("pktmon elevate failed: WinError 5", "系统拒绝了管理员权限提升：请右键程序选“以管理员身份运行”，或到“设置”安装 Wireshark（勾选 Npcap）后免弹窗运行。"),
-    ("pktmon", "Windows 内置抓包没能启动：点“重试”并在系统权限提示中点“是”；如果反复失败，可以到“设置”安装 Wireshark。"),
-    ("dumpcap not found", "没有找到可用的抓包组件：当前系统不支持免安装抓包，请到“设置”里安装 Wireshark 或手动选择 dumpcap.exe。"),
-    ("no adapter found", "没有找到正在上网的网卡：确认这台电脑能上网，再点重试。"),
-    ("NPF driver", "Npcap 没有运行：重新安装 Wireshark 并勾选 Npcap，装好后重启电脑再试。"),
-    ("wpcap", "Npcap 没有运行：重新安装 Wireshark 并勾选 Npcap，装好后重启电脑再试。"),
+ADAPTER_HINT = ("当前网卡暂时无法读取。请检查 VPN 或加速器是否影响连接，"
+                "使用手机热点或 USB 网卡时，可到“设置”试用 Windows 内置抓包。")
+HINTS = (
+    ("another process is using", "另一个程序正在上报。请从托盘退出重复运行的程序，再点“重试”。"),
+    ("another capture process", "另一个程序正在上报。请从托盘退出重复运行的程序，再点“重试”。"),
+    ("HTTP 401", "账号验证未通过，请到“账号”页查看哪些账号需要重新加入。"),
+    ("pktmon uac cancelled", "未授予管理员权限。点“重试”，在 Windows 权限提示中选“是”。"),
+    ("pktmon elevate failed: WinError 5", "请联系电脑管理员确认权限，或在“设置”里改用已安装的 Wireshark。"),
+    ("pktmon not found", "当前系统没有可用的 Windows 内置抓包，请到“设置”安装 Wireshark。"),
+    ("pktmon helper timed out", "等待 Windows 内置抓包超时。请先重试，仍不成功时到“设置”切换抓包方式。"),
+    ("pktmon", "Windows 内置抓包未能运行。请先重试，仍不成功时到“设置”切换抓包方式。"),
+    ("dumpcap not found", "请在“设置”里安装 Wireshark。已安装的可以手动选择 dumpcap.exe。"),
+    ("no adapter found", "未找到正在使用的网卡。请确认这台电脑能上网，再点“重试”。"),
+    ("NPF driver", "Npcap 驱动未运行。请先重启电脑，仍不行再重新安装 Wireshark 并勾选 Npcap。"),
+    ("wpcap", "请检查 Wireshark 是否安装了 Npcap，安装后重启电脑。"),
     ("cannot capture on the network adapter", ADAPTER_HINT),
     ("Error opening adapter", ADAPTER_HINT),
-    ("dumpcap", "网络组件没能启动：确认装了 Wireshark 并勾选了 Npcap，装好后重启电脑再试。"),
+    ("dumpcap", "Wireshark 抓包中断。请重试，若反复出现，请在“设置”检查抓包方式和 Npcap 安装。"),
+    ("database or disk is full", "本机存储空间不足。请清理磁盘空间后再重试。"),
+    ("database is locked", "本机数据正被占用，请稍后重试。"),
+    ("Permission denied", "无法访问本机文件，请检查文件夹权限后再重试。"),
 )
 
 
@@ -262,7 +268,9 @@ class App:
                 "version": self.version, "app_version": __version__, "site": site(),
                 "relogin": {"short": relogins[0][1] if relogins else "",
                             "messages": [msg for _, _, messages in relogins for msg in messages]},
-                "capture": dict(self.capture, lost=bool(uploader and uploader.lost_after_move())), "stats": stats,
+                "capture": dict(self.capture, lost=bool(uploader and uploader.lost_after_move()),
+                                retrying=bool(uploader and uploader.failures + uploader.unanswered >= 2)),
+                "stats": stats,
                 "tokens": [self._account(token) for token in self.tokens],
                 "hints": [dict(hint, token=mask(token)) for token, hint in self.hints.items()],
                 "notices": [n for n in self.notices if n["seq"] > notices_after],
@@ -580,12 +588,14 @@ class App:
         try:
             new = tokens_in(text) or client_tokens(text)
         except SystemExit:
-            raise ValueError("请粘贴管理员发给你的 Token（sta_ 开头）")
+            raise ValueError("请粘贴已有的 Token 或邀请码。首次使用可直接点“一键加入”。")
         bad = [token for token in new if not token.startswith("sta_") or len(token) != 47]
         if bad:
-            raise ValueError("Token 应该是 sta_ 开头的 47 个字符，请检查有没有复制完整")
+            raise ValueError("没有识别到完整的 Token 或邀请码，请重新复制。首次使用可直接点“一键加入”。")
         with self.lock:
             added = [token for token in new if token not in self.tokens]
+            if not added:
+                return {"existing": True}
             self.tokens = list(dict.fromkeys(self.tokens + new))
             self._save_tokens()
             if self._chosen_prefs() is not None and added:  # given this computer's settings
@@ -613,7 +623,7 @@ class App:
         with self.lock:
             token = self._token(index)
             if not self.removable(token):
-                raise ValueError("这个账号已认领角色，不能删除；有问题请联系管理员")
+                raise ValueError("这个账号暂时不能删除，请在“账号”页查看当前状态。")
             stop = self.other_computer(token)
         if stop:
             # Its key stops on the server as well: nobody using this computer later can use the account.
@@ -713,6 +723,8 @@ class App:
                 continue
             try:
                 value = self.server.json("/v1/client/status", token, timeout=20)
+                if not isinstance(value, dict) or not isinstance(value.get("approved"), bool):
+                    raise ValueError("invalid account status")
                 # A problem the server names comes first (a role another token holds, another
                 # NetEase account): the game's data is not uploaded.
                 state = "problem" if value.get("problem") else (
@@ -721,9 +733,9 @@ class App:
                 value = dict(value, state=state)
             except HTTPError as exc:
                 value = {"state": "invalid", "checked": time.monotonic()} if exc.code == 401 else dict(
-                    self.accounts.get(token) or {}, state="offline", error=f"HTTP {exc.code}")
+                    self.accounts.get(token) or {}, state="offline", error=server_error(exc))
             except (OSError, ValueError) as exc:
-                value = dict(self.accounts.get(token) or {}, state="offline", error=network_error(exc))
+                value = dict(self.accounts.get(token) or {}, state="offline", error=connection_message(exc))
             with self.lock:
                 if token in self.tokens:
                     # A new device of this account asks whether it is the player's (server/rejoin.py):
@@ -781,12 +793,12 @@ class App:
             value = self.server.json(PREFS, token, body, timeout=20)
         except HTTPError as exc:
             if exc.code == 404:
-                raise ValueError("服务器还不支持通知设置")
+                raise ValueError("暂时无法读取提醒设置，请稍后重试")
             raise ValueError(server_error(exc)) from None
         except OSError as exc:
             raise ValueError(connection_message(exc)) from None
         if not isinstance(value, dict) or not isinstance(value.get("values"), dict):
-            raise ValueError("服务器的回复不对")
+            raise ValueError("未能确认提醒设置，请稍后重新读取")
         return value
 
     def sync_notice_prefs(self):
@@ -827,10 +839,12 @@ class App:
                     self._write_settings()
             self.notice_prefs["error"] = "；".join(errors) or None
 
-    def set_notice_pref(self, key, value):
+    def set_notice_pref(self, key, value, *, report=False):
         """The player changed one setting: saved here and given to every token."""
         with self.prefs_lock:
             values = self._set_notice_pref(key, value)
+            if report:
+                values = {"values": values, "partial": bool(self.notice_prefs.get("error"))}
         self.touch()
         return values
 
@@ -867,9 +881,13 @@ class App:
                                   method=method) as response:
                 value = json.load(response)
         except HTTPError as exc:
-            raise ValueError(server_error(exc)) from None
+            fallback = "请在 Bark 的服务器列表重新复制地址和 Key，再粘贴到这里。" if (
+                exc.code == 400 and isinstance(body, dict) and "address" in body) else None
+            raise ValueError(server_error(exc, fallback)) from None
         except OSError as exc:
             raise ValueError(connection_message(exc)) from None
+        if not isinstance(value, dict) or not isinstance(value.get("bound"), bool):
+            raise ValueError("未能确认手机推送状态，请重新打开“手机”页查看。")
         with self.lock:
             if token in self.accounts:
                 self.accounts[token]["bark"] = value
@@ -948,7 +966,7 @@ class App:
             if exc.code == 404:
                 raise ValueError("服务器还不支持这个页面")
             if exc.code == 403:
-                raise ValueError("这个账号还没登录认领角色，请先在电脑上登录一次游戏")
+                raise ValueError("当前账号无法查看所选角色，请在“账号”页核对绑定。若还没登录，请先在电脑上登录游戏。")
             raise ValueError(server_error(exc)) from None
         except OSError as exc:
             raise ValueError(connection_message(exc)) from None
@@ -1001,7 +1019,7 @@ class App:
             raise ValueError("服务器的回复不对")
         data = base64.b64decode(value["xlsx"])
         name = "".join("_" if ch in '\\/:*?"<>|' or ord(ch) < 32 else ch
-                       for ch in str(value.get("filename") or self.EXPORTS[kind]))[:120]
+                       for ch in page_content(str(value.get("filename") or self.EXPORTS[kind])))[:120]
         if not name.lower().endswith(".xlsx"):
             name += ".xlsx"
         initial_dir = self._export_initial_dir()
@@ -1015,7 +1033,8 @@ class App:
                 number += 1
                 path = initial_dir / f"{stem} ({number}).xlsx"
         except OSError as exc:
-            raise ValueError(f"无法打开保存对话框：{exc}")
+            self.log(f"无法打开保存对话框：{network_error(exc)}", "warn")
+            raise ValueError("无法选择保存位置，请重试。仍有问题时请在“诊断”页查看日志。") from None
         else:
             if not chosen:
                 return {"cancelled": True}
@@ -1025,7 +1044,8 @@ class App:
         try:
             path.write_bytes(data)
         except OSError as exc:
-            raise ValueError(f"保存失败：{exc}")
+            self.log(f"导出时保存失败：{network_error(exc)}", "warn")
+            raise ValueError("保存失败。请关闭已打开的同名文件，检查磁盘空间或换个文件夹再试。") from None
         try:
             if not path.parent.resolve().is_relative_to(self.state_dir.resolve()):
                 with self.lock:
@@ -1058,8 +1078,8 @@ class App:
             elapsed, host = choose(candidates(value))
             value = self._phone_ask(PHONE + "?" + urlencode({"only": only, "node": host}), token, False, 15)
             value["selection"] = {"ms": round(elapsed * 1000)}
-        if reset:
-            self.log("已重置手机节点：旧的二维码 30 秒内失效，手机要重新扫码")
+        if reset and not value.get("problem"):
+            self.log("已重置手机配置，请在手机上重新扫码")
         if reset or only in {"node", "sub"}:
             self._wake_exits()
         # Only QR images and opaque handles go to the page. A reset or account
@@ -1481,7 +1501,7 @@ class App:
             return
         if session is None:
             if no_tokens:
-                raise ValueError("先到“账号”添加 Token")
+                raise ValueError("请先到“账号”页点“一键加入”")
             self.touch()
             return
         notify.start(self.server, session["tokens"], self.state_dir, stop, prompt_for=self.prompt_for,
@@ -1558,7 +1578,7 @@ class App:
                                     hint=hint(error) if error else None, since=None, reusing=False)
         if error:
             self.log("上报停止：" + error, "error")
-            if "401" in error:
+            if "HTTP 401" in error:
                 self.poke.set()
         else:
             self.log("已停止上报")
@@ -1911,19 +1931,17 @@ class App:
         with self.lock:
             tokens = list(self.tokens)
         if not tokens:
-            raise ValueError("还没有 Token，发不了：请复制诊断信息，粘贴发给管理员")
+            raise ValueError("还没有 Token，请用“复制诊断信息”私下发给管理员")
         text = self.diagnostics(reason=reason or "用户手动发送")
         if len(text) > DIAGNOSTICS_MAX:
             text = text[:DIAGNOSTICS_MAX]
-        status = None
         for token in tokens:
             try:
                 value = self.server.json(DIAGNOSTICS, token, {"text": text}, timeout=30)
             except HTTPError as exc:
-                status = exc.code
                 if exc.code == 401:
                     continue
-                fallback = f"发送失败（HTTP {exc.code}），请复制诊断信息，粘贴发给管理员"
+                fallback = "诊断未能发送，请用“复制诊断信息”私下发给管理员"
                 raise ValueError(server_error(exc, fallback)) from None
             except OSError as exc:
                 raise ValueError(f"{connection_message(exc)}。请复制诊断信息，粘贴发给管理员") from None
@@ -1931,7 +1949,7 @@ class App:
                 raise ValueError("服务器的回复不对，请复制诊断信息，粘贴发给管理员")
             self.log(f"诊断信息已发送给管理员（编号 {value['id']}）")
             return {"id": value["id"]}
-        raise ValueError(f"所有 Token 都无效（HTTP {status}）：请复制诊断信息，粘贴发给管理员")
+        raise ValueError("暂无可用的账号，请用“复制诊断信息”私下发给管理员")
 
     # background work ----------------------------------------------------------------
 

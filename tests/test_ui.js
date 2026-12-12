@@ -165,7 +165,7 @@ async function main() {
   phone = at(4);
   assert.ok(phone.includes('第 5 / 5 步') && phone.includes('invisible" data-phone-step="5"'), 'the last step: no next (its place kept)');
   assert.ok(check({ checked: null, check_ok: false, game: null, misrouted: 0 }).includes('还没看到手机连上来'));
-  assert.ok(check({ checked: 30, check_ok: true, game: null, misrouted: 0 }).includes('✓ 手机已连上：连通性测试通过'));
+  assert.ok(check({ checked: 30, check_ok: true, game: null, misrouted: 0 }).includes('✓ 手机已连上，最近一次连通性测试通过'));
   assert.ok(check({ checked: 30, check_ok: false, game: null, misrouted: 0 }).includes('这台电脑没连上中转'));
   assert.ok(check({ checked: 30, check_ok: true, game: null, misrouted: 9 }).includes('规则没生效'), 'misrouted wins over a passed test');
   assert.ok(check({ checked: null, check_ok: false, game: 40, misrouted: 0 }).includes('最近有游戏连接经过中转'));
@@ -236,11 +236,12 @@ async function main() {
   assert.ok(!(nodes.get('banners')?.innerHTML || '').includes('账号已就绪'), 'do not show ready-to-login banner while waiting for UAC');
   vm.runInContext(`S.data.capture = { state: 'error', backend: 'pktmon', error: 'pktmon uac cancelled: administrator permission was declined', hint: '未授予管理员权限' };
     renderBanners(S.data); renderNotices();`, context);
-  assert.ok(nodes.get('notice-list').innerHTML.includes('需要允许一次系统权限') && !nodes.get('notice-list').innerHTML.includes('最后一步：登录一次游戏'));
+  assert.ok(nodes.get('notice-list').innerHTML.includes('未获得 Windows 权限') && nodes.get('notice-list').innerHTML.includes('data-action="start"'));
+  assert.ok(!nodes.get('banners').innerHTML.includes('未授予管理员权限'), 'only one recovery action for UAC');
   assert.ok(!(nodes.get('banners')?.innerHTML || '').includes('账号已就绪'), 'do not contradict UAC error with ready-to-login banner');
   vm.runInContext(`S.data.capture = { state: 'running', backend: 'pktmon', since: 1 };
     renderBanners(S.data); renderNotices(); renderAccounts(S.data);`, context);
-  assert.ok(nodes.get('notice-list').innerHTML.includes('最后一步：登录一次游戏'));
+  assert.ok(nodes.get('notice-list').innerHTML.includes('登录游戏，绑定角色'));
   assert.ok(nodes.get('account-list').innerHTML.includes('新账号（待登录游戏）'));
   vm.runInContext(`S.data.tokens = savedTokens; S.data.phone = { running: true, waiting: false, exits: [] }; S.phone.key = null; S.page = 'overview'; watchPhone(false);`, context);
   vm.runInContext(`S.phone = { role: 7, problem: '还没审核通过' }; renderPhone(S.data);`, context);
@@ -284,7 +285,7 @@ async function main() {
     replies[0].resolve({ problem: null, nodes: [{ link: 'old', qr: '' }] });
     await read;
     assert.strictEqual(vm.runInContext('S.phone.parts?.node', context), undefined);
-    assert.strictEqual(vm.runInContext('S.phone.progress', context), '已更换钥匙，正在读取新二维码…');
+    assert.strictEqual(vm.runInContext('S.phone.progress', context), '已重置，正在读取新二维码…');
     replies[2].resolve({ nodes: [{ copy: 'selected', qr: '' }], selection: { host: 'one.example', ms: 42 } });
     await reset;
     assert.ok(vm.runInContext('S.phone.feedback.text', context).includes('重新导入'));
@@ -489,7 +490,7 @@ async function main() {
       settings: { dumpcap: null, pktmon: true, capture_mode: 'pktmon' }, capture: { state: 'running', backend: 'pktmon' }, stats: { connections: 1 } });`, context);
   assert.ok(nodes.get('capture-mode').textContent.includes('Windows 内置抓包'));
   assert.equal(nodes.get('set-capture-backend').classList.contains('hidden'), false);
-  assert.ok(nodes.get('autostart-desc').textContent.includes('内置抓包'));
+  assert.ok(nodes.get('autostart-desc').textContent.includes('仅 Windows 整合包'));
   assert.ok(nodes.get('dumpcap-path').textContent.includes('无需安装'));
   assert.ok(nodes.get('checks').innerHTML.includes('Windows 内置抓包'));
   vm.runInContext(`renderSettings({ server: 'https://api.example', settings: { autostart: false, autostart_available: false,
@@ -607,11 +608,12 @@ async function main() {
       hints: [],
       tokens: [{ token: 'sta_…3333', state: 'invalid', removable: true }],
     };
-    renderBanners(invData); renderAccounts(invData);
+    renderBanners(invData); renderAccounts(invData); renderOverview(invData);
   `, context);
   const invBanner = nodes.get('banners').innerHTML;
   const invCard = nodes.get('account-list').innerHTML;
-  assert.ok(invBanner.includes('删除') && invBanner.includes('一键加入') && !invBanner.includes('管理员'), invBanner);
+  assert.equal(invBanner, '', 'the overview already offers the account fix');
+  assert.ok(nodes.get('hero-desc').textContent.includes('删除') && nodes.get('hero-desc').textContent.includes('一键加入'));
   assert.ok(invCard.includes('删除账号') && invCard.includes('一键加入') && !invCard.includes('管理员'), invCard);
   // dynamic notices visibility: notices_enabled=false hides notices/prefs nav & overview card, redirects off notices/prefs,
   // hides per-account local_notify switch, and shows notice_banner; re-enabling restores nav & overview card
@@ -734,7 +736,7 @@ async function main() {
   `, context);
   assert.equal(vm.runInContext('S.chat.messages.length', context), 0);
   assert.equal(panel.hidden, true);
-  // empty notices ready state: no phone/prefs buttons, shows desktop FAQ guidance
+  // The ready state keeps help collapsed, with no phone setup or settings wall.
   vm.runInContext(`
     S.notices = [];
     S.filter = 'all';
@@ -743,7 +745,8 @@ async function main() {
   `, context);
   const emptyReadyHtml = nodes.get('notice-list').innerHTML;
   assert.ok(emptyReadyHtml.includes('无需配置手机'), emptyReadyHtml);
-  assert.ok(emptyReadyHtml.includes('电脑端常见问题'), emptyReadyHtml);
+  assert.ok(emptyReadyHtml.includes('暂无通知') && emptyReadyHtml.includes('<details class="notice-help">'), emptyReadyHtml);
+  assert.ok(!emptyReadyHtml.includes('guide-faq') && !emptyReadyHtml.includes('已经就绪'));
   assert.equal(emptyReadyHtml.includes('data-goto="phone"'), false, 'empty notice card must not show phone setup button');
   assert.equal(emptyReadyHtml.includes('data-goto="prefs"'), false, 'empty notice card must not show prefs button');
   console.log('UI startup and refresh regression checks passed');

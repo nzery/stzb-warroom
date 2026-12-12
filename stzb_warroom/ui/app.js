@@ -50,7 +50,12 @@ const store = {
     if (JSON.stringify(saved[key]) === JSON.stringify(value)) return;
     saved[key] = value;
     fetch('/api/action', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'set_ui', key, value }) }).catch(() => {});
+      body: JSON.stringify({ action: 'set_ui', key, value }) })
+      .then((reply) => { if (!reply.ok) throw new Error(); }).catch(() => {
+        if (['sound', 'desktop', 'theme', 'hiddenBefore'].includes(key)) {
+          toast('未能确认这次更改已保存，重开窗口后请检查设置。', true);
+        }
+      });
   },
 };
 
@@ -67,26 +72,26 @@ setTheme(store.get('theme', 'light'));
 
 const PAGES = {
   overview: ['概览', '运行状态与快捷入口'],
-  notices: ['通知', '点开地块和收到敌袭时自动弹出阵容与推荐'],
+  notices: ['通知', ''],
   chat: ['群聊', '大家都在这里交流，有问题随时问'],
-  players: ['查询', '搜玩家名字，看他的主城坐标和主力队伍'],
-  recommend: ['推荐', ''],
+  players: ['查询', '按名字查本赛季的玩家和队伍'],
+  recommend: ['推荐', '根据所选角色的武将和战法查看配队建议'],
   prefs: ['提醒设置', '自定义要收哪些通知和手机推送'],
   phone: ['手机', '配置推送软件与连接软件，用手机玩游戏并收通知'],
-  accounts: ['账号', '管理你的游戏账号'],
+  accounts: ['账号', '查看已绑定角色，管理电脑和本机通知'],
   settings: ['设置', '外观、运行方式与网络组件'],
   diagnostics: ['诊断', '检查运行环境，查看运行日志'],
   about: ['关于', ''],
 };
 const ACCOUNT_STATES = {
-  ok: ['正常', 'ok'], pending: ['等待确认', 'warn'], no_role: ['还没登录过游戏', 'warn'],
-  problem: ['数据没有上传', 'err'],
-  invalid: ['Token 无效', 'err'], offline: ['连不上服务器', ''], checking: ['检查中', ''],
+  ok: ['正常', 'ok'], pending: ['等待确认', 'warn'], no_role: ['等待游戏登录', 'warn'],
+  problem: ['需要处理', 'err'],
+  invalid: ['Token 无效', 'err'], offline: ['暂时无法检查', 'warn'], checking: ['检查中', ''],
 };
 // What the server says an invited account waits for comes first (a public domain's account is
 // approved by its first login, nobody approves it).
 const accountState = (a) => (a.state === 'pending' && a.pending
-  ? [a.pending.label || '等待核验', 'warn'] : ACCOUNT_STATES[a.state] || ['', '']);
+  ? [a.pending.label || '等待核验', 'warn'] : ACCOUNT_STATES[a.state] || ACCOUNT_STATES.checking);
 const isNeedLogin = (a) => a.state === 'no_role' || (a.state === 'pending' && a.pending?.label === '还没登录游戏');
 const accountDisplay = (a) => (a.role ? roleName(a.role.label) : (a.name && a.name !== '邀请加入' ? a.name : a.token));
 function expireCountdownText(expiresAt) {
@@ -96,7 +101,11 @@ function expireCountdownText(expiresAt) {
   const dur = h > 0 ? `${h} 小时${m ? ` ${m} 分钟` : ''}` : m > 0 ? `${m} 分钟` : '不到 1 分钟';
   return `未登录游戏将在 ${dur} 后自动失效，倒计时结束后即可删除`;
 }
-const LOGIN_STEPS = '直接登录游戏即可（如果已在游戏里，彻底退出重登一次）';
+const LOGIN_STEPS = '保持助手开启，在这台电脑上登录《率土之滨》。已在游戏里，请退出游戏再登录一次。';
+const SHARING = '同赛季的成员能看到你上传的战报，敌情通知仅自己可见。';
+const hasRole = (a) => a.state === 'ok' && Boolean(a.role);
+const canNotify = (a) => hasRole(a) && a.features?.notices !== false;
+const showLocal = (a) => canNotify(a) && a.local_notify !== false;
 
 const S = {
   data: null, tapped: null, nextFlip: Infinity, page: 'notices', filter: 'all', notices: [], logs: [], n: 0, l: 0,
@@ -133,17 +142,25 @@ const gameNow = () => Date.now() / 1000 + S.clock;
 
 // ---------------------------------------------------------------- server
 
+// /api/action is the window's local connection. A lost reply does not establish
+// that a write failed, so never automatically repeat it or declare success.
 async function act(action, extra = {}, { quiet = false } = {}) {
+  let message = '窗口暂时连不上本机程序，请等连接恢复后确认操作结果。';
   try {
     const response = await fetch('/api/action', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ...extra }),
     });
-    const value = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(value.error || `HTTP ${response.status}`);
+    const value = await response.json().catch(() => null);
+    if (!response.ok || value?.ok !== true) {
+      if (response.status === 403) message = '窗口连接已失效，请双击 stzb-warroom.exe 重新打开。';
+      else if (typeof value?.error === 'string' && /[\u3400-\u9fff]/.test(value.error)) message = value.error;
+      else message = '未能确认操作结果，请先查看当前状态。若反复出现，请到“诊断”页查看。';
+      throw new Error(message);
+    }
     return value.result;
-  } catch (error) {
-    if (!quiet) toast(error.message || String(error), true);
-    throw error;
+  } catch {
+    if (!quiet) toast(message, true);
+    throw new Error(message);
   } finally {
     schedule();
   }
@@ -154,14 +171,17 @@ function schedule() {
   if (!timer) timer = setTimeout(() => { timer = null; refresh(); }, 60);
 }
 
-let refreshing = false;
+let refreshing = false, missedStates = 0;
 async function refresh() {
   if (refreshing) return;
   refreshing = true;
   try {
-    const response = await fetch(`/api/state?n=${S.n}&l=${S.l}&c=${S.chat.c}`);
+    const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined;
+    const response = await fetch(`/api/state?n=${S.n}&l=${S.l}&c=${S.chat.c}`, { signal });
     if (!response.ok) throw new Error(response.status);
     const data = await response.json();
+    missedStates = 0;
+    $('gone').classList.add('hidden');
     S.clock = data.clock?.offset || 0;
     for (const notice of data.notices) {
       if (!live(notice)) continue;
@@ -179,7 +199,7 @@ async function refresh() {
     S.loaded = true;
     render();
   } catch {
-    /* the events stream reports a program that is gone */
+    if (++missedStates >= 3) $('gone').classList.remove('hidden');
   } finally {
     refreshing = false;
   }
@@ -193,12 +213,7 @@ window.addEventListener('pagehide', () => {
 
 function connect() {
   const events = new EventSource('/api/events?page=' + PAGE);
-  let failures = 0;
-  events.addEventListener('change', () => { failures = 0; $('gone').classList.add('hidden'); schedule(); });
-  events.onerror = () => {
-    failures += 1;
-    if (failures >= 3) $('gone').classList.remove('hidden');
-  };
+  events.addEventListener('change', schedule);
   setInterval(refresh, 1000);  // times shown ("3 分钟前") and stats move without events
 }
 
@@ -231,11 +246,14 @@ function duration(seconds) {
 }
 const roleName = (label) => String(label || '').split(' · ')[0];
 function toast(text, error = false) {
+  const stack = $('toasts');
+  if (stack.lastElementChild?.textContent === text) return;
+  if (stack.childElementCount >= 3) stack.firstElementChild.remove();
   const node = document.createElement('div');
   node.className = 'toast' + (error ? ' error' : '');
   node.textContent = text;
-  $('toasts').append(node);
-  setTimeout(() => node.remove(), error ? 6000 : 3000);
+  stack.append(node);
+  setTimeout(() => node.remove(), error ? 8000 : Math.min(8000, 3000 + text.length * 50));
 }
 function setBusy(button, busy, label) {
   if (!button) return;
@@ -296,6 +314,7 @@ function render() {
   const d = S.data;
   if (!d) return;
   if (MINI && !noticesEnabled(d)) {
+    noticeDrawn = null;
     $('notice-list').innerHTML = `<div class="card empty">${esc(d.notice_banner || '当前暂未开启通知')}</div>`;
     if (typeof window.close === 'function') window.close();
     return;
@@ -303,68 +322,111 @@ function render() {
   if (!MINI && !noticesEnabled(d) && (S.page === 'notices' || S.page === 'prefs' || S.page === 'phone')) {
     return show(defaultPage(d));
   }
-  renderChrome(d);
-  renderBanners(d);
-  renderOverview(d);
-  if (S.page === 'notices') renderNotices();
-  renderAccounts(d);
-  renderPrefs(d);
+  const gone = withdrawnArmies();
+  const visible = visibleNotices(gone);
+  if (MINI) { renderRelogin(d); renderNotices(visible, gone); return; }
+  renderChrome(d, visible);
+  renderBanners(d, visible);
+  if (S.page === 'overview') renderOverview(d, visible);
+  if (S.page === 'notices') renderNotices(visible, gone);
+  if (S.page === 'accounts') renderAccounts(d);
+  if (S.page === 'prefs') renderPrefs(d);
   if (PERSONAL.has(S.page)) {
     // Opened before the accounts were known, or its selected role changed: read it now.
     const view = S.personal[S.page], choice = personalRoleChoice();
-    if (choice && personalAsked(view) && !view.loading && !view.error && view.role !== choice.roleId) loadPersonal(S.page);
+    if (choice && personalAsked(view) && !view.loading && view.role !== choice.roleId) loadPersonal(S.page);
     else renderPersonal(S.page);
   }
   if (S.page === 'phone') renderPhone(d);
   if (S.page === 'chat') renderChat(d);
-  renderSettings(d);
-  renderChecks(d);
+  if (S.page === 'settings') renderSettings(d);
+  if (S.page === 'diagnostics') renderChecks(d);
+  if (S.page !== 'about') return;
   $('about-version').textContent = d.app_version;
   $('site-link').classList.toggle('hidden', !d.site);
   if (d.site) $('site-link').href = d.site;
-  $('update-state').textContent = d.update ? UPDATE_STATE[d.update.state](d.update.version) : '';
+  $('update-state').textContent = d.update ? UPDATE_STATE[d.update.state]?.(d.update.version) || ''
+    : d.load_failed ? '上次更新未能启动，当前仍在使用原版本。' : S.updateMessage || '';
 }
 
+const goButton = (page, text) => page === S.page ? '' : `<button type="button" class="btn ghost small" data-goto="${page}">${esc(text)}</button>`;
+const runButton = (action, text) => `<button type="button" class="btn primary" data-action="${action}">${esc(text)}</button>`;
+const accountButton = () => goButton('accounts', '查看账号');
+const manualButton = () => '<button type="button" class="link" data-manual="1">已有 Token 或邀请码</button>';
+
+function joinHint(d) {
+  if (d.settings?.capture_mode === 'pktmon') return '加入后如弹出 Windows 权限提示，请点“是”。';
+  if (d.settings?.capture_mode === 'none') return '加入后请先到“设置”检查网络组件，再登录游戏。';
+  return '加入后，保持助手开启，在这台电脑上登录游戏。';
+}
+
+// The status of the local program is independent of account checks and the
+// last uploaded battle report. Use the same explanation and fix at each entry.
 function captureView(d) {
-  const c = d.capture;
-  if (!d.tokens.length) return { cls: 'idle', icon: 'user', title: '还没有添加账号', desc: '点“一键加入”，再登录游戏就能用。', dot: '', side: '未开始' };
+  const c = d.capture || {};
+  if (!d.tokens.length) return { cls: 'idle', icon: 'user', title: '先加入，再登录游戏', desc: joinHint(d),
+    dot: '', side: '未加入', actions: runButton('join_public', '一键加入') + manualButton() };
+  if (d.tokens.every((a) => a.state === 'invalid')) return { cls: 'err', icon: 'alert', title: '账号凭据已失效',
+    desc: '请在“账号”页删除标有“Token 无效”的账号，再点“一键加入”。', dot: 'err', side: '账号失效', actions: accountButton() };
+  const wait = (title, desc, side, actions = '', icon = 'clock') => ({ cls: 'wait', icon, title, desc, dot: 'wait', side, actions });
   switch (c.state) {
-    case 'running': if (d.phone?.blind) return { cls: 'wait', icon: 'alert', title: '手机的游戏数据没有抓到', desc: '手机正在经这台电脑玩游戏，但电脑没抓到数据，战报不会上传。点“重新抓包”试试；开着 VPN 或代理的话先关掉。', dot: 'wait', side: '没抓到数据' };
-      if (c.lost) return { cls: 'wait', icon: 'alert', title: '换网络后没抓到游戏数据', desc: '电脑刚换了网络，之后没再抓到游戏数据，通知和战报都会中断。还在玩的话点“重新抓包”；没在玩可以不管，这条提示过几分钟会消失。', dot: 'wait', side: '没抓到数据' };
-      return { cls: '', icon: 'wave', title: '正在上报', desc: `已运行 ${duration(Date.now() / 1000 - c.since)}。正常玩游戏就行，窗口可以直接最小化。`, dot: 'run', side: '上报中' };
-    case 'starting': return { cls: 'wait', icon: 'clock', title: '正在启动…',
-      desc: c.backend === 'pktmon' && !c.reusing ? '正在启动 Windows 内置抓包… 如果系统弹出权限提示，请点“是”。' : '正在启动网络组件。',
-      dot: 'wait', side: '启动中' };
-    case 'stopping': return { cls: 'wait', icon: 'clock', title: '正在停止…', desc: '正在把没上传完的数据保存好。', dot: 'wait', side: '停止中' };
-    case 'error': return { cls: 'err', icon: 'alert', title: '上报已停止', desc: c.hint || c.error || '', dot: 'err', side: '出错' };
-    default: return { cls: 'idle', icon: 'pause', title: '上报没有运行', desc: '点“开始上报”启动。没有运行时游戏数据不会上传。', dot: '', side: '未运行' };
+    case 'running':
+      if (d.phone?.blind) return wait('未读到手机游戏数据', '手机连接已通过这台电脑，但还没读到游戏数据。请重新抓包，再登录游戏。', '未读到数据', runButton('restart_capture', '重新抓包'), 'alert');
+      if (c.lost) return wait('换网后暂未看到游戏连接', '如果还在玩，请重新抓包再登录游戏。已退出游戏可以忽略。', '等待连接', runButton('restart_capture', '重新抓包'), 'alert');
+      if (c.retrying) return wait('上传暂时中断', '程序正在自动重试，通知可能延迟。请检查这台电脑的网络。', '上传重试中', goButton('diagnostics', '查看诊断'), 'refresh');
+      return { cls: '', icon: 'wave', title: '上报已启动', desc: d.stats?.connections
+        ? `已运行 ${duration(Date.now() / 1000 - c.since)}，最近检测到游戏连接。`
+        : '暂未看到游戏连接。没在玩时为 0 很正常，玩游戏时请保持助手开启。', dot: 'run', side: d.stats?.connections ? '上报中' : '等待游戏' };
+    case 'starting': return wait('正在启动上报', c.backend === 'pktmon' && !c.reusing
+      ? '如果出现 Windows 权限确认框，请点“是”。' : '正在准备网络组件，请稍候。', '启动中');
+    case 'stopping': return wait('正在停止上报', '正在保存还没上传的数据，请稍候。', '停止中');
+    case 'error': {
+      const error = c.error || '';
+      const missing = error.includes('dumpcap not found');
+      const denied = error.includes('pktmon uac cancelled');
+      const blocked = error.includes('pktmon elevate failed: WinError 5');
+      const account = error.includes('HTTP 401');
+      const title = denied ? '未获得 Windows 权限' : blocked ? 'Windows 拒绝了权限请求' : missing ? '未找到可用的网络组件' : '上报已停止';
+      const desc = missing && d.settings?.pktmon ? '请在“设置”里切换到 Windows 内置抓包，或重新选择 Wireshark。'
+        : c.hint || '请先重试。若仍无法启动，请在“诊断”页查看检查结果。';
+      const actions = account ? accountButton() : missing || blocked ? goButton('settings', '检查网络组件')
+        : runButton('start', '重试') + (error.includes('pktmon') || error.includes('dumpcap')
+          ? goButton('settings', '网络设置') : goButton('diagnostics', '查看诊断'));
+      return { cls: 'err', icon: 'alert', title, desc, dot: 'err', side: '上报停止', actions };
+    }
+    default: return { cls: 'idle', icon: 'pause', title: '上报未启动', desc: '开始上报后，再在这台电脑上登录游戏。', dot: '', side: '未运行', actions: runButton('start', '开始上报') };
   }
 }
 
-function renderChrome(d) {
-  const view = captureView(d);
-  $('side-dot').className = 'dot ' + view.dot;
-  $('side-state').textContent = view.side;
-  $('side-detail').textContent = `版本 ${d.app_version}`;
-  const s = d.stats;
-  $('m-uploaded').textContent = count(s.uploaded);
-  $('m-pending').textContent = count(s.pending);
-  $('m-last').textContent = s.uploaded_at ? ago(s.uploaded_at) : '-';
-  $('m-last-at').title = s.uploaded_at ? '最近一次上传战报 ' + clock(s.uploaded_at) : (d.capture.state === 'running' ? '游戏里打开战报后上传' : '还没有上传战报');
-  $('m-conn').textContent = s.connections;
+function renderRelogin(d) {
   const messages = (d.relogin?.messages || []).join('\n');
   const detail = $('relogin-detail'), short = $('m-relogin');
   if (detail.textContent !== messages) detail.textContent = messages;
   short.textContent = d.relogin?.short || '';
   short.title = messages;
   detail.hidden = short.hidden = !messages;
+}
+
+function renderChrome(d, visible = visibleNotices()) {
+  const view = captureView(d);
+  $('side-dot').className = 'dot ' + view.dot;
+  $('side-state').textContent = view.side;
+  $('side-detail').textContent = `版本 ${d.app_version}`;
+  const s = d.stats;
+  $('top-stats').classList.toggle('hidden', !d.tokens.length || S.page === 'overview' && !d.relogin?.short);
+  $('m-uploaded').textContent = count(s.uploaded);
+  $('m-pending').textContent = count(s.pending);
+  $('m-last').textContent = s.uploaded_at ? ago(s.uploaded_at) : '-';
+  $('m-last-at').title = s.uploaded_at ? '最近一次上传战报 ' + clock(s.uploaded_at, true) : '有新战报上传才会显示时间，与游戏登录无关';
+  $('m-conn').textContent = s.connections;
+  renderRelogin(d);
   const noticesOn = noticesEnabled(d);
   $('nav-notices')?.classList.toggle('hidden', !noticesOn);
   $('nav-prefs')?.classList.toggle('hidden', !noticesOn);
   $('nav-phone')?.classList.toggle('hidden', !noticesOn);
   $('ov-notices-card')?.classList.toggle('hidden', !noticesOn);
   $('open-mini')?.classList.toggle('hidden', MINI || !window.warroomWindow || !noticesOn);
-  const unseen = noticesOn ? S.notices.filter((n) => n.seq > S.seenNotices && !n.hidden).length : 0;
+  const unseen = noticesOn ? visible.filter((n) => n.seq > S.seenNotices).length : 0;
   $('badge-notices').textContent = !noticesOn || S.page === 'notices' || !unseen ? '' : unseen > 99 ? '99+' : unseen;
   const unread = S.chat.messages.filter((m) => !m.mine && m.seq > S.chat.seen).length;
   $('badge-chat').textContent = S.page === 'chat' || !unread ? '' : unread > 99 ? '99+' : unread;
@@ -406,52 +468,52 @@ setInterval(tickBanners, 1000);
 // The notes of the version just updated to stay this long, then close by themselves (2026-11-07 user).
 const UPDATED_SHOWN = 30;
 
-function renderBanners(d) {
+function renderBanners(d, visible = visibleNotices()) {
   const parts = [];
+  const inAccounts = S.page === 'accounts';
+  const onboarding = S.page === 'notices' && !visible.length
+    || (PERSONAL.has(S.page) || S.page === 'phone') && !d.tokens.some(hasRole);
   const invalid = d.tokens.filter((a) => a.state === 'invalid');
-  if (invalid.length) {
-    parts.push(banner('error', 'alert', `<b>${invalid.length === d.tokens.length ? 'Token 无效' : `有 ${invalid.length} 个 Token 无效`}</b>：${esc(invalid.map((a) => a.token).join('、'))} 已失效，这些账号的数据不会上传。请到“账号”页删除后，重新点“一键加入”。`,
-      S.page === 'accounts' ? '' : '<button class="btn danger" data-goto="accounts">去处理</button>'));
+  const allInvalid = invalid.length && invalid.length === d.tokens.length;
+  const waiting = d.tokens.filter((a) => a.state === 'problem' || a.state === 'pending' && !isNeedLogin(a));
+  const hasRoleHere = d.tokens.some(hasRole);
+  if (!inAccounts && invalid.length && !((onboarding || S.page === 'overview') && allInvalid)) {
+    const text = d.tokens.some(isNeedLogin) ? '可在“账号”页删除失效的账号。'
+      : '请到“账号”页删除失效的账号，需要继续使用时再点“一键加入”。';
+    parts.push(banner('error', 'alert', `<b>Token 无效</b>　${esc(invalid.map((a) => a.token).join('、'))} 已失效。${text}`, accountButton()));
   }
   const asking = d.tokens.filter((a) => a.confirm);
-  if (asking.length) {
-    parts.push(banner('warn', 'user', `<b>${esc(asking[0].confirm.title)}</b>：${esc(asking.map((a) => a.role ? roleName(a.role.label) : a.name || a.token).join('、'))}。到“账号”页回答是不是你本人。`,
-      '<button class="btn primary" data-goto="accounts">去回答</button>'));
+  if (!inAccounts && asking.length) {
+    parts.push(banner('warn', 'user', `<b>${esc(asking[0].confirm.title)}</b>　${esc(asking.map(accountDisplay).join('、'))}`,
+      goButton('accounts', '确认是否本人')));
   }
-  const hasOk = d.tokens.some((a) => a.state === 'ok');
-  const waiting = d.tokens.filter((a) => ['pending', 'no_role', 'problem'].includes(a.state));
-  const needLoginOnly = waiting.length > 0 && waiting.every(isNeedLogin);
-  const captureBlocked = d.capture.state === 'error' || d.capture.state === 'starting';
-  if (needLoginOnly && !hasOk) {
-    if (!captureBlocked && (S.page !== 'notices' || S.notices.some((n) => n.seq > S.hiddenBefore && !n.hidden))) {
-      parts.push(banner('info', 'play',
-        '<b>账号已就绪</b>：直接登录一次游戏就能开始用（已在游戏里请重登一次）。',
-        S.page === 'accounts' ? '' : '<button class="btn primary" data-goto="accounts">查看状态</button>'));
+  if (!inAccounts && (!onboarding || hasRoleHere)) {
+    if (waiting.length) {
+      parts.push(banner(waiting.some((a) => a.state === 'problem') ? 'error' : 'warn', 'user',
+        waiting.map((a) => `${esc(accountDisplay(a))}　${esc(a.problem?.title || accountState(a)[0])}`).join('，'), accountButton()));
+    } else if (!hasRoleHere && d.tokens.some(isNeedLogin) && d.capture.state === 'running' && !d.relogin?.messages?.length && !captureView(d).cls) {
+      parts.push(banner('info', 'play', LOGIN_STEPS, accountButton()));
+    } else if (!hasRoleHere && d.tokens.some((a) => a.state === 'offline')) {
+      parts.push(banner('warn', 'refresh', '暂时无法确认账号状态，稍后会自动重试。', accountButton()));
     }
-  } else if (!needLoginOnly && waiting.length) {
-    parts.push(banner(waiting.some((a) => a.state === 'problem') ? 'error' : 'warn', 'user',
-      `<b>账号还不能收通知</b>：${waiting.map((a) => `${esc(accountDisplay(a))} ${esc(accountState(a)[0])}`).join('；')}`,
-      S.page === 'accounts' ? '' : '<button class="btn primary" data-goto="accounts">去看看</button>'));
   }
-  if (!d.tokens.length && S.page !== 'notices') {
-    parts.push(banner('info', 'user', '点一下「一键加入」，再登录游戏就能开始用。',
-      '<button class="btn primary" data-action="join_public">一键加入</button>'));
-  }
-  // On the overview the status card says it already.
-  if (d.capture.state === 'error' && S.page !== 'overview' && !(invalid.length && invalid.length === d.tokens.length)) {
-    const needWireshark = (d.capture.error || '').includes('dumpcap not found');
-    parts.push(banner('error', 'alert', `<b>上报已停止</b>：${esc(d.capture.hint || d.capture.error)}`,
-      needWireshark ? '<button class="btn danger" data-goto="settings">去设置</button>' : '<button class="btn danger" data-action="start">重试</button>'));
+  if (!onboarding && !allInvalid && d.tokens.length && S.page !== 'overview' && S.page !== 'diagnostics') {
+    const v = captureView(d);
+    if (d.capture.state === 'error' || d.capture.state === 'stopped' || v.icon === 'alert' || d.capture.retrying) {
+      parts.push(banner(v.cls === 'err' ? 'error' : 'warn', v.icon, `<b>${esc(v.title)}</b>　${esc(v.desc)}`, v.actions));
+    } else if (d.capture.state === 'starting') {
+      parts.push(banner('info', 'clock', `<b>${esc(v.title)}</b>　${esc(v.desc)}`));
+    }
   }
   if (d.settings?.in_temp_dir) {
-    parts.push(banner('warn', 'alert', '<b>检测到程序正在压缩包临时目录中运行</b>：关闭压缩软件后文件会被清理，可能导致窗口打不开且开机启动无效。请先把整个压缩包解压到固定文件夹（如 D:\\率土战局）后再运行。'));
+    parts.push(banner('warn', 'alert', '<b>程序在临时文件夹中运行</b>　请先退出程序，把完整压缩包解压到固定文件夹，再双击 stzb-warroom.exe。'));
   } else if (d.settings?.window_missing) {
-    parts.push(banner('warn', 'alert', '<b>内置窗口缺少必要文件</b>：已自动改用浏览器打开，上报和通知不受影响。如需恢复独立窗口，请重新完整解压安装包，并将解压目录加入杀毒软件白名单。'));
+    parts.push(banner('warn', 'alert', '<b>内置窗口文件不完整</b>　浏览器中无法使用置顶小窗和桌面弹窗。请将完整安装包解压到新文件夹后再运行。'));
   }
   if (!noticesEnabled(d) && d.notice_banner && !S.dismissed.has('notice-disabled')) {
     parts.push(banner('info', 'info', esc(d.notice_banner), '', 'notice-disabled'));
   }
-  for (const hint of d.hints) {
+  for (const hint of d.hints || []) {
     if (!S.dismissed.has(hint.id)) parts.push(banner('warn', 'info', esc(hint.text), '', hint.id));
   }
   if (d.update) parts.push(updateBanner(d.update, d));
@@ -460,7 +522,7 @@ function renderBanners(d) {
   const updatedId = d.updated ? 'updated-' + d.updated.version : '';
   if (d.updated && !S.dismissed.has(updatedId)) {
     S.closeAt.notes = S.closeAt.notes || Date.now() + UPDATED_SHOWN * 1000;
-    parts.push(banner('info', 'check', `<b>已更新到 ${esc(d.updated.version)}</b>${releaseNotes(d.updated.notes, true)}`, '', updatedId, 'notes'));
+    parts.push(banner('info', 'check', `<b>已更新到 ${esc(d.updated.version)}</b>${releaseNotes(d.updated.notes)}`, '', updatedId, 'notes'));
   }
   const html = parts.join('');
   if ($('banners').dataset.html !== html) { $('banners').innerHTML = html; $('banners').dataset.html = html; tickBanners(); }
@@ -482,7 +544,8 @@ function releaseNotes(notes, open = false) {
 function updateBanner(u, d = {}) {
   const v = `<b>${esc(u.version)}</b>`;
   const notes = releaseNotes(u.notes);
-  const download = `<a class="btn" href="${esc(u.url)}" target="_blank" rel="noopener">下载</a>`;
+  const download = /^https:\/\//.test(u.url || '')
+    ? `<a class="btn" href="${esc(u.url)}" target="_blank" rel="noopener">下载完整包</a>` : goButton('about', '查看更新');
   switch (u.state) {
     case 'downloading': return banner('info', 'clock', `正在下载新版本 ${v}…${notes}`);
     case 'ready':
@@ -492,29 +555,20 @@ function updateBanner(u, d = {}) {
           '<button class="btn primary" data-action="restart_for_update">立即重启</button><button class="btn ghost" data-action="defer_update">稍后</button>');
       }
       return banner('info', 'info', `新版本 ${v} 已下载，重启程序后生效。${notes}`, '<button class="btn primary" data-action="restart_for_update">立即重启</button>');
-    case 'failed': return banner('warn', 'info', `新版本 ${v} 自动下载失败（${esc(u.error || '')}），稍后会再试，也可以下载完整安装包。${notes}`, download);
+    case 'failed': return banner('warn', 'info', `新版本 ${v} 下载失败。稍后会自动重试，也可在“关于”页点“检查更新”。${notes}`, download);
     default:
       if (d.load_failed === u.version) return banner('warn', 'info', `新版本 ${v} 已下载，但在这台电脑上没能启动，现在用的还是 ${esc(d.app_version)}。请下载完整安装包，解压后替换原来的程序文件夹。${notes}`, download);
       return banner('info', 'info', `发现新版本 ${v}，请下载完整安装包，解压后替换原来的程序文件夹。${notes}`, download);
   }
 }
 
-function renderOverview(d) {
+function renderOverview(d, visible = visibleNotices()) {
   const view = captureView(d);
   $('hero').className = 'hero ' + view.cls;
   $('hero-icon').innerHTML = icon(view.icon);
   $('hero-title').textContent = view.title;
-  $('hero-desc').textContent = view.desc;
-  const errText = d.capture.error || '';
-  const actions = view.cls === 'err' && errText.includes('dumpcap not found')
-    ? '<button class="btn primary" data-action="open_installer">安装 Wireshark</button><button class="btn" data-goto="settings">手动选择 dumpcap</button>'
-    : view.cls === 'err' && errText.includes('pktmon')
-    ? '<button class="btn primary" data-action="start">重试（允许权限）</button><button class="btn" data-action="open_installer">或安装 Wireshark</button>'
-    : view.cls === 'err'
-    ? '<button class="btn primary" data-action="start">重试</button>'
-    : !d.tokens.length ? '<button class="btn primary" data-action="join_public">一键加入</button><button class="btn ghost" data-goto="accounts">手动输入</button>'
-    : view.cls === 'wait' && d.capture.state === 'running' ? '<button class="btn primary" data-action="restart_capture">重新抓包</button>'
-    : view.cls === 'idle' ? '<button class="btn primary" data-action="start">开始上报</button>' : '';
+  $('hero-desc').textContent = d.tokens.length ? view.desc : view.desc + SHARING;
+  const actions = view.actions || '';
   if ($('hero-actions').dataset.html !== actions) { $('hero-actions').innerHTML = actions; $('hero-actions').dataset.html = actions; }
   // What the top bar's figures are, said in words (2026-11-07 user: nobody finds the hover tips).
   const st = d.stats, running = d.capture.state === 'running';
@@ -522,8 +576,8 @@ function renderOverview(d) {
   const stats = [
     // Battle reports, not rows (2026-11-13 user); 已上传 counts every launch on this computer.
     tile('已上传战报', st.uploaded.toLocaleString(), '这台电脑累计上传的战报'),
-    tile('待上传战报', st.pending == null ? '-' : st.pending.toLocaleString(), st.pending ? '网络断了先存在本机，连上后补传' : '没有积压，都传上去了', st.pending ? ' warn' : ''),
-    tile('最近上传战报', st.uploaded_at ? ago(st.uploaded_at) : '-', st.uploaded_at ? clock(st.uploaded_at) : running ? '游戏里打开战报后上传' : '还没有上传'),
+    tile('待上传战报', st.pending == null ? '-' : st.pending.toLocaleString(), st.pending == null ? '开始上报后显示' : st.pending ? '网络恢复后会自动补传' : '暂无待上传的战报', st.pending ? ' warn' : ''),
+    tile('最近上传战报', st.uploaded_at ? ago(st.uploaded_at) : '-', st.uploaded_at ? clock(st.uploaded_at, true) : running ? '有新战报上传才显示时间' : '还没有上传战报'),
     tile('游戏连接', String(st.connections), st.connections ? '最近 5 分钟看到的游戏连接' : '最近 5 分钟没看到：没在玩时正常'),
   ].join('');
   if ($('ov-stats').dataset.html !== stats) { $('ov-stats').innerHTML = stats; $('ov-stats').dataset.html = stats; }
@@ -535,15 +589,15 @@ function renderOverview(d) {
   const rows = d.tokens.map((a) => {
     const [label, cls] = accountState(a);
     const acctNoticesOn = noticesOn && !(a.features && a.features.notices === false);
-    const b = acctNoticesOn && a.state !== 'invalid' && a.bark && !a.bark.disabled ? a.bark : null;
+    const b = acctNoticesOn && hasRole(a) && a.bark && !a.bark.disabled ? a.bark : null;
     const jump = a.role ? ` data-goto-role="${esc(a.role.id)}" data-goto-step="0"` : '';
-    const push = !b ? '' : !b.bound ? `<span class="push warn">手机推送未绑定</span><button class="link" data-goto="phone"${jump}>去绑定</button>`
+    const push = !b ? '' : !b.bound ? `<span class="push">手机推送未绑定</span><button class="link" data-goto="phone"${jump}>去绑定</button>`
       : b.error ? `<span class="push err" title="${esc(b.error)}">推送失败：${esc(b.error)}</span><button class="link" data-goto="phone"${jump}>去看看</button>`
-      : `<span class="push ok">推送到${b.kind === 'ntfy' ? '安卓' : ' iPhone'}</span>`;
+      : `<span class="push ok">已绑定${b.kind === 'ntfy' ? '安卓' : ' iPhone'}</span>`;
     const muted = acctNoticesOn && a.state !== 'invalid' && a.local_notify === false ? '<span class="push">本机已静默</span>' : '';
     const sub = [push, muted].filter(Boolean).join('');
-    const labelName = a.role ? roleName(a.role.label) : (a.name && a.name !== '邀请加入' ? a.name : '新账号（待登录游戏）');
-    return `<div class="mini ov-account"><div class="main-text"><b>${esc(labelName)}</b>${sub ? `<div class="sub-line">${sub}</div>` : ''}</div><span class="state ${cls}">${label}</span></div>`;
+    const labelName = isNeedLogin(a) && !a.role ? '新账号（待登录游戏）' : accountDisplay(a);
+    return `<div class="mini ov-account"><div class="main-text"><b>${esc(labelName)}</b>${sub ? `<div class="sub-line">${sub}</div>` : ''}</div><span class="state ${cls}">${esc(label)}</span></div>`;
   });
   if (noticesOn && d.tokens.length && phone.running && !phone.waiting && !phone.enroll) {
     const [text, cls] = pipes ? [`手机正在经这台电脑玩：${pipes} 条游戏连接`, 'ok'] : problems.length ? [problems[0], 'warn'] : ['没有手机经这台电脑玩', ''];
@@ -552,11 +606,9 @@ function renderOverview(d) {
   const accounts = rows.join('') || '<div class="empty">还没有账号</div>';
   if ($('ov-accounts').dataset.html !== accounts) { $('ov-accounts').innerHTML = accounts; $('ov-accounts').dataset.html = accounts; }
 
-  const gone = withdrawnArmies();
-  const recent = latestOfPlaces(S.notices.filter((n) => n.seq > S.hiddenBefore && !n.hidden && !withdrawnAll(n, gone)))
-    .filter((n) => !landedAll(n, gone)).slice(-6).reverse();
+  const recent = visible.slice(-6).reverse();
   $('ov-notices').innerHTML = recent.length ? recent.map((n) => `<div class="mini"><span class="tag ${esc(n.level)}">${esc(n.tag || '通知')}</span><span class="main-text">${esc(n.title)}</span><span class="time">${clock(n.time)}</span></div>`).join('')
-    : '<div class="empty">还没有通知。登录游戏并上报后，敌袭等通知会显示在这里。</div>';
+    : `<div class="empty">${d.tokens.some(canNotify) && !d.tokens.some(showLocal) ? '本机通知已关闭' : '暂无通知'}</div>`;
 }
 
 // Enemy armies come as a small table (`view.blocks`, the server's: text and tables in order), a row an
@@ -592,8 +644,10 @@ function noticeTable(t, gone, key = '') {
   // The page's CSP (style-src 'self') drops a style attribute: colWidths sets them from data-w.
   // The small window lets each column take what it holds (mini.css caps the long ones): the
   // server's shares are for the main window's width (2026-11-08 user: a small window, all of a row).
-  const cols = MINI ? '' : `<colgroup>${share.map((w) => `<col data-w="${(w * 100 / total).toFixed(1)}">`).join('')}</colgroup>`;
   const cd = t.countdown && Array.isArray(t.countdown.at) ? t.countdown : null;
+  // Durations grow longer than the original arrival text when the clock starts.
+  const minTimeWidth = cd?.draw?.some?.(Boolean) ? 122 : 92;
+  const cols = MINI ? '' : `<colgroup>${share.map((w, i) => `<col data-w="${(w * 100 / total).toFixed(1)}"${i === cd?.col ? ` data-time="${minTimeWidth}"` : ''}>`).join('')}</colgroup>`;
   const cellOf = (c, i, r) => {
     const at = cd && i === cd.col ? cd.at[r] : null;
     if (typeof at === 'number') {
@@ -609,13 +663,30 @@ function noticeTable(t, gone, key = '') {
       const detail = Array.isArray(t.details) && Array.isArray(t.details[r]) && t.details[r].length ? t.details[r] : null;
       if (!detail || !key) return `<tr>${cells}</tr>`;
       const id = `${key}:${r}`, open = S.openRows.has(id);
-      return `<tr class="has-detail${open ? ' open' : ''}" data-detail="${esc(id)}" title="点一下${open ? '收起' : '看阵容和战法'}">${cells}</tr>`
+      return `<tr class="has-detail${open ? ' open' : ''}" data-detail="${esc(id)}" tabindex="0" aria-expanded="${open}" title="点一下${open ? '收起' : '看阵容和战法'}">${cells}</tr>`
         + (open ? `<tr class="detail"><td colspan="${t.columns.filter((h, i) => shown(i)).length}">${detail.map((l) => `<div>${esc(l)}</div>`).join('')}</td></tr>` : '');
     }).join('')}</tbody></table></div>`;
 }
 // The columns' widths noticeTable gives as data-w, set through the DOM, which the CSP allows.
 function colWidths(root) {
-  for (const col of root.querySelectorAll('col[data-w]')) col.style.width = `${col.dataset.w}%`;
+  const available = Math.max(1, root.clientWidth - 42);
+  for (const group of root.querySelectorAll('colgroup')) {
+    const time = group.querySelector('[data-time]');
+    const original = Number(time?.dataset.w) || 0;
+    const needed = time ? Math.min(40, Number(time.dataset.time) * 100 / available) : 0;
+    const scale = needed > original ? (100 - needed) / (100 - original) : 1;
+    for (const col of group.children) {
+      col.style.width = `${col === time ? Math.max(original, needed) : Number(col.dataset.w) * scale}%`;
+    }
+  }
+}
+if (!MINI && typeof ResizeObserver !== 'undefined') {
+  let lastWidth = 0;
+  new ResizeObserver(([entry]) => {
+    const width = entry.contentRect.width;
+    if (width && width !== lastWidth) colWidths(entry.target);
+    lastWidth = width;
+  }).observe($('notice-list'));
 }
 // A notice of tables whose rows have all landed (or went back) has nothing left to tell.
 function landedAll(n, gone) {
@@ -676,12 +747,16 @@ function short(at, draw) {
 }
 
 function tickCountdowns() {
-  for (const el of document.querySelectorAll('#notice-list .countdown')) el.textContent = left(Number(el.dataset.at));
+  for (const el of document.querySelectorAll('#notice-list .countdown')) {
+    const label = left(Number(el.dataset.at));
+    if (el.textContent !== label) el.textContent = label;
+  }
   for (const el of document.querySelectorAll('#notice-list td.cd')) {
-    el.textContent = short(Number(el.dataset.at), el.dataset.draw);
+    const label = short(Number(el.dataset.at), el.dataset.draw);
+    if (el.textContent !== label) el.textContent = label;
     el.classList.toggle('soon', Number(el.dataset.at) - gameNow() < 60);
   }
-  if (gameNow() >= S.nextFlip) renderNotices();  // a raid landed: the order changes
+  if (S.page === 'notices' && gameNow() >= S.nextFlip) renderNotices();  // a raid landed: the order changes
 }
 setInterval(tickCountdowns, 1000);
 
@@ -695,91 +770,106 @@ function latestOfPlaces(notices) {
   return notices.filter((n) => !n.tapped || latest.get(`${n.role}:${n.tapped}`) === n.seq);
 }
 
-function noticesEmpty() {
-  if (MINI || S.filter !== 'all' || !S.data) {
-    return `<div class="card empty">${S.filter === 'all' ? '还没有通知' : '没有这一类的通知'}</div>`;
-  }
-  const tokens = S.data.tokens || [];
-  if (!tokens.length) {
-    const pktmon = S.data.settings?.capture_mode === 'pktmon';
-    const step1 = pktmon
-      ? '点下方<b>「一键加入」</b>（随后系统弹出权限提示时点<b>「是」</b>即可开始上报）。'
-      : '点下方<b>「一键加入」</b>。';
-    return `<div class="card guide-card">
-      <h3>两步开始使用</h3>
-      <ol class="guide-steps">
-        <li>${step1}</li>
-        <li>登录《率土之滨》（已经在游戏里的，彻底退出重登一次）。</li>
-      </ol>
-      <p>之后在游戏里点开地块或收到敌袭，这里就会自动显示敌军阵容和推荐队伍。</p>
-      <div class="row-actions">
-        <button class="btn primary" type="button" data-action="join_public">一键加入</button>
-        <button class="btn ghost" type="button" data-goto="accounts">手动输入 Token</button>
-      </div>
-    </div>`;
-  }
-  const cap = S.data.capture || {};
-  if (cap.state === 'starting') {
-    const waitDesc = cap.backend === 'pktmon' && !cap.reusing
-      ? '请在弹出的 Windows 权限确认框中点<b>「是」</b>（只在本次启动时需要确认，之后增删账号不会再弹）。'
-      : '正在准备网络组件，请稍候…';
-    return `<div class="card guide-card"><h3>正在启动上报…</h3><p>${waitDesc}</p></div>`;
-  }
-  const allInvalid = tokens.every((a) => a.state === 'invalid');
-  if (cap.state === 'error' && !allInvalid) {
-    const errText = cap.error || '';
-    const isUac = errText.includes('pktmon uac cancelled');
-    const isElevateDenied = errText.includes('pktmon elevate failed: WinError 5');
-    const needWireshark = errText.includes('dumpcap not found');
-    const title = isUac ? '需要允许一次系统权限才能开始上报' : isElevateDenied ? '系统拒绝了管理员权限提升' : '上报还没启动';
-    const desc = isUac
-      ? '刚才未授予管理员权限，程序还不能读取游戏数据。点下方「重试（允许权限）」，在弹出的系统窗口中点「是」即可；不想每次确认也可以安装 Wireshark。'
-      : esc(cap.hint || errText || '网络组件启动失败，请重试。');
-    const btns = needWireshark
-      ? '<button class="btn primary" type="button" data-action="open_installer">安装 Wireshark</button><button class="btn ghost" type="button" data-goto="settings">手动选择</button>'
-      : errText.includes('pktmon')
-      ? '<button class="btn primary" type="button" data-action="start">重试（允许权限）</button><button class="btn ghost" type="button" data-action="open_installer">或安装 Wireshark</button>'
-      : '<button class="btn primary" type="button" data-action="start">重试</button><button class="btn ghost" type="button" data-goto="diagnostics">查看诊断</button>';
-    return `<div class="card guide-card"><h3>${title}</h3><p>${desc}</p><div class="row-actions">${btns}</div></div>`;
-  }
-  if (tokens.every((a) => a.state === 'checking')) {
-    return '<div class="card guide-card"><h3>正在准备账号…</h3><p>正在连接服务器确认账号状态，请稍候。</p></div>';
-  }
-  if (tokens.every(isNeedLogin)) {
-    return `<div class="card guide-card">
-      <h3>最后一步：登录一次游戏</h3>
-      <p>电脑直接玩，无需配置手机。请先保持本软件开启，再打开并登录《率土之滨》（已经在游戏里的，彻底退出重登一次）。进游戏后点开一块<b>有敌军</b>的地块或要塞，这里会立刻显示阵容和推荐队伍。</p>
-      <ul class="guide-faq">
-        <li><b>登录后右上角「游戏连接」仍为 0</b>：内置抓包在部分电脑、热点或 USB 网卡上兼容性一般，可到左侧「设置」安装 <b>Wireshark</b>（保持勾选 <b>Npcap</b>，装完<b>重启电脑</b>）。</li>
-        <li><b>支持范围</b>：支持电脑本地客户端与模拟器（如 MuMu），暂不支持云游戏。</li>
-      </ul>
-      <div class="row-actions">
-        <button class="btn ghost" type="button" data-goto="accounts">查看账号状态</button>
-      </div>
-    </div>`;
-  }
-  const hasOk = tokens.some((a) => a.state === 'ok' && a.role);
-  if (hasOk) {
-    return `<div class="card guide-card">
-      <h3>已经就绪，去游戏里点地试试吧</h3>
-      <p>电脑直接玩即可，无需配置手机。在游戏里点开<b>有敌军</b>的地块或要塞，或收到敌袭时，这里会自动显示敌军阵容、倒计时和推荐队伍。</p>
-      <div class="guide-faq-title">电脑端常见问题</div>
-      <ul class="guide-faq">
-        <li><b>点地没反应</b>：点自己或盟友的空地不会触发，请点有敌军驻守或调动的地块/要塞；若确认有敌军仍无提示，请<b>彻底退出游戏重登一次</b>（需先开本软件再登游戏）。</li>
-        <li><b>右上角「游戏连接」为 0</b>：确认「概览」显示「正在上报」；中途切过 Wi-Fi、热点或刚打开软件时，彻底退出游戏重登即可（显示 1、2、4 等大于 0 的数字均属正常）。</li>
-        <li><b>一直抓不到登录或换网失效</b>：可到左侧「设置」安装 <b>Wireshark</b>（安装时保持勾选 <b>Npcap</b>，装完<b>重启电脑</b>），兼容性最好；仅支持电脑本地客户端与模拟器，不支持云游戏。</li>
-        <li><b>弹窗延迟或偶尔没弹出</b>：常见于本地网络波动或开启了加速器/代理，建议关闭游戏加速器后重试；清空列表后重新点一次地块即可再次显示。</li>
-        <li><b>同电脑多开 / 换电脑玩</b>：每个号在「账号」页点一次「一键加入」再登游戏即可，无需删除旧账号；换新电脑时按原设备或手机推送里的确认提示放行。</li>
-      </ul>
-    </div>`;
-  }
-  return '<div class="card empty">还没有通知</div>';
+// Use the same visible set for the badge, the overview and the list. A filtered
+// view must not bring back an older report for a place or clear unseen types.
+function visibleNotices(gone = withdrawnArmies()) {
+  return latestOfPlaces(S.notices.filter((n) => n.seq > S.hiddenBefore && !n.hidden && live(n) && !withdrawnAll(n, gone)))
+    .filter((n) => !landedAll(n, gone));
 }
 
-function renderNotices() {
-  const gone = withdrawnArmies();
-  const list = latestOfPlaces(S.notices.filter((n) => n.seq > S.hiddenBefore && !n.hidden && (S.filter === 'all' || n.level === S.filter)
-    && !withdrawnAll(n, gone))).filter((n) => !landedAll(n, gone)).reverse();
+function guideCard({ icon: mark, title, desc, actions, cls = '' }, extra = '') {
+  return `<div class="guide-card setup ${cls}"><i aria-hidden="true">${icon(mark)}</i>
+    <h3>${esc(title)}</h3>${desc ? `<p>${esc(desc)}</p>` : ''}
+    ${actions ? `<div class="row-actions">${actions}</div>` : ''}${extra}</div>`;
+}
+
+function noticeHelp(d) {
+  const hasLinks = d.stats?.connections > 0;
+  const tip = hasLinks ? '游戏连接有记录。请在“账号”里核对角色，再查看“提醒”里的点地和过滤设置。'
+    : '如果正在玩，请先开助手，再彻底退出游戏重登。支持本机游戏和模拟器，云游戏无法识别。';
+  return `<details class="notice-help"><summary>收不到通知？</summary><div>
+    <p>${tip}</p>
+    <p>过期和撤回的敌情会自动消失。电脑上玩无需配置手机。</p>
+    <div class="row-actions">${goButton(hasLinks ? 'accounts' : 'settings', hasLinks ? '查看账号' : '检查网络组件')}${goButton('diagnostics', '查看诊断')}</div>
+    </div></details>`;
+}
+
+// Show one next step. Network setup only gates pages that need the first
+// login. A role already available for queries does not require live capture.
+function setupGuide(d, notices = false) {
+  const tokens = d.tokens || [];
+  const capture = captureView(d);
+  if (!tokens.length) return guideCard(capture, `<small>${SHARING}</small>`);
+  if (capture.cls) return guideCard(capture);
+  if (notices && tokens.some(canNotify) && !tokens.some(showLocal)) {
+    return guideCard({ icon: 'bell', title: '本机通知已关闭', desc: '需要在这台电脑看通知时，请在“账号”页打开对应账号的“本机通知”。', actions: accountButton() });
+  }
+  if (notices && tokens.some(showLocal)) {
+    if (d.relogin?.messages?.length) return guideCard({ icon: 'bell', title: '暂无通知' });
+    if (d.notice_prefs?.values?.garrison === false && !d.notice_prefs.error) {
+      return guideCard({ icon: 'bell', title: '暂无通知', desc: '“点开地块时提醒”已关闭。', actions: goButton('prefs', '查看提醒设置') });
+    }
+    const desc = d.stats?.connections === 0 ? '进入游戏后，符合提醒设置的敌情会显示在这里。'
+      : '在游戏里点开有敌军的地块或要塞，符合提醒设置的敌情会显示在这里。';
+    return guideCard({ icon: 'bell', title: '暂无通知', desc }, noticeHelp(d));
+  }
+  const issue = tokens.find((a) => a.state === 'problem' || a.state === 'pending' && !isNeedLogin(a));
+  if (issue) return guideCard({ icon: 'user', title: issue.problem?.title || accountState(issue)[0],
+    desc: '请到“账号”页查看详情，无需重复加入。', actions: accountButton() });
+  if (tokens.some(isNeedLogin)) {
+    return guideCard({ icon: 'play', title: '登录游戏，绑定角色', desc: LOGIN_STEPS, actions: accountButton() },
+      notices ? noticeHelp(d) : '');
+  }
+  if (tokens.some((a) => a.state === 'offline')) {
+    return guideCard({ icon: 'refresh', title: '暂时无法确认账号状态', desc: '请检查网络，程序会自动重试。无需删除账号。',
+      actions: runButton('refresh_accounts', '重新检查') + goButton('diagnostics', '查看诊断') });
+  }
+  if (tokens.some((a) => a.state === 'checking')) return guideCard({ icon: 'clock', title: '正在检查账号…' });
+  return guideCard({ icon: 'user', title: '暂无可用角色', desc: '请在“账号”页查看角色状态。', actions: accountButton() });
+}
+
+function noticesEmpty(visible = visibleNotices()) {
+  if (!S.data) return '<div class="empty">正在读取通知…</div>';
+  if (MINI) {
+    const d = S.data;
+    const text = !d.tokens.length ? '请在主窗口加入账号'
+      : d.tokens.every((a) => a.state === 'invalid') ? '请在主窗口检查账号'
+      : captureView(d).cls ? captureView(d).title
+      : !d.tokens.some(canNotify) ? '请在主窗口查看账号状态'
+      : d.tokens.some(canNotify) && !d.tokens.some(showLocal) ? '本机通知已关闭' : '暂无通知';
+    return `<div class="empty">${esc(text)}</div>`;
+  }
+  if (S.filter !== 'all' && visible.length) return guideCard({ icon: 'bell', title: '暂无这类通知',
+    actions: `<button class="link" type="button" data-filter-all="1">查看全部（${visible.length}）</button>` });
+  return setupGuide(S.data, true);
+}
+
+function filterNotices(filter) {
+  S.filter = filter;
+  document.querySelectorAll('#filters [data-filter]').forEach((chip) => {
+    const active = chip.dataset.filter === filter;
+    chip.classList.toggle('active', active);
+    chip.setAttribute('aria-pressed', String(active));
+  });
+}
+
+// A sequence identifies an immutable notice. Rebuild its rows only for new
+// content or a change in the view, including recalls and timed arrivals.
+let noticeDrawn = null;
+function renderNotices(visible, gone = withdrawnArmies()) {
+  visible ??= visibleNotices(gone);
+  if (!visible.length && S.filter !== 'all') filterNotices('all');
+  const list = visible.filter((n) => S.filter === 'all' || n.level === S.filter).reverse();
+  const showTools = visible.length || S.data?.tokens?.some(showLocal);
+  $('notice-tools').classList.toggle('hidden', !showTools);
+  $('filters').classList.toggle('hidden', !visible.length);
+  $('clear-notices').classList.toggle('hidden', !visible.length);
+  $('clear-notices').textContent = S.filter === 'all' ? '清空列表' : '清空全部分类';
+  const key = list.length ? JSON.stringify([list.map((n) => n.seq), [...gone], S.tapped, [...S.openRows], S.filter, S.clock]) : null;
+  if (key && key === noticeDrawn && gameNow() < S.nextFlip) {
+    tickCountdowns();
+    return;
+  }
   const pinned = list.filter((n) => n.tapped && S.tapped && S.tapped.role === n.role && S.tapped.place === n.tapped);
   const others = list.filter((n) => !pinned.includes(n));
   const coming = others.map((n) => [n, nextArrival(n, gone)]).filter(([, at]) => at).sort((a, b) => a[1] - b[1]);
@@ -800,48 +890,62 @@ function renderNotices() {
       + group('还没打到 · 先到的在上', coming.map(([n, at]) => card(n, at)))
       + ((pinned.length || coming.length) && rest.length ? '<div class="notice-group">其他通知</div>' : '')
       + rest.map((n) => card(n)).join('')
-    : noticesEmpty();
-  if ($('notice-list').dataset.html !== html) {
-    $('notice-list').innerHTML = html; $('notice-list').dataset.html = html; colWidths($('notice-list'));
+    : noticesEmpty(visible);
+  const root = $('notice-list');
+  if (key || noticeDrawn || root.dataset.html !== html) {
+    const helpOpen = root.querySelector?.('.notice-help')?.open;
+    root.innerHTML = html;
+    root.dataset.html = key ? '' : html;
+    if (helpOpen && !key) root.querySelector('.notice-help')?.setAttribute('open', '');
+    if (!MINI && key) colWidths(root);
   }
+  noticeDrawn = key;
   tickCountdowns();
-  if (S.notices.length && !MINI) { S.seenNotices = S.notices[S.notices.length - 1].seq; store.set('seenNotices', S.seenNotices); }
+  if (S.notices.length && !MINI && S.filter === 'all') {
+    S.seenNotices = S.notices[S.notices.length - 1].seq;
+    store.set('seenNotices', S.seenNotices);
+  }
 }
 
 function renderAccounts(d) {
-  const key = JSON.stringify(d.tokens);
+  const key = JSON.stringify([d.tokens, d.capture?.state, d.settings?.capture_mode]);
   if (key === S.accountsKey) return;
   S.accountsKey = key;
   const hasOk = d.tokens.some((a) => a.state === 'ok');
   const hasNeedLogin = d.tokens.some(isNeedLogin);
   $('add-public')?.classList.toggle('hidden', hasNeedLogin);
+  $('add-help').textContent = joinHint(d) + SHARING;
+  const running = d.capture?.state === 'running';
   $('account-list').innerHTML = d.tokens.map((a, index) => {
     const [label, cls] = accountState(a);
     const role = a.role ? a.role.label : '';
-    const title = a.state === 'invalid' ? '无效的 Token' : a.role ? roleName(role) : (a.name && a.name !== '邀请加入' ? a.name : '新账号（待登录游戏）');
+    const title = a.state === 'invalid' ? '已失效的账号' : a.role ? roleName(role)
+      : (a.name && a.name !== '邀请加入' ? a.name : isNeedLogin(a) ? '新账号（待登录游戏）' : '已添加的账号');
     const expireAt = Number(a.pending?.expires_at) || 0;
     const expireSpan = expireAt > 0
       ? `<span data-expire-at="${expireAt}">${esc(expireCountdownText(expireAt))}</span>`
-      : '超过 24 小时未登录游戏会自动失效，失效后即可删除';
+      : '未绑定的账号会自动失效，失效后即可删除';
     let problem = '';
-    if (a.state === 'problem') problem = `<div class="account-problem"><b>${esc(a.problem.title)}</b><br>${esc(a.problem.text)}</div>`;
-    else if (a.state === 'invalid') problem = '<div class="account-problem">这个 Token 已失效，数据不会上传。请点下方「删除账号」，再重新点「一键加入」添加即可。</div>';
+    if (a.state === 'problem') problem = `<div class="account-problem"><b>${esc(a.problem?.title || '账号需要处理')}</b><br>${esc(a.problem?.text || '请稍后重试，仍无法使用时请联系管理员。')}</div>`;
+    else if (a.state === 'invalid') problem = `<div class="account-problem">这个账号已失效。请点下方“删除账号”，${hasNeedLogin ? '再用待登录的账号绑定角色。' : '需要继续使用时再点“一键加入”。'}</div>`;
+    else if (isNeedLogin(a) && !running) problem = '<div class="account-problem warn">请先完成上报启动，再登录游戏。无需重复加入。</div>';
     else if (a.state === 'pending' && a.pending && hasOk && isNeedLogin(a)) problem = `<div class="account-problem warn"><b>${esc(a.pending.title)}</b><br>当前已有正常运行的账号。若你只玩 1 个网易账号，可忽略此项（不影响正常使用），${expireSpan}。若要在同电脑多开另一个网易账号，登录该账号即可绑定。</div>`;
     else if (a.state === 'pending' && a.pending) problem = `<div class="account-problem warn"><b>${esc(a.pending.title)}</b><br>${esc(a.pending.text)}${expireAt > 0 ? `<br><span class="muted">${expireSpan}。</span>` : ''}</div>`;
-    else if (a.state === 'pending') problem = '<div class="account-problem warn">这个账号正在等待确认，通过后自动开始接收通知和推送。</div>';
-    else if (a.state === 'no_role') problem = `<div class="account-problem warn">还没收到这个账号的游戏登录。${LOGIN_STEPS}。若只是切同一网易账号下的其他角色，无需新建账号，直接登录即可自动共用原账号。</div>`;
+    else if (a.state === 'pending') problem = '<div class="account-problem warn">账号正在等待确认，请勿重复加入。</div>';
+    else if (a.state === 'no_role') problem = `<div class="account-problem warn">${LOGIN_STEPS}</div>`;
     // A new device of this account asks whether it is the player's (the server's words, 2026-11-12).
     // A new computer joining may be an internet cafe's (the server's `temp`): 是我，临时用.
     if (a.confirm) problem = `<div class="account-problem warn"><b>${esc(a.confirm.title)}</b><br>${esc(a.confirm.text)}
       <div class="row-actions"><button class="btn primary small" data-action="rejoin_answer" data-index="${index}" data-answer="yes" data-confirm="确定是你本人？">是我</button>
       ${a.confirm.temp ? `<button class="btn ghost small" data-action="rejoin_answer" data-index="${index}" data-answer="temp" data-confirm="确定是你本人在网吧等别人的电脑上用？那台电脑 12 小时不用就自动失效。">是我，临时用（网吧）</button>` : ''}
       <button class="btn ghost small danger-text" data-action="rejoin_answer" data-index="${index}" data-answer="no">不是我</button></div></div>` + problem;
-    else if (a.state === 'offline') problem = `<div class="account-problem warn">暂时连不上服务器（${esc(a.error || '')}），稍后会自动重试。</div>`;
+    else if (a.state === 'offline') problem = `<div class="account-problem warn">${esc(a.error || '暂时无法确认账号状态')}。程序会自动重试，无需删除账号。
+      <div class="row-actions">${runButton('refresh_accounts', '重新检查')}</div></div>`;
     // The name and state first, what it is next, then what can be done with it (2026-11-07 user:
     // the page was hard to read). Push is bound on 手机 and shown on 概览.
-    const site = a.state !== 'invalid' && /^https:\/\//.test(a.site || '')
+    const site = hasRole(a) && /^https:\/\//.test(a.site || '')
       ? `<a class="btn primary small" href="${esc(a.site)}" target="_blank" rel="noopener">打开网站</a>
-        <button class="btn ghost small" data-copy-site="${index}" type="button">复制网站链接</button><span class="muted hint">链接只发给自己人</span>` : '';
+        <button class="btn ghost small" data-copy-site="${index}" type="button">复制网站链接</button><span class="muted hint">个人链接，请勿外传</span>` : '';
     // The account's computers (the server's words, 2026-11-17): shown once it has more than one.
     const computers = Array.isArray(a.computers) && a.computers.length > 1
       ? `<div class="computers"><div class="computers-head">这个账号的电脑</div>${a.computers.map((c) => `<div class="computer">
@@ -874,35 +978,38 @@ function renderAccounts(d) {
       boundRolesHtml = `<div class="account-roles"><div class="account-roles-head">${esc(head)}</div><div class="bound-role-list">${visible}</div>${extra}</div>`;
     }
     const roleCount = bound.length > 1 ? '' : (retired > 0 ? `已归档 ${retired} 个旧赛季角色` : '');
-    const facts = [role ? role.split(' · ').slice(1).join(' · ') : '还没有角色信息', roleCount, a.name, `<span class="token-text">${esc(a.token)}</span>`]
+    const facts = [role ? role.split(' · ').slice(1).join(' · ') : '', roleCount, a.name !== '邀请加入' && a.name !== title ? a.name : '', `<span class="token-text">${esc(a.token)}</span>`]
       .filter(Boolean).map((f, i, all) => (i === all.length - 1 ? f : esc(f))).join(' · ');
     const accountNoticesOn = !(a.features && a.features.notices === false);
     const localNotify = a.state !== 'invalid' && accountNoticesOn
-      ? `<div class="account-notify" title="关掉后只在这台电脑静默，抓包上报、手机中转和手机推送不受影响"><span>本机通知</span><label class="switch"><input type="checkbox" data-local-notify="${index}"${a.local_notify !== false ? ' checked' : ''}><span></span></label></div>`
+      ? `<div class="account-notify" title="只控制这台电脑的通知，上报和手机推送不受影响"><span>本机通知</span><label class="switch"><input type="checkbox" aria-label="${esc(title)}的本机通知" data-local-notify="${index}"${a.local_notify !== false ? ' checked' : ''}><span></span></label></div>`
       : '';
     return `<div class="card account ${a.state === 'invalid' ? 'invalid' : ''}">
       <div class="account-head"><span class="avatar">${esc(title.slice(0, 1))}</span>
-        <div class="who"><b>${esc(title)}<span class="state ${cls}">${label}</span></b><small>${facts}</small></div>${localNotify}</div>
+        <div class="who"><b>${esc(title)}<span class="state ${cls}">${esc(label)}</span></b><small>${facts}</small></div>${localNotify}</div>
       ${boundRolesHtml}${problem}${temporary}${computers}
       <div class="account-actions">${site}${a.removable ? `<button class="btn ghost small danger-text" data-action="remove_token" data-index="${index}" data-confirm="${
-        a.computer && a.computer.kind !== 'own' ? '在这台电脑上删除这个账号？这台电脑会停用，别的电脑照常。' : '删除这个账号？'}">删除账号</button>` : ''}</div></div>`;
-  }).join('') || '<div class="card empty">还没有账号。直接点下面的“一键加入”即可使用。</div>';
+        a.computer && a.computer.kind !== 'own' ? '从这台电脑移除账号并停用这台电脑？其他电脑仍可使用。' : '从这台电脑移除这个账号？不会删除游戏角色。'}">删除账号</button>` : ''}</div></div>`;
+  }).join('');
 }
 
 // The notice settings: the page as the server gives it (texts and all), the same for every account.
 function renderPrefs(d) {
   const p = d.notice_prefs || {};
-  const key = JSON.stringify([p, d.tokens.length]);
+  const key = JSON.stringify([p, d.tokens.map((a) => [a.state, a.features?.notices]), d.settings?.capture_mode]);
   if (key === S.prefsKey) return;
   S.prefsKey = key;
   if (!d.tokens.length) {
-    $('prefs').innerHTML = `<div class="card guide-card"><h3>先一键加入，再设置提醒</h3>
-      <p>点下方「一键加入」，就能自定义要收哪些通知和手机推送。</p>
-      <div class="row-actions"><button class="btn primary" type="button" data-action="join_public">一键加入</button></div></div>`;
+    $('prefs').innerHTML = setupGuide(d);
+    return;
+  }
+  if (d.tokens.every((a) => a.state === 'invalid' || a.features?.notices === false)) {
+    $('prefs').innerHTML = guideCard({ icon: 'user', title: '暂无可设置提醒的账号', actions: accountButton() });
     return;
   }
   if (!p.groups) {
-    $('prefs').innerHTML = `<div class="card empty">${esc(p.error || '正在读取通知设置…')}</div>`;
+    $('prefs').innerHTML = p.error ? banner('warn', 'info', esc(p.error), runButton('refresh_accounts', '重新读取'))
+      : '<div class="card empty">正在读取通知设置…</div>';
     return;
   }
   const values = p.values || {};
@@ -911,7 +1018,7 @@ function renderPrefs(d) {
   const item = (it) => {
     if (it.type === 'switch') {
       return `<div class="pref"><div class="pref-text"><b>${esc(it.label)}</b><small>${esc(it.help)}</small></div>
-        <label class="switch"><input type="checkbox" data-pref="${esc(it.key)}"${values[it.key] ? ' checked' : ''}><span></span></label></div>`;
+        <label class="switch"><input type="checkbox" aria-label="${esc(it.label)}" data-pref="${esc(it.key)}"${values[it.key] ? ' checked' : ''}><span></span></label></div>`;
     }
     const chosen = (it.options || []).find((o) => o.value === values[it.key]);
     return `<div class="pref choice"><div class="pref-text"><b>${esc(it.label)}</b><small>${esc(chosen ? chosen.help : it.help)}</small></div>
@@ -919,7 +1026,7 @@ function renderPrefs(d) {
         <input type="radio" name="pref-${esc(it.key)}" data-pref="${esc(it.key)}" value="${esc(o.value)}"${o === chosen ? ' checked' : ''}>${esc(o.label)}</label>`).join('')}</div></div>`;
   };
   $('prefs').innerHTML = (p.note ? `<p class="muted prefs-note">${esc(p.note)}</p>` : '')
-    + (p.error ? banner('warn', 'info', esc(p.error)) : '')
+    + (p.error ? banner('warn', 'info', esc(p.error), runButton('refresh_accounts', '重新同步')) : '')
     + `<div class="pref-groups">${p.groups.map((g) => `<div class="card pref-group"><h3>${esc(g.title)}</h3>${g.items.map(item).join('')}</div>`).join('')}</div>`;
 }
 
@@ -928,11 +1035,11 @@ function renderPrefs(d) {
 
 // The accounts these pages can be about: approved, with a role the server has seen.
 function personalAccounts() {
-  return (S.data?.tokens || []).map((a, index) => ({ a, index })).filter(({ a }) => a.state === 'ok' && a.role);
+  return (S.data?.tokens || []).map((a, index) => ({ a, index })).filter(({ a }) => hasRole(a));
 }
 function personalAccount() {
-  const list = personalAccounts();
-  return list.find(({ a }) => a.role.id === S.personalRole) || list[0] || null;
+  const list = personalAccounts().filter(({ a }) => canNotify(a));
+  return list.find(({ a }) => a.role.id === S.personalRole || a.bound_roles?.some((r) => r.id === S.personalRole)) || list[0] || null;
 }
 function personalRoleChoices() {
   const out = [];
@@ -960,9 +1067,12 @@ async function loadPersonal(page) {
   const view = S.personal[page];
   const choice = personalRoleChoice();
   if (!choice) { view.data = null; view.error = null; renderPersonal(page); return; }
+  const role = choice.roleId;
+  if (role !== view.role) view.data = null;
+  view.role = role;
+  view.error = null;
   view.loading = true;
   renderPersonal(page);
-  const role = choice.roleId;
   // Only the newest request of the page counts: an older one answering late (another player,
   // filter or account chosen meanwhile) must not put back what was chosen before.
   const seq = view.seq = (view.seq || 0) + 1;
@@ -970,12 +1080,14 @@ async function loadPersonal(page) {
   const current = () => newest() && personalRoleChoice()?.roleId === role;  // not another role meanwhile
   try {
     const data = await act('personal', { index: choice.index, role, page, query: view.query }, { quiet: true });
-    if (current()) { view.data = data; view.error = null; view.role = role; }
+    if (!Array.isArray(data?.cards)) throw new Error('暂时读不到内容，请点“重试”。');
+    if (current()) view.data = data;
   } catch (error) {
     if (current()) view.error = error.message || String(error);
   } finally {
     if (newest()) {
       view.loading = false;
+      if (!current()) view.role = null;
       renderPersonal(page);
     }
   }
@@ -1002,33 +1114,28 @@ function renderPersonal(page) {
   const view = S.personal[page];
   const choices = personalRoleChoices();
   const choice = personalRoleChoice();
-  const key = JSON.stringify([view.data, view.error, view.loading, S.exporting, choices.map((c) => [c.roleId, c.chip]), choice?.roleId]);
   const box = $('personal-' + page);
-  if (!box || key === view.key) return;
-  view.key = key;
+  if (!box) return;
   if (!choice) {
-    const hasTokens = Boolean((S.data?.tokens || []).length);
-    box.innerHTML = hasTokens
-      ? `<div class="card guide-card"><h3>先登录一次游戏</h3>
-          <p>直接打开并登录《率土之滨》（已在游戏里请退出重登），认出角色后就能查看。</p>
-          <div class="row-actions"><button class="btn ghost" type="button" data-goto="accounts">查看账号状态</button></div></div>`
-      : `<div class="card guide-card"><h3>先一键加入</h3>
-          <p>点下方「一键加入」，登录一次游戏后就能查看。</p>
-          <div class="row-actions"><button class="btn primary" type="button" data-action="join_public">一键加入</button></div></div>`;
+    const html = setupGuide(S.data);
+    if (view.key !== html) { view.key = html; box.innerHTML = html; }
     return;
   }
-  const d = view.data;
+  const key = JSON.stringify([view.data, view.error, view.loading, view.query, S.exporting, choices.map((c) => [c.roleId, c.chip]), choice.roleId]);
+  if (key === view.key) return;
+  view.key = key;
+  const d = view.role === choice.roleId ? view.data : null;
   const who = choices.length > 1 ? `<div class="vfilter"><span>角色</span><div class="chips">${choices.map((c) =>
     `<button class="chip${c.roleId === choice.roleId ? ' active' : ''}" data-prole="${esc(c.roleId)}">${esc(c.chip)}</button>`).join('')}</div></div>` : '';
   const filters = (d?.filters || []).map((f) => `<div class="vfilter"><span>${esc(f.label)}</span><div class="chips">${f.options.map((o) =>
     `<button class="chip${o.value === f.value ? ' active' : ''}" data-pfilter="${esc(f.key)}" data-value="${esc(o.value)}">${esc(o.label)}</button>`).join('')}</div></div>`).join('');
   const asked = personalAsked(view);
-  const refresh = !asked ? '' : `<button class="btn ghost small" data-prefresh="1"${view.loading ? ' disabled' : ''}>${view.loading ? '<span class="spin"></span>读取中' : `${icon('refresh').replace('<svg', '<svg width="14" height="14"')}刷新`}</button>`;
+  const refresh = !asked || view.error ? '' : `<button class="btn ghost small" data-prefresh="1"${view.loading ? ' disabled' : ''}>${view.loading ? '<span class="spin"></span>读取中' : `${icon('refresh').replace('<svg', '<svg width="14" height="14"')}刷新`}</button>`;
   // A page with a box to type in (玩家信息: the name); what is typed goes as the server's `search.key`.
   const search = page !== 'players' ? d?.search : d?.search || view.search || store.get('personalSearch', null) || PERSONAL_SEARCH;
   if (page === 'players' && d?.search) { view.search = d.search; store.set('personalSearch', { key: d.search.key, placeholder: d.search.placeholder }); }
   const box2 = search ? `<form class="inline-form vsearch" data-psearch="${esc(search.key)}"><input type="text" autocomplete="off" spellcheck="false"
-    maxlength="40" value="${esc(view.query[search.key] ?? search.value ?? '')}" placeholder="${esc(search.placeholder || '')}">
+    aria-label="玩家名字" maxlength="40" value="${esc(view.draft ?? view.query[search.key] ?? search.value ?? '')}" placeholder="${esc(search.placeholder || '')}">
     <button class="btn primary" type="submit"${view.loading ? ' disabled' : ''}>查询</button></form>` : '';
   // The exports the server offers (导出玩家信息, 导出考勤表): Excel files saved where the user picks.
   if (page === 'players' && Array.isArray(d?.exports)) store.set('personalExports', d.exports);
@@ -1037,7 +1144,8 @@ function renderPersonal(page) {
     S.exporting === e.kind ? '<span class="spin"></span>正在导出' : esc(e.label)}</button>`).join('');
   const toolbar = `<div class="vtoolbar"><div class="vfilters">${box2}${who}${filters}</div><div class="vactions">${refresh}${exportBtn}</div></div>`;
   let body;
-  if (view.error) body = banner('warn', 'info', esc(view.error));
+  if (view.error) body = banner('warn', 'info', esc(view.error), '<button type="button" class="btn" data-prefresh="1">重试</button>');
+  else if (view.loading) body = `<div class="card empty" role="status">${page === 'players' ? '正在查询玩家…' : '正在读取配队建议…'}</div>`;
   else if (!d && !asked) body = `<div class="card empty">${PERSONAL_EMPTY}</div>`;
   else if (!d) body = '<div class="card empty">正在读取…</div>';
   else body = (d.note ? `<p class="muted prefs-note">${esc(d.note)}</p>` : '')
@@ -1048,7 +1156,14 @@ function renderPersonal(page) {
     + (d.page && d.page.pages > 1 ? `<div class="pager"><button class="btn ghost small" data-ppage="${d.page.page - 1}"${d.page.page <= 1 ? ' disabled' : ''}>上一页</button>
       <span>第 ${d.page.page} / ${d.page.pages} 页，共 ${d.page.total} 条</span>
       <button class="btn ghost small" data-ppage="${d.page.page + 1}"${d.page.page >= d.page.pages ? ' disabled' : ''}>下一页</button></div>` : '');
+  const input = box.querySelector?.('[data-psearch] input');
+  const focused = input && input === document.activeElement;
   box.innerHTML = toolbar + body;
+  if (focused) {
+    const next = box.querySelector('[data-psearch] input');
+    next?.focus({ preventScroll: true });
+    next?.setSelectionRange(input.selectionStart, input.selectionEnd);
+  }
 }
 
 async function exportFile(page, kind) {
@@ -1081,6 +1196,7 @@ function personalClick(event) {
     return true;
   }
   if (role) {
+    if (Number(role.dataset.prole) === personalRoleChoice()?.roleId) return true;
     S.personalRole = Number(role.dataset.prole);
     store.set('personalRole', S.personalRole);
     for (const name of PERSONAL) S.personal[name] = { query: {} };  // its teams are other teams
@@ -1128,10 +1244,11 @@ async function loadPhone(part = 'guide', reset = false, manual = false) {
   const call = ++phoneCall;
   view.loading = part;
   view.feedback = null;
-  if (manual) view.progress = reset ? '正在更换钥匙…' : '正在刷新二维码…';
+  if (manual) view.progress = reset ? '正在重置手机配置…' : '正在刷新二维码…';
   if (reset) {
-    delete view.parts?.node;
-    delete view.parts?.sub;
+    view.parts = {};
+    S.phoneSeen = null;
+    watchPhone(false);
   }
   renderPhone(S.data);
   let rotated = false;
@@ -1142,24 +1259,26 @@ async function loadPhone(part = 'guide', reset = false, manual = false) {
       if (reply.problem) throw new Error(reply.problem);
       takePhone(view, { guide: reply.guide, problem: null });
       rotated = true;
-      view.progress = '已更换钥匙，正在读取新二维码…';
+      view.progress = '已重置，正在读取新二维码…';
       renderPhone(S.data);
     }
     const data = await act('phone', { index: account.index, part }, { quiet: true });
     if (call !== phoneCall || S.phone !== view) return;
+    if (!data || (!data.problem && part === 'guide' && !data.guide)) throw new Error('未能读取手机设置，请重试。');
+    if (rotated && data.problem) throw new Error(data.problem);
     takePhone(view, data);
+    if (!data.problem && part !== 'guide' && !view.parts[part]) throw new Error('暂时取不到二维码，请重试。');
     if (data.selection && view.parts[part]) view.parts[part].selection = data.selection;
     if (manual && !data.problem) {
-      if (!view.parts[part]) throw new Error('暂时取不到二维码，请重试');
       view.feedback = {
         part,
-        text: reset ? '已更换线路并生成新二维码，请先在手机里删掉旧的“率土战局”再重新导入。' : '二维码已刷新。',
+        text: reset ? '已生成新二维码。请先在手机里删掉旧的“率土战局”，再重新导入。' : '二维码已刷新。',
       };
     }
     view.error = null;
   } catch (error) {
     if (call === phoneCall && S.phone === view) {
-      const message = (rotated ? '钥匙已更换，获取新二维码失败：' : '') + (error.message || String(error));
+      const message = (rotated ? '旧二维码已失效。未能读取新二维码。' : '') + (error.message || '请稍后重试。');
       if (view.parts?.[part]) view.feedback = { part, text: message };
       else view.error = message;
     }
@@ -1197,7 +1316,7 @@ function phoneForwarding(exits = []) {
 }
 
 function phoneProblems(p, forwarding, canSwitch = false) {
-  if (!p.running) return [banner('warn', 'info', '上报没有运行，手机现在连不上游戏；到“概览”看原因。')];
+  if (!p.running) return [banner('warn', 'info', '上报没有运行，这台电脑暂时不能转发手机游戏连接。', goButton('overview', '查看概览'))];
   const { problems, states = [] } = forwarding;
   const messages = states.length === 1 ? EXIT_PROBLEMS : {
     busy: '部分手机线路已由另一台电脑接入。',
@@ -1235,14 +1354,14 @@ function reusablePushSources(index, os) {
 
 // The push binding of one account (Bark on an iPhone, ntfy on Android), under the step's text.
 function pushBlock(a, index, os) {
-  if (!a.bark) return '<p class="muted">这个账号暂时不能绑定推送。</p>';
+  if (!a.bark || a.bark.disabled) return '<p class="muted">这个账号暂时不能绑定推送。</p>';
   if (a.bark.bound) {
     const phone = a.bark.kind === 'ntfy' ? '安卓手机' : 'iPhone';
-    const ntfy = a.bark.kind === 'ntfy' ? a.bark.android : null;
-    const sub = ntfy ? `<p class="phone-sub">在 ntfy 里点右下角“+”手动添加：主题 <code>${esc(ntfy.topic)}</code> ${copyLink(ntfy.topic, '复制')}，
-      勾选“使用其他服务器”，<button class="link" data-copy-phone="push">复制服务器地址</button> 后粘贴</p>` : '';
-    return `${sub}<div class="row-actions"><span class="token-text">已绑定 ${phone}</span></div>
-      <div class="row-actions"><button class="btn ghost small" data-action="bark_test" data-index="${index}">发测试推送</button>
+    const ntfy = os === 'android' && a.bark.kind === 'ntfy' ? a.bark.android : null;
+    const sub = ntfy ? `<p class="phone-sub">点 ntfy 右下角“+”。主题 <code>${esc(ntfy.topic)}</code> ${copyLink(ntfy.topic, '复制主题')}　
+      <button class="link" data-copy-phone="push">复制服务器地址</button>（请勿外传）</p>` : '';
+    return `${sub}<div class="row-actions"><span class="muted">已绑定 ${phone}</span>
+      <button class="btn ghost small" data-action="bark_test" data-index="${index}">${(a.bark.kind === 'ntfy') !== (os === 'android') ? `给${phone}` : ''}发测试推送</button>
       <button class="btn ghost small" data-action="bark_unbind" data-index="${index}" data-confirm="解绑后这台${phone}不再收到推送，确定吗？">解绑</button></div>`;
   }
   const sources = reusablePushSources(index, os);
@@ -1254,7 +1373,7 @@ function pushBlock(a, index, os) {
     const text = sources.length ? '或新建独立安卓推送' : '绑定安卓';
     return `${reuse}<div class="row-actions"><button class="${cls}" data-action="ntfy_bind" data-index="${index}">${text}</button></div>`;
   }
-  return `${reuse}<form class="inline-form phone-bark" data-bark-form="${index}"><input type="password" data-bark-input="${index}" spellcheck="false" autocomplete="off" placeholder="粘贴 Bark 里的地址和 Key">
+  return `${reuse}<form class="inline-form phone-bark" data-bark-form="${index}"><input type="password" aria-label="Bark 地址和 Key" data-bark-input="${index}" spellcheck="false" autocomplete="off" placeholder="粘贴 Bark 里的地址和 Key">
     <button class="btn ${sources.length ? '' : 'primary'}" type="submit">绑定</button></form>`;
 }
 
@@ -1278,20 +1397,31 @@ function phoneCheck(step, account, pipes) {
   const line = (cls, text) => `<p class="phone-check ${cls}">${cls === 'ok' ? '✓ ' : cls === 'bad' ? '✗ ' : ''}${esc(text)}</p>`;
   if (step.check === 'push') {
     const bark = account.a.bark;
-    if (!bark || !bark.bound) return line('wait', '还没绑定。绑定后手机会收到一条测试通知。');
-    return bark.error ? line('bad', `已绑定，但上一条推送失败：${bark.error}`) : line('ok', '已绑定：敌情通知会按“提醒”页的设置推送到这台手机。');
+    if (!bark || bark.disabled) return '';
+    if (!bark.bound) return line('wait', '还没绑定');
+    if (bark.kind && (bark.kind === 'ntfy') !== (S.phoneOs === 'android')) {
+      return line('wait', '已绑定另一种手机。若要改用当前手机接收推送，请先解绑，再重新绑定。');
+    }
+    if (bark.error) return line('bad', `上一条推送失败。${bark.error}`);
+    if (S.data?.notice_prefs?.values?.push === 'off' && !S.data.notice_prefs.error) return line('wait', '已绑定，但“提醒”页关闭了手机推送。');
+    return line('ok', bark.kind === 'ntfy' ? '主题已生成。请完成订阅并测试推送。' : '可点“发测试推送”确认手机能收到。');
   }
   if (step.check !== 'connect') return '';
   const seen = S.phoneSeen && S.phoneSeen.role === account.a.role.id ? S.phoneSeen.status : undefined;
-  if (pipes) return line('ok', `手机已连上：正在经这台电脑转发 ${pipes} 条游戏连接。`);
-  if (S.data?.phone?.enroll) return line('bad', '还没有扫码开通手机线路：请先点“上一步”回到扫码步骤，扫完二维码后再来检查。');
+  if (pipes) return line('ok', `手机已连上，正在经这台电脑转发 ${pipes} 条游戏连接。${personalAccounts().length > 1 ? '（所有账号合计）' : ''}`);
+  if (S.data?.phone?.running === false) return '';
+  if (S.data?.phone?.enroll) return line('wait', '还没有扫码开通手机线路。请回到扫码步骤完成配置，再来检查。');
   if (seen === undefined) return line('wait', '正在检查手机连上了没有……');
-  if (seen === null) return '';  // the server cannot tell
-  if (seen.misrouted) return line('bad', '小火箭把其他应用的连接也交给了这个节点，规则没生效：回到上一步，在小火箭“配置”页点这份配置选“使用配置”；首页“全局路由”选“配置”，不要选“代理”。');
-  if (seen.game !== null && seen.game < 600) return line('ok', '手机已连上，最近有游戏连接经过中转。');
-  if (seen.checked !== null && seen.checked < 600) {
-    return seen.check_ok ? line('ok', '手机已连上：连通性测试通过，可以进游戏了。')
-      : line('bad', '手机连到了中转，但这台电脑没连上中转：看这个页面顶部的提示。');
+  if (!seen) return line('wait', '暂时无法确认手机连接，稍后会自动检查。');
+  if (seen.misrouted) return line('bad', S.phoneOs === 'android'
+    ? '连接规则没生效。请在 v2rayNG 更新订阅并选中刚导入的配置，再重新启动连接。'
+    : '连接规则没生效。请在小火箭“配置”页选择“使用配置”，再把首页的“全局路由”设为“配置”。');
+  if (Number.isFinite(seen.game) && seen.game < 600 && (!Number.isFinite(seen.checked) || seen.game <= seen.checked)) {
+    return line('ok', '最近有游戏连接经过中转。当前连接数可在“概览”查看。');
+  }
+  if (Number.isFinite(seen.checked) && seen.checked < 600) {
+    return seen.check_ok ? line('ok', '手机已连上，最近一次连通性测试通过。')
+      : line('bad', '上次测试时手机已连上中转，但这台电脑没连上中转。请检查电脑网络后再测。');
   }
   return line('wait', '还没看到手机连上来。照上面做完后，这里每 10 秒自动检查一次。');
 }
@@ -1304,12 +1434,18 @@ function watchPhone(on) {
   const tick = async () => {
     const account = personalAccount();
     if (S.page !== 'phone' || !account) { phoneTimer = null; return; }
+    const timer = phoneTimer;
+    let status = null;
     try {
       const reply = await act('phone_status', { index: account.index }, { quiet: true });
-      S.phoneSeen = { role: account.a.role.id, status: reply ? reply.status : null };
+      status = reply?.status || null;
     } catch { /* tried again next time */ }
-    renderPhone(S.data);
-    if (phoneTimer) phoneTimer = setTimeout(tick, 10000);
+    if (phoneTimer !== timer) return;
+    if (personalAccount()?.a.role.id === account.a.role.id) {
+      S.phoneSeen = { role: account.a.role.id, status };
+      renderPhone(S.data);
+    }
+    if (phoneTimer === timer) phoneTimer = setTimeout(tick, 10000);
   };
   phoneTimer = setTimeout(tick, 0);
 }
@@ -1339,38 +1475,34 @@ function renderPhone(d) {
   if (!d) return;
   const p = d.phone || { exits: [] };
   const view = S.phone;
-  const accounts = personalAccounts();
+  const accounts = personalAccounts().filter(({ a }) => canNotify(a));
   const account = personalAccount();
   const os = S.phoneOs === 'iphone' || S.phoneOs === 'android' ? S.phoneOs : null;
   const forwarding = phoneForwarding(p.exits);
-  const problems = phoneProblems(p, forwarding, Boolean(account)).join('');
+  const problems = !account || (!p.running && d.capture?.state !== 'running') ? '' : phoneProblems(p, forwarding, Boolean(view.guide)).join('');
   if (S.phoneProblems !== problems) { S.phoneProblems = problems; $('phone-status').innerHTML = problems; }
   const pipes = forwarding.pipes;
   const steps = os && view.guide ? view.guide[os] || [] : [];
   const at = Math.min(phoneStep(os), Math.max(steps.length - 1, 0));
   const step = steps[at];
-  watchPhone(S.page === 'phone' && Boolean(account) && step?.check === 'connect');
+  watchPhone(S.page === 'phone' && Boolean(account) && step?.check === 'connect' && !view.error && !view.problem && !view.loading);
   const qrPart = step && PHONE_QR[step.show] ? step.show : null;
   const { key: _drawn, ...shown } = view;
-  const key = JSON.stringify([shown, accounts.map(({ a }) => [a.role.id, a.bark?.bound, a.bark?.kind, a.bark?.binding, a.site]), account?.a.role.id, account?.a.bark, account?.a.site, os, pipes, S.phoneStep, S.phoneSeen]);
+  const key = account ? JSON.stringify([shown, accounts.map(({ a, index }) =>
+    [index, a.role.id, a.role.label, a.bark?.bound, a.bark?.kind, a.bark?.binding, a.site]), account.a.role.id, account.a.bark, os, pipes, p.enroll, p.running,
+    S.phoneStep, S.phoneSeen, d.notice_prefs?.values?.push, d.notice_prefs?.error]) : setupGuide(d);
   if (key === view.key) return;
   const box = $('phone-box');
   if (!account) {
     view.key = key;
-    const hasTokens = Boolean((d.tokens || []).length);
-    box.innerHTML = hasTokens
-      ? `<div class="card guide-card"><h3>先登录一次游戏</h3>
-          <p>直接登录一次《率土之滨》（已在游戏里请退出重登），认出角色后就能在这里按步骤配置用手机玩并收通知。</p>
-          <div class="row-actions"><button class="btn ghost" type="button" data-goto="accounts">查看账号状态</button></div></div>`
-      : `<div class="card guide-card"><h3>先一键加入，再设置手机</h3>
-          <p>点下方「一键加入」，登录一次游戏后就能在这里按步骤配置用手机玩并收通知。</p>
-          <div class="row-actions"><button class="btn primary" type="button" data-action="join_public">一键加入</button></div></div>`;
+    box.innerHTML = key;
     return;
   }
   if (view.role !== account.a.role.id || (!view.guide && view.problem === undefined && !view.error && !view.loading)) { loadPhone(); return; }
   if (qrPart && !(view.parts || {})[qrPart] && !view.loading && !view.error && !view.problem) { loadPhone(qrPart); return; }
   view.key = key;
-  const typed = [...document.querySelectorAll('#phone-box [data-bark-input]')].map((input) => input.value)[0] || '';
+  const oldInput = box.querySelector?.('[data-bark-input]');
+  const typed = oldInput?.dataset.barkRole === String(account.a.role.id) ? oldInput.value : '';
   const chips = (name, items) => `<div class="vfilter"><span>${name}</span><div class="chips">${items}</div></div>`;
   const who = accounts.length > 1 ? chips('账号', accounts.map(({ a }) =>
     `<button class="chip${a.role.id === account.a.role.id ? ' active' : ''}" data-phone-role="${esc(a.role.id)}">${esc(roleName(a.role.label))}</button>`).join('')) : '';
@@ -1381,19 +1513,18 @@ function renderPhone(d) {
     ? '<p class="phone-multi-note muted">同一台电脑的多个账号共用一个手机节点即可，无需每个号都重复扫码；只需在第 1 步给每个账号绑定推送。</p>' : '';
   const guideUrl = os === 'iphone' ? iphoneGuideUrl(account.a.site) : '';
   const guideBar = guideUrl
-    ? `<div class="phone-guide-bar"><a class="btn primary small" href="${esc(guideUrl)}" target="_blank" rel="noopener">打开苹果必看避坑指南（图文）</a>`
+    ? `<div class="phone-guide-bar"><a class="btn ghost small" href="${esc(guideUrl)}" target="_blank" rel="noopener">苹果必看避坑指南</a>`
       + `<button class="btn ghost small" type="button" data-copy-text="${esc(guideUrl)}">复制指南链接</button>`
-      + '<span class="muted">专属链接，可发到自己手机对照查看（别外传）</span></div>'
+      + '<span class="muted">个人链接，请勿外传</span></div>'
     : '';
-  const bar = `<div class="phone-bar">${who}${phones}${dots}</div>${multiNote}${guideBar}`;
+  const bar = `<div class="phone-bar">${who}${os ? phones : ''}${dots}</div>${multiNote}${guideBar}`;
   let body;
   if (view.error) body = banner('warn', 'info', `${esc(view.error)}`, '<button class="btn" data-phone-retry="1">重试</button>');
-  else if (view.problem) body = banner('warn', 'info', esc(view.problem));
+  else if (view.problem) body = banner('warn', 'info', esc(view.problem), '<button class="btn" data-phone-retry="1">重试</button>');
   else if (!view.guide) body = '<div class="card empty">正在读取…</div>';
   else if (!os) body = `<div class="card guide-card">
     <h3>选择你的手机</h3>
-    <p>用手机玩需要<b>推送软件</b>（收通知）和<b>连接软件</b>（把手机游戏数据经电脑上报）两个软件配合使用，缺一不可：选好手机后请按步骤一直做到最后一步。</p>
-    <p class="muted">iPhone 用 Bark + 小火箭（Shadowrocket）；安卓用 ntfy + v2rayNG（手机玩时电脑保持开机并运行本程序）。</p>
+    <p>只在电脑上玩，想用手机收通知，可以只设置推送。<br>要在手机上玩并收通知，请完成全部步骤，保持电脑开机、助手运行。</p>
     <div class="row-actions">
       <button class="btn primary" type="button" data-phone-os="iphone">我是 iPhone</button>
       <button class="btn primary" type="button" data-phone-os="android">我是安卓手机</button>
@@ -1404,12 +1535,13 @@ function renderPhone(d) {
     if (qrPart) {
       const part = view.parts[qrPart];
       media = part && part.qr ? `<img class="qr" alt="${PHONE_QR[qrPart].alt}" src="${svgImage(part.qr)}">`
-        : part ? '<div class="qr-none">服务器没给二维码，复制下面的地址到手机上导入</div>' : '<div class="qr-none"><span class="spin dark"></span></div>';
-      extra = part?.copy ? `<p class="phone-links"><button class="link" data-copy-phone="${esc(part.copy)}">${PHONE_QR[qrPart].copy}</button>（手机上扫不了码时用）</p>` : '';
+        : part ? `<div class="qr-none">${part.copy ? '暂无二维码，请复制地址到手机上导入。' : '未能读取二维码，请重新打开“手机”页。'}</div>`
+          : '<div class="qr-none" role="status"><span class="spin dark"></span>正在读取二维码…</div>';
+      if (part?.copy) media += `<p class="phone-links"><button class="link" data-copy-phone="${esc(part.copy)}">${PHONE_QR[qrPart].copy}</button></p>`;
       if (part?.selection) extra += `<p class="muted">本机测速 ${esc(part.selection.ms)} ms</p>`;
       if (PHONE_QR[qrPart].keyed && (part || view.progress)) {
         const disabled = view.loading ? ' disabled' : '';
-        extra += `<p><button class="btn" data-phone-refresh="${qrPart}"${disabled}>更换线路 / 重置二维码</button></p>`;
+        extra += `<p class="muted phone-qr-note">配置码和链接仅供本人使用，请勿外传。</p><p><button class="btn ghost small" data-phone-refresh="${qrPart}"${disabled}>更换线路 / 重置二维码</button></p>`;
         if (view.progress) extra += `<p role="status"><span class="spin dark"></span> ${esc(view.progress)}</p>`;
         else if (view.feedback?.part === qrPart) extra += `<p role="status">${esc(view.feedback.text)}</p>`;
       }
@@ -1423,7 +1555,10 @@ function renderPhone(d) {
         <button class="btn primary${at < steps.length - 1 ? '' : ' invisible'}" data-phone-step="${at + 1}">下一步</button></div></div>`;
   }
   box.innerHTML = bar + body;
-  document.querySelectorAll('#phone-box [data-bark-input]').forEach((input) => { input.value = typed; });
+  document.querySelectorAll('#phone-box [data-bark-input]').forEach((input) => {
+    input.dataset.barkRole = String(account.a.role.id);
+    input.value = typed;
+  });
 }
 
 
@@ -1471,6 +1606,8 @@ async function phoneClick(event) {
       store.set('phoneStep', S.phoneStep);
     }
     S.phone = {};
+    S.phoneSeen = null;
+    watchPhone(false);
     loadPhone();
     return true;
   }
@@ -1517,7 +1654,13 @@ async function phoneClick(event) {
     }
     return true;
   }
-  if (event.target.closest('[data-phone-retry]')) { S.phone.error = null; renderPhone(S.data); return true; }
+  if (event.target.closest('[data-phone-retry]')) {
+    if (S.phone.loading) return true;
+    S.phone.error = null;
+    delete S.phone.problem;
+    loadPhone();
+    return true;
+  }
   return false;
 }
 
@@ -1529,16 +1672,14 @@ function renderSettings(d) {
   autostart.closest('.setting').title = s.autostart_available ? '' : '只有打包好的 Windows 程序可以设置';
   $('set-keep').checked = s.keep_running;
   const mode = s.capture_mode || (s.dumpcap ? 'dumpcap' : 'none');
-  const autostartDesc = $('autostart-desc');
-  if (autostartDesc) {
-    autostartDesc.textContent = mode === 'pktmon'
-      ? '登录 Windows 后自动在后台开始上报，不弹窗口（使用内置抓包时开机会弹一次权限确认，安装 Wireshark 可免弹窗）。'
-      : '登录 Windows 后自动在后台开始上报，不弹窗口；这样启动时，关掉窗口也不会停。';
-  }
+  $('autostart-desc').textContent = !s.autostart_available ? '仅 Windows 整合包支持开机自动启动。'
+    : '登录 Windows 后在后台运行，关掉窗口也会继续上报。' + (mode === 'pktmon' ? '使用内置抓包时可能需要确认权限。' : '');
   $('capture-mode').textContent = mode === 'pktmon'
-    ? 'Windows 内置抓包（免装 Wireshark，仅首次启动时在系统权限弹窗点“是”）'
-    : mode === 'dumpcap' ? 'Wireshark（dumpcap，免权限弹窗）'
-    : '没有找到可用的抓包组件，请安装 Wireshark';
+    ? 'Windows 内置抓包。每次启动时如弹出权限提示，请点“是”。'
+    : mode === 'dumpcap' ? 'Wireshark（dumpcap）'
+    : s.pktmon ? '未找到指定的 Wireshark，请改用内置抓包或重新选择文件。'
+    : '未找到可用的网络组件。请安装 Wireshark，或手动选择 dumpcap.exe。';
+  $('install-help').textContent = (s.pktmon ? '内置方式能正常上报时无需安装。' : '') + '安装时保留 Npcap，完成后重启电脑。';
   const backendBox = $('set-capture-backend');
   if (backendBox) {
     const canSwitch = Boolean(s.windows && s.pktmon);
@@ -1551,7 +1692,7 @@ function renderSettings(d) {
     });
   }
   $('dumpcap-path').textContent = s.dumpcap ? `${s.dumpcap}${s.dumpcap_picked ? '（手动选择）' : '（自动找到）'}`
-    : s.pktmon ? '未安装（当前使用 Windows 内置抓包，无需安装）' : '没有找到，请安装 Wireshark 或手动选择';
+    : mode === 'pktmon' ? '未找到。当前使用 Windows 内置抓包，无需安装。' : '未找到，请安装 Wireshark 或手动选择';
   $('forget-dumpcap').classList.toggle('hidden', !s.dumpcap_picked);
   $('pick-dumpcap').disabled = !s.windows;
 }
@@ -1559,26 +1700,31 @@ function renderSettings(d) {
 function renderChecks(d) {
   const row = (ok, name, text) => `<div class="check-row ${ok === null ? 'unknown' : ok ? 'ok' : 'bad'}"><i>${icon(ok === null ? 'question' : ok ? 'check' : 'cross')}</i><b>${name}</b><span>${esc(text)}</span></div>`;
   const accounts = d.tokens;
-  const offline = accounts.length && accounts.every((a) => a.state === 'offline');
-  const serverOk = !offline && accounts.some((a) => a.state !== 'checking');
-  const hasOk = accounts.some((a) => a.state === 'ok');
-  const accountOk = accounts.length
-    ? (hasOk && accounts.every((a) => a.state === 'ok' || isNeedLogin(a)) ? true
-      : accounts.every((a) => a.state === 'checking') ? null : false)
-    : false;
-  const accountText = accounts.length
-    ? accounts.map((a) => `${accountDisplay(a)} ${accountState(a)[0]}`).join('；')
-    : '还没有添加账号';
+  const offline = accounts.filter((a) => a.state === 'offline').length;
+  const responded = accounts.some((a) => !['checking', 'offline'].includes(a.state));
+  const accountOk = accounts.some((a) => a.state === 'invalid' || a.state === 'problem') ? false
+    : accounts.some((a) => a.state === 'ok') && accounts.every((a) => a.state === 'ok' || isNeedLogin(a)) ? true : null;
+  const accountText = accounts.length ? accounts.map((a) => `${accountDisplay(a)} ${accountState(a)[0]}`).join('，') : '还没有添加账号';
   const mode = d.settings.capture_mode || (d.settings.dumpcap ? 'dumpcap' : 'none');
   const netText = mode === 'pktmon' ? 'Windows 内置抓包（无需 Wireshark）'
-    : d.settings.dumpcap || '没有找到可用的抓包组件（Wireshark）';
+    : d.settings.dumpcap || (d.settings.pktmon ? '指定的文件不可用，可到“设置”切换到内置抓包' : '未找到 Wireshark，请在“设置”里安装或手动选择');
+  const v = captureView(d);
+  const on = d.capture.state === 'running';
+  const canSend = accounts.some((a) => a.state !== 'invalid');
+  $('send-diag').classList.toggle('hidden', !canSend);
+  $('diag-help').textContent = (canSend ? '发送失败时可复制诊断信息。' : '暂无可用账号，请复制诊断信息。')
+    + '内容包括角色、运行环境和近期日志，请仅私下发给管理员。';
   const rows = [
-    row(serverOk ? true : offline ? false : null, '服务器', offline ? '连接异常' : serverOk ? '已连接' : '未检查'),
+    row(offline ? (responded ? null : false) : responded ? true : null, '服务器',
+      offline ? (responded ? '部分账号暂时无法检查，正在重试' : '连接异常，正在自动重试') : responded ? '上次检查已连接' : '尚未检查'),
     row(accountOk, '账号', accountText),
     row(mode !== 'none', '网络组件', netText),
-    row(d.capture.state === 'running' ? true : d.capture.state === 'error' ? false : null, '上报', d.capture.state === 'running' ? '运行中' : d.capture.error || '未运行'),
-    row(d.stats.connections > 0 ? true : null, '连接', d.stats.connections > 0 ? `${d.stats.connections} 条` : '最近 5 分钟没有看到游戏连接（没在玩游戏时正常）'),
+    row(v.cls === 'err' ? false : v.cls ? null : on, '上报', v.cls ? `${v.title}。${v.desc}` : '运行中'),
+    row(on && d.stats.connections > 0 ? true : null, '游戏连接', !on ? '开始上报后检查' : d.stats.connections > 0
+      ? `最近 5 分钟看到 ${d.stats.connections} 条游戏连接` : '最近 5 分钟未看到游戏连接。没在玩时为 0 很正常。'),
   ];
+  if (accounts.some(canNotify)) rows.push(row(accounts.filter(canNotify).every(showLocal) || null, '本机通知', accounts.filter(canNotify).map((a) =>
+    `${accountDisplay(a)} ${a.local_notify === false ? '已关闭' : '已开启'}`).join('，') + '（可在“账号”页调整）'));
   const html = rows.join('');
   if ($('checks').dataset.html !== html) { $('checks').innerHTML = html; $('checks').dataset.html = html; }
 }
@@ -1589,7 +1735,11 @@ function appendLogs(lines) {
   for (const line of lines) {
     const div = document.createElement('div');
     div.className = line.level === 'info' ? '' : line.level;
-    div.innerHTML = `<span class="t">${clock(line.time)}</span>${esc(line.text)}`;
+    const message = line.text.replace(/^notifications interrupted:.*/, '通知连接中断，正在自动重连')
+      .replace(/^notifications unavailable:.*/, '暂时无法接收通知，正在自动重试')
+      .replace(/^notifications resumed$/, '通知连接已恢复')
+      .replace(/^upload deferred:.*/, '上传暂缓，程序会自动重试');
+    div.innerHTML = `<span class="t">${clock(line.time)}</span>${esc(message)}`;
     fragment.append(div);
   }
   box.append(fragment);
@@ -1632,7 +1782,7 @@ const CHAT_STATES = {
   online: (c) => [c.online != null ? `在线 ${c.online} 人` : '已连接', ''],
   connecting: () => ['连接中…', ''],
   offline: (c) => [c.error || '连不上群聊，稍后自动重连', 'err'],
-  unavailable: () => ['添加账号并登录游戏后就能群聊', 'err'],
+  unavailable: () => ['暂时无法群聊', ''],
 };
 function chatClock(seconds) {
   const date = new Date(seconds * 1000), now = new Date();
@@ -1724,18 +1874,20 @@ function renderChat(d) {
   if (!S.busy.has('chat-mention')) $('chat-mention').checked = c.mention_push === true;
   $('chat-mention').disabled = !c.phone;
   // Said on hovering 通知提醒, not beside it (2026-11-13 user).
-  $('chat-mention-tip').title = c.phone ? '勾选后其他成员 @ 你时也推送到手机；管理员 @ 你一定会推送' : '先在“手机”页绑定手机，@ 你时才能推送';
+  $('chat-mention-tip').title = c.phone ? '勾选后其他成员 @ 你时也会发出手机推送' : '先绑定手机推送，才能接收群聊提醒';
   const canSend = c.state === 'online';
   $('chat-text').disabled = !canSend;
+  $('chat-text').placeholder = canSend ? '说点什么…（Enter 发送，Shift+Enter 换行）' : '连接后可以发送消息';
   $('chat-at-button').disabled = !canSend;
-  if (!canSend) closeChatAt();
+  $('chat-emoji-button').disabled = !canSend;
+  if (!canSend) { closeChatAt(); $('chat-emoji').hidden = true; }
   if (!S.busy.has('chat')) $('chat-submit').disabled = !canSend;
   $('chat-image-button').disabled = !canSend;
   const list = $('chat-list'), messages = S.chat.messages;
   const last = messages.length ? messages[messages.length - 1].seq : 0;
   if (last > S.chat.seen) { S.chat.seen = last; store.set(chatSeenKey(), last); }
   if (S.page === 'chat' && !document.hidden) chatReportPresence(false);
-  const key = `${messages.length}:${messages[0]?.seq}:${last}:${S.chat.more}:${S.chat.loading}:${c.name}:${S.chat.gone.size}:${S.chat.recalled}:${c.admin}`;
+  const key = `${messages.length}:${messages[0]?.seq}:${last}:${S.chat.more}:${S.chat.loading}:${c.name}:${S.chat.gone.size}:${S.chat.recalled}:${c.admin}:${c.state}:${d.tokens.length}`;
   if (key === S.chat.key) return;
   S.chat.key = key;
   const atBottom = S.chat.bottom || list.scrollHeight - list.scrollTop - list.clientHeight < 80;
@@ -1752,7 +1904,11 @@ function renderChat(d) {
     const at = !m.mine && c.name && m.text.includes(`@${c.name}`);  // someone @s me
     parts.push(`<div class="msg${m.mine ? ' mine' : ''}${m.official ? ' official' : ''}${at ? ' at' : ''}">${avatar(m, looks)}<div class="col"><span class="who">${esc(m.name)}${m.official ? '<b class="tag-official">官方</b>' : m.staff ? '<b class="tag-staff">管理员</b>' : ''}${!m.official && m.avatar?.tag ? `<b class="tag-av" data-look="${looks.length - 1}">${esc(m.avatar.tag)}</b>` : ''}</span>${chatBody(m)}${recall}</div></div>`);
   }
-  if (!messages.length) parts.push('<div class="empty">还没有消息。打个招呼吧</div>');
+  if (!messages.length) {
+    if (!d.tokens.length) parts.push(guideCard({ icon: 'chat', title: '加入后即可使用群聊', actions: goButton('accounts', '添加账号') }));
+    else if (c.state === 'unavailable') parts.push(guideCard({ icon: 'chat', title: '等待可用的账号', actions: accountButton() }));
+    else parts.push(`<div class="empty">${canSend ? '还没有消息。打个招呼吧' : c.state === 'offline' ? '连接恢复后会自动接收新消息' : '正在连接群聊…'}</div>`);
+  }
   list.innerHTML = parts.join('');
   chatLooks(list, looks);
   if (atBottom) list.scrollTop = list.scrollHeight;
@@ -1890,6 +2046,7 @@ function chatDrawPending() {
   }));
 }
 function chatAddImages(list) {
+  if ($('chat-text').disabled) return toast('等群聊连上后再添加图片。', true);
   const images = [...list].filter((f) => f.type.startsWith('image/'));
   if (list.length && !images.length) toast('只能发图片', true);
   for (const file of images) {
@@ -1962,7 +2119,7 @@ async function submitChatRename() {
   showErr('');
   S.busy.add('chat-rename');
   try {
-    const r = await withBusy(btn, '修改中', () => act('chat_rename', { name }));
+    const r = await withBusy(btn, '修改中', () => act('chat_rename', { name }, { quiet: true }));
     if (S.data?.chat && r && r.name) {
       S.data.chat.name = r.name;
       S.data.chat.can_rename = r.can_rename === true;
@@ -2087,29 +2244,39 @@ chatInput.addEventListener('input', event => {
 async function chatSend() {
   closeChatAt();
   const input = $('chat-text');
-  const text = input.value.trim();
-  if ((!text && !chatPending.length) || S.busy.has('chat')) return;
+  const draft = input.value, text = draft.trim(), account = S.chat.account;
+  if (input.disabled || (!text && !chatPending.length) || S.busy.has('chat')) return;
   if (text.length > 500) return toast('消息太长了，最多 500 个字', true);
   S.busy.add('chat');
   try {
-    await withBusy($('chat-submit'), '', async () => {
+    await withBusy($('chat-submit'), '发送中', async () => {
       let first = true;
-      while (chatPending.length) {  // what did not go stays, to be sent again
-        const item = chatPending[0];
+      // Only send attachments present when Send was pressed. A newly typed
+      // draft or newly attached picture is for the next message.
+      for (const item of [...chatPending]) {
+        if (!chatPending.includes(item)) continue;
         let shrunk;
-        try { shrunk = await chatShrink(item.file); } catch (error) { toast(error.message, true); throw error; }
+        let data;
+        try {
+          shrunk = await chatShrink(item.file);
+          data = await chatBase64(shrunk.blob);
+        } catch (error) { toast(error.message || '图片读取失败，请重新选择。', true); throw error; }
         if (!first) await new Promise((resolve) => setTimeout(resolve, CHAT_SEND_GAP));
+        if (!chatPending.includes(item)) continue;
+        if (account !== S.chat.account) return toast('群聊账号已切换，请确认剩余内容后再发送。', true);
         first = false;
-        await act('chat_image', { type: shrunk.blob.type, data: await chatBase64(shrunk.blob), w: shrunk.w, h: shrunk.h });
+        await act('chat_image', { type: shrunk.blob.type, data, w: shrunk.w, h: shrunk.h });
         URL.revokeObjectURL(item.url);
-        chatPending.shift();
+        const index = chatPending.indexOf(item);
+        if (index !== -1) chatPending.splice(index, 1);
         chatDrawPending();
         S.chat.bottom = true;
       }
       if (text) {
         if (!first) await new Promise((resolve) => setTimeout(resolve, CHAT_SEND_GAP));
+        if (account !== S.chat.account) return toast('群聊账号已切换，请确认内容后再发送。', true);
         await act('chat_send', { text });
-        input.value = '';
+        if (input.value === draft && S.chat.account === account) input.value = '';
         chatCount();
       }
     });
@@ -2117,7 +2284,7 @@ async function chatSend() {
   } catch { /* shown */ } finally {
     S.busy.delete('chat');
     render();
-    input.focus();
+    if (S.page === 'chat') input.focus();
   }
 }
 $('chat-text').addEventListener('keydown', (event) => {
@@ -2188,38 +2355,62 @@ window.addEventListener('pagehide', () => {
 function show(page) {
   if (MINI) page = 'notices';
   else if (S.data && !noticesEnabled(S.data) && (page === 'notices' || page === 'prefs' || page === 'phone')) page = defaultPage(S.data);
+  const changed = page !== S.page;
+  if (changed && S.page === 'phone') watchPhone(false);
   S.page = page;
   // The steps and keyed QR codes are read again when opening the phone page so server-side failover
   // immediately surfaces the new QR code; the static rules QR stays cached.
   if (page === 'phone') {
+    S.phoneSeen = null;
+    watchPhone(false);
     const rules = S.phone.parts?.rules ? { rules: S.phone.parts.rules } : undefined;
     S.phone = S.phone.role ? { role: S.phone.role, ...(rules ? { parts: rules } : {}) } : {};
   }
-  document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.page === page));
+  document.querySelectorAll('.nav-item').forEach((b) => {
+    b.classList.toggle('active', b.dataset.page === page);
+    if (b.dataset.page === page) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
   document.querySelectorAll('.page').forEach((p) => p.classList.toggle('active', p.id === 'page-' + page));
   $('page-title').textContent = PAGES[page][0];
   $('page-sub').textContent = PAGES[page][1];
   if (!MINI) history.replaceState(null, '', '#' + page);
   chatReportPresence(true);
   render();
+  if (changed) document.querySelector?.('.main')?.scrollTo(0, 0);
   if (page === 'notices') window.getSelection?.()?.removeAllRanges?.();
   if (page === 'diagnostics') $('log').scrollTop = $('log').scrollHeight;
   if (page === 'chat') { S.chat.bottom = true; S.chat.key = ''; render(); $('chat-text').focus(); }
-  // Shown as it was left; read only when a name was asked for another account meanwhile.
-  if (PERSONAL.has(page)) {
-    const view = S.personal[page], choice = personalRoleChoice();
-    if (choice && personalAsked(view) && !view.loading && view.role !== choice.roleId) loadPersonal(page);
-  }
 }
 
 const MESSAGES = {
-  bark_test: '已发送测试推送，看看手机有没有收到', ntfy_bind: '已生成安卓推送主题，请在 ntfy 里手动添加订阅', bark_unbind: '已解绑手机推送', remove_token: '已删除账号',
-  open_installer: '正在打开 Wireshark 安装程序，或在浏览器里下载', defer_update: '已暂缓自动重启，需要时可随时点“立即重启”',
+  bark_test: '测试推送已发出，请在手机上确认是否收到', ntfy_bind: '已生成安卓推送主题，请在 ntfy 里添加订阅', bark_unbind: '已解绑手机推送', remove_token: '已从这台电脑移除账号',
+  refresh_accounts: '正在重新检查，请留意账号状态', defer_update: '已暂缓自动重启，需要时可随时点“立即重启”',
 };
+const ACTION_PROGRESS = {
+  join_public: '加入中', start: '启动中', restart_capture: '重启中', refresh_accounts: '检查中', remove_token: '移除中',
+  rejoin_answer: '提交中', stop_computer: '停用中', bark_test: '发送中', bark_unbind: '解绑中', ntfy_bind: '绑定中',
+  open_installer: '正在打开', restart_for_update: '重启中',
+};
+
+function installerResult(result) {
+  toast(result === 'installer' ? '已打开安装程序，请保留 Npcap，安装后重启电脑。' : '请在浏览器里下载 Wireshark，安装时保留 Npcap。');
+}
 
 document.addEventListener('click', async (event) => {
   const nav = event.target.closest('[data-page]');
   if (nav) return show(nav.dataset.page);
+  if (event.target.closest('[data-manual]')) {
+    show('accounts');
+    const input = $('add-token');
+    input.closest('details').open = true;
+    input.focus();
+    return;
+  }
+  if (event.target.closest('[data-filter-all]')) {
+    filterNotices('all');
+    return renderNotices();
+  }
   const goto = event.target.closest('[data-goto]');
   if (goto) {
     if (goto.dataset.goto === 'phone' && goto.dataset.gotoRole) {
@@ -2238,7 +2429,9 @@ document.addEventListener('click', async (event) => {
       }
       S.phone = {};
     }
-    return show(goto.dataset.goto);
+    show(goto.dataset.goto);
+    if (goto.dataset.goto === 'settings') $('set-capture-backend').closest('.card').scrollIntoView({ block: 'start' });
+    return;
   }
   if (event.target.closest('[data-chat-older]')) return chatOlder();
   if (event.target.closest('[data-chat-rename]')) return openChatRename();
@@ -2260,11 +2453,16 @@ document.addEventListener('click', async (event) => {
     const id = army.dataset.detail;
     if (!S.openRows.delete(id)) S.openRows.add(id);
     if (S.openRows.size > 200) S.openRows.delete(S.openRows.values().next().value);
-    return renderNotices();
+    const focused = document.activeElement === army;
+    renderNotices();
+    if (focused) document.querySelector(`tr[data-detail="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+    return;
   }
   const chatUse = event.target.closest('[data-chat-use]');
   if (chatUse) {
     if (chatUse.classList.contains('active')) return;
+    if (S.busy.has('chat')) return toast('消息正在发送，请稍后再切换账号。');
+    if (($('chat-text').value.trim() || chatPending.length) && !confirm('有尚未发送的内容。切换后将使用另一个账号发送，确定切换吗？')) return;
     try { await act('chat_use', { index: Number(chatUse.dataset.chatUse) }); } catch { /* act said why */ }
     return;
   }
@@ -2274,8 +2472,8 @@ document.addEventListener('click', async (event) => {
   if (dismiss) return closeBanner(dismiss.closest('.banner').dataset.id);
   const copy = event.target.closest('[data-copy-site]');
   if (copy) {
-    try { await navigator.clipboard.writeText(S.data.tokens[Number(copy.dataset.copySite)].site); toast('链接已复制'); }
-    catch { toast('复制失败，请点“打开”后在浏览器里复制地址', true); }
+    try { await navigator.clipboard.writeText(S.data.tokens[Number(copy.dataset.copySite)].site); toast('个人链接已复制，请勿外传。'); }
+    catch { toast('复制失败，请点“打开网站”后在浏览器里复制地址', true); }
     return;
   }
   const button = event.target.closest('[data-action]');
@@ -2283,13 +2481,15 @@ document.addEventListener('click', async (event) => {
   if (button.dataset.confirm && !confirm(button.dataset.confirm)) return;
   const action = button.dataset.action;
   if (action === 'join_public') {
+    if (S.busy.has('adding')) return;
     const tokens = S.data?.tokens || [];
     if (tokens.some(isNeedLogin)) {
-      toast('已有还没登录游戏的账号，直接登录游戏绑定即可，无需重复生成', true);
+      toast('已有待登录的账号，请按“账号”页提示完成绑定。', true);
       return;
     }
+    if (tokens.some((a) => a.state === 'checking')) return toast('正在检查已添加的账号，请稍候。');
     if (tokens.some((a) => a.state === 'ok')
-        && !confirm('当前已有正常运行的账号。同一网易账号的不同区角色共用这 1 个账号，直接登录切换即可，无需再添加。\n\n只有要在同一台电脑上登录第二个不同的网易账号时，才需要再生成一个。确定要添加新账号吗？')) {
+        && !confirm('同一网易账号切区或切角色，直接登录游戏即可。\n\n确定要添加另一个网易账号吗？')) {
       return;
     }
   }
@@ -2297,15 +2497,28 @@ document.addEventListener('click', async (event) => {
   if (button.dataset.answer) extra.answer = button.dataset.answer;
   if (button.dataset.device) extra.device = Number(button.dataset.device);
   try {
-    const result = await withBusy(button, '', () => act(action, extra));
+    if (action === 'join_public') S.busy.add('adding');
+    const result = await withBusy(button, ACTION_PROGRESS[action], () => act(action, extra));
     if (MESSAGES[action]) toast(MESSAGES[action]);
-    if (action === 'join_public') toast((result && result.joined) || '已一键加入');
+    if (action === 'open_installer') installerResult(result);
+    if (action === 'join_public') toast('已加入，请按窗口提示完成游戏登录。');
     if (action === 'rejoin_answer') { toast((result && result.text) || '已回答'); S.accountsKey = ''; }
     if (action === 'stop_computer') { toast((result && result.text) || '已停用'); S.accountsKey = ''; }
     if (action === 'remove_token' || action === 'join_public') S.accountsKey = '';
-  } catch { /* shown */ }
+  } catch { /* shown */ } finally {
+    if (action === 'join_public') S.busy.delete('adding');
+  }
 });
 
+document.addEventListener('keydown', (event) => {
+  if ((event.key === 'Enter' || event.key === ' ') && event.target?.matches?.('tr[data-detail]')) {
+    event.preventDefault();
+    event.target.click();
+  }
+});
+document.addEventListener('input', (event) => {
+  if (S.page === 'players' && event.target.closest('[data-psearch]')) S.personal.players.draft = event.target.value;
+});
 document.addEventListener('submit', async (event) => {
   const form = event.target;
   event.preventDefault();
@@ -2316,17 +2529,21 @@ document.addEventListener('submit', async (event) => {
   } else if (form.id === 'add-form') {
     const input = $('add-token');
     const button = form.querySelector('button');
+    if (S.busy.has('adding')) return;
+    if (!input.value.trim()) { input.focus(); return toast('请先粘贴 Token 或邀请码。首次使用可直接点“一键加入”。', true); }
+    S.busy.add('adding');
     try {
       const result = await withBusy(button, '添加中', () => act('add_token', { token: input.value }));
       input.value = '';
-      toast(result && result.joined ? result.joined : '已添加，正在检查这个 Token');
+      toast(result?.existing ? '这个账号已添加，无需重复添加。' : result?.joined || '已添加，正在检查账号。');
       S.accountsKey = '';
-    } catch { /* shown */ }
+    } catch { /* shown */ } finally { S.busy.delete('adding'); }
   } else if (form.dataset.psearch !== undefined) {
     // A new name: the page from its start, the player chosen before no longer meant.
     const view = S.personal[S.page];
     if (!view) return;
     const { show } = view.query;
+    delete view.draft;
     view.query = { [form.dataset.psearch]: form.querySelector('input').value.trim(), page: 1, ...(show ? { show } : {}) };
     if (personalAsked(view)) loadPersonal(S.page);
     else { view.seq = (view.seq || 0) + 1; view.data = null; view.error = null; view.loading = false; renderPersonal(S.page); }
@@ -2334,9 +2551,11 @@ document.addEventListener('submit', async (event) => {
     const index = Number(form.dataset.barkForm);
     const input = form.querySelector('input');
     const button = form.querySelector('button');
+    if (!input.value.trim()) { input.focus(); return toast('请先粘贴 Bark 里的“地址和 Key”。', true); }
     try {
-      await withBusy(button, '绑定中', () => act('bark_bind', { index, address: input.value }));
-      toast('绑定成功，手机应该收到了一条测试通知');
+      await withBusy(button, '绑定中', () => act('bark_bind', { index, address: input.value.trim() }));
+      input.value = '';
+      toast('已绑定，请在 iPhone 上确认是否收到测试通知。');
       S.accountsKey = '';
     } catch { /* shown */ }
   }
@@ -2346,19 +2565,22 @@ document.addEventListener('submit', async (event) => {
 $('filters').addEventListener('click', (event) => {
   const chip = event.target.closest('[data-filter]');
   if (!chip) return;
-  S.filter = chip.dataset.filter;
-  document.querySelectorAll('.chip').forEach((c) => c.classList.toggle('active', c === chip));
+  filterNotices(chip.dataset.filter);
   renderNotices();
 });
 $('clear-notices').addEventListener('click', () => {
+  if (S.filter !== 'all' && !confirm('要清空全部分类的通知吗？其他分类的通知也会从本机列表中移除。')) return;
   S.hiddenBefore = S.n;
   store.set('hiddenBefore', S.hiddenBefore);
   render();
-  renderNotices();
 });
 $('opt-sound').checked = store.get('sound', true);
 $('opt-sound').addEventListener('change', (e) => { store.set('sound', e.target.checked); if (e.target.checked) beep(); });
-const showDesktop = (on) => { $('opt-desktop').checked = on; $('test-desktop').classList.toggle('hidden', !on); };
+$('desktop-toggle').classList.toggle('hidden', !window.warroomWindow);
+const showDesktop = (on) => {
+  $('opt-desktop').checked = on;
+  $('test-desktop').classList.toggle('hidden', !window.warroomWindow || !on);
+};
 showDesktop(store.get('desktop', false));
 $('opt-desktop').addEventListener('change', (e) => {
   showDesktop(e.target.checked);
@@ -2391,8 +2613,9 @@ document.addEventListener('change', async (event) => {
   const value = input.type === 'checkbox' ? input.checked : input.value;
   document.querySelectorAll('[data-pref]').forEach((node) => { node.disabled = true; });
   try {
-    await act('set_notice_pref', { key: input.dataset.pref, value });
-    toast('已保存，这台电脑上的所有账号都按这个设置');
+    const result = await act('set_notice_pref', { key: input.dataset.pref, value });
+    if (result?.partial) toast('部分账号未保存成功，程序会自动重试。', true);
+    else toast('提醒设置已保存');
   } catch { /* shown */ } finally {
     S.prefsKey = '';  // drawn again from what was saved (or what was there before)
     render();
@@ -2402,20 +2625,32 @@ document.addEventListener('change', async (event) => {
 $('set-theme').addEventListener('change', (e) => { store.set('theme', e.target.value); setTheme(e.target.value); });
 $('set-capture-backend').addEventListener('change', (e) => {
   const value = e.target.value;
-  act('set_setting', { name: 'capture_backend', value }).then(() => toast('已切换抓包方式，正在重新启动上报')).catch(() => render());
+  act('set_setting', { name: 'capture_backend', value }).then(() => toast(S.data.tokens.length
+    ? '已切换抓包方式，正在重新启动上报' : '已保存，添加账号后使用')).catch(() => render());
 });
 $('set-autostart').addEventListener('change', (e) => act('set_setting', { name: 'autostart', value: e.target.checked }).catch(() => {}));
 $('set-keep').addEventListener('change', (e) => act('set_setting', { name: 'keep_running', value: e.target.checked }).catch(() => {}));
 $('pick-dumpcap').addEventListener('click', (e) => withBusy(e.currentTarget, '等待选择', async () => {
   const path = await act('pick_dumpcap');
-  if (path) { toast('已选择 ' + path); if (S.data && S.data.capture.state !== 'running') act('start', {}, { quiet: true }).catch(() => {}); }
+  if (path) {
+    const usingBuiltIn = S.data.settings.capture_backend === 'pktmon';
+    toast(usingBuiltIn ? '路径已保存。要使用 Wireshark，请切换抓包方式。' : '路径已保存，下次启动上报时使用。');
+    if (!usingBuiltIn && S.data.tokens.length && ['stopped', 'error'].includes(S.data.capture.state)) await act('start');
+  }
 }).catch(() => {}));
-$('forget-dumpcap').addEventListener('click', () => act('forget_dumpcap').catch(() => {}));
-$('install-wireshark').addEventListener('click', () => act('open_installer').then(() => toast(MESSAGES.open_installer)).catch(() => {}));
+$('forget-dumpcap').addEventListener('click', () => act('forget_dumpcap').then(() => toast('已恢复自动查找，下次启动上报时使用。')).catch(() => {}));
+$('install-wireshark').addEventListener('click', (e) => withBusy(e.currentTarget, '正在打开', () => act('open_installer')).then(installerResult).catch(() => {}));
 $('check-update').addEventListener('click', (e) => withBusy(e.currentTarget, '检查中', async () => {
-  const result = await act('check_update');
-  toast(result.repair || (result.newer ? `有新版本 ${result.latest}` : `已经是最新版本（${S.data.app_version}）`));
-}).catch(() => {}));
+  S.updateMessage = '正在检查更新…';
+  try {
+    const result = await act('check_update', {}, { quiet: true });
+    S.updateMessage = result.repair || (result.newer ? `有新版本 ${result.latest}` : '已经是最新版本');
+  } catch (error) {
+    S.updateMessage = error.message;
+    if (S.data.update || S.data.load_failed) toast(error.message, true);
+  }
+  render();
+}));
 $('send-diag').addEventListener('click', (e) => withBusy(e.currentTarget, '发送中', async () => {
   const sent = await act('send_diagnostics');
   toast(`已发送给管理员（编号 ${sent.id}）`);
@@ -2423,7 +2658,7 @@ $('send-diag').addEventListener('click', (e) => withBusy(e.currentTarget, '发�
 $('copy-diag').addEventListener('click', (e) => withBusy(e.currentTarget, '收集中', async () => {
   const text = await act('diagnostics');
   try { await navigator.clipboard.writeText(text); toast('诊断信息已复制，粘贴发给管理员即可'); }
-  catch { toast('复制失败，请在日志里手动选择复制', true); }
+  catch { toast('未能写入剪贴板，请检查复制权限后重试。', true); }
 }).catch(() => {}));
 
 // Notices (the notices page, the always-on-top mini window, and overview's recent notices)

@@ -21,7 +21,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 
-from .privacy import network_error
+from .privacy import network_error, page_content
 
 GAME_TZ = timezone(timedelta(hours=8))  # the game's and the players' clock
 STYLES = {"alarm": ("\033[1;97;41m", "\033[1;31m"), "warn": ("\033[1;30;43m", "\033[33m"),
@@ -32,7 +32,7 @@ LOCK = threading.Lock()
 
 
 def plain(value):
-    return CONTROL.sub("", str(value or ""))
+    return page_content(CONTROL.sub("", str(value or "")))
 
 
 def render(notice, color):
@@ -82,7 +82,7 @@ def events(stream, stop):
 
 def say(text):
     with LOCK:
-        print(text, file=sys.stderr, flush=True)
+        print(plain(text), file=sys.stderr, flush=True)
 
 
 def ask_terminal(text, ask):
@@ -90,7 +90,7 @@ def ask_terminal(text, ask):
     if text is None:  # the prompt is over; what was printed stays
         return None
     say(text)
-    return input(ask) if ask else None
+    return input(plain(ask)) if ask else None
 
 
 class Follower:

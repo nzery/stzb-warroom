@@ -17,13 +17,14 @@ import shutil
 import sys
 import time
 import zipfile
+from http.client import HTTPException
 from pathlib import Path, PurePosixPath
 from urllib.parse import urljoin
 from urllib.request import Request
 
 from . import __version__
 from .api import packaged, site
-from .privacy import network_error, redact
+from .privacy import connection_message, redact
 from .runner import state_dir
 
 GITHUB = "https://api.github.com/repos/nzery/stzb-warroom/releases/latest"
@@ -63,7 +64,7 @@ def wireshark_url(opener):
             url = json.load(response)["url"]
         if isinstance(url, str) and url.startswith("https://"):
             return url
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, HTTPException):
         pass
     return origin + "/download/Wireshark-x64.exe"
 
@@ -84,16 +85,19 @@ def latest(opener):
         try:
             with get(opener, index, 15) as response:
                 return _from_site(index, json.load(response))
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, HTTPException) as exc:
             errors.append(exc)
     try:
         with get(opener, GITHUB, 15) as response:
             release = json.load(response)
-        return {"version": str(release["tag_name"]).lstrip("v"), "runtime": None,
+        name = str(release["tag_name"]).lstrip("v")
+        if not version(name):
+            raise ValueError("bad version")
+        return {"version": name, "runtime": None,
                 "url": release.get("html_url"), "app": None, "notes": notes(release.get("body"))}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, HTTPException) as exc:
         errors.append(exc)
-    raise ValueError(f"检查更新失败：{network_error(errors[0])}")
+    raise ValueError(f"检查更新失败。{connection_message(errors[0])}")
 
 
 def _from_site(index, release):
@@ -169,8 +173,8 @@ def install(release, opener, place=None):
     try:
         with get(opener, app["url"], 60) as response:
             data = response.read(APP_LIMIT + 1)
-    except OSError as exc:
-        raise ValueError(f"下载更新失败：{network_error(exc)}") from None
+    except (OSError, HTTPException) as exc:
+        raise ValueError(f"下载更新失败。{connection_message(exc)}") from None
     if len(data) != app["size"] or hashlib.sha256(data).hexdigest() != app["sha256"]:
         raise ValueError("下载的更新不完整，稍后会再试")
     name = release["version"]
@@ -454,8 +458,8 @@ def install_transport(release, opener, place=None, bundled=None, keep_active=Non
     try:
         with get(opener, tr["url"], 120) as response:
             data = response.read(TRANSPORT_LIMIT + 1)
-    except OSError as exc:
-        raise ValueError(f"下载网络组件失败：{network_error(exc)}") from None
+    except (OSError, HTTPException) as exc:
+        raise ValueError(f"下载网络组件失败。{connection_message(exc)}") from None
     if len(data) != tr["size"] or hashlib.sha256(data).hexdigest() != tr["sha256"]:
         raise ValueError("下载的网络组件不完整，稍后会再试")
     with zipfile.ZipFile(io.BytesIO(data)) as archive:

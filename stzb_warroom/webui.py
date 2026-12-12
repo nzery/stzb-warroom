@@ -221,13 +221,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, {"error": "bad request"})
         try:
             result = self.server.act(body.get("action"), body)
+        except json.JSONDecodeError:
+            return self.send(500, {"error": "未能读到完整回复，请确认当前状态后再试。"})
         except (ValueError, RuntimeError) as exc:
             return self.send(400, {"error": redact(exc)})
+        except PermissionError:
+            return self.send(500, {"error": "没有权限读写本机文件，请检查文件夹权限后再试。"})
         except OSError as exc:
+            if exc.errno == 28:
+                return self.send(500, {"error": "本机磁盘空间不足，请清理空间后重试。"})
             return self.send(500, {"error": connection_message(exc)})
         except Exception as exc:  # an answer, not a dropped connection the page shows as "Failed to fetch"
             self.server.app.log(f"{body.get('action')} 出错：{type(exc).__name__}: {exc}", "error")
-            return self.send(500, {"error": f"出错了：{type(exc).__name__}"})
+            return self.send(500, {"error": "操作未完成，请在“诊断”页查看运行日志。"})
         self.send(200, {"ok": True, "result": result}, clipboard=body.get("action") == "phone_copy")
 
 
@@ -636,7 +642,7 @@ class Window(ThreadingHTTPServer):
             "set_setting": lambda: app.set_setting(body.get("name"), body.get("value")),
             "banner_test": app.banner_test,
             "set_ui": lambda: app.set_ui(body.get("key"), body.get("value")),
-            "set_notice_pref": lambda: app.set_notice_pref(body.get("key"), body.get("value")),
+            "set_notice_pref": lambda: app.set_notice_pref(body.get("key"), body.get("value"), report=True),
             "personal": lambda: app.personal(int(index), body.get("page"), body.get("query"), body.get("role")),
             "export_players": lambda: app.export_players(int(index)),
             "export": lambda: app.export(int(index), body.get("kind"), body.get("role")),
@@ -695,7 +701,8 @@ def open_installer(opener):
         return "installer"
     import webbrowser
     from .update import wireshark_url
-    webbrowser.open(wireshark_url(opener))
+    if not webbrowser.open(wireshark_url(opener)):
+        raise ValueError("未能打开下载页，请检查默认浏览器后重试。")
     return "download"
 
 

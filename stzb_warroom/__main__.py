@@ -100,7 +100,7 @@ def join(args):
         raise SystemExit(redact(exc))
     path = Path(args.env_file) if args.env_file else token_file()
     add_to_file(path, reply["token"])
-    print(reply.get("text") or "已加入。")
+    print(notify.plain(reply.get("text") or "已加入。"))
     print(f"新 Token 已加到 {path} 的 ST_CLIENT_TOKEN（不在这里显示）。让上报服务用上它：\n"
           "  systemctl --user daemon-reload && systemctl --user restart stzb-warroom\n"
           "终端里运行 notify 前请重新登录，或重新打开终端。")
