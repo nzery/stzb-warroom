@@ -15,6 +15,7 @@ import os
 import platform
 import shutil
 import sys
+import time
 import zipfile
 from pathlib import Path, PurePosixPath
 from urllib.parse import urljoin
@@ -203,10 +204,144 @@ def running():
 
 
 def clean(place, keep):
-    """Drop the downloaded versions other than `keep`."""
-    for path in place.iterdir():
-        if path.is_dir() and path.name not in keep:
-            shutil.rmtree(path, ignore_errors=True)
+    """Drop downloaded subdirectories other than `keep`, plus leftover temp files."""
+    if not place.is_dir():
+        return
+    keep_names = {str(name) for name in (keep or ()) if name}
+    for path in list(place.iterdir()):
+        try:
+            if path.is_dir():
+                if path.name not in keep_names:
+                    shutil.rmtree(path, ignore_errors=True)
+            elif path.is_file() and path.name.endswith(".tmp"):
+                path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _transport_slot_of(path, transport_root):
+    if path is None:
+        return None
+    try:
+        parent = Path(path).resolve().parent
+        if parent.parent == Path(transport_root).resolve():
+            return parent.name
+    except OSError:
+        pass
+    return None
+
+
+def prune_storage(root=None, *, current_version=None, running_ver=None, active_transport=None,
+                  bundled_transport=None, now=None, tmp_max_age=600, crash_max_age=7 * 86400):
+    """Remove obsolete hot-update bundles, old transport helpers, stale temp files, and old crash dumps."""
+    base = Path(root) if root is not None else state_dir()
+    if not base.is_dir():
+        return
+    now = time.time() if now is None else float(now)
+    cur_ver = __version__ if current_version is None else str(current_version)
+    run_ver = running() if running_ver is None else running_ver
+
+    # 1. Old hot-update app code directories (keep only currently running and any newer pending restart).
+    app_dir = base / "app"
+    if app_dir.is_dir():
+        keep_app = set()
+        if run_ver:
+            keep_app.add(run_ver)
+        cur_file = app_dir / "current.json"
+        if cur_file.is_file():
+            pending_ver = None
+            try:
+                cur_data = json.loads(cur_file.read_text(encoding="utf-8"))
+                name = str(cur_data.get("version") or "").strip()
+                valid_dir = bool(name) and (app_dir / name / "stzb_warroom" / "__main__.py").is_file()
+                if valid_dir and (name == run_ver or version(name) > version(cur_ver)):
+                    pending_ver = name
+            except (OSError, ValueError, TypeError, AttributeError):
+                pending_ver = None
+            if pending_ver:
+                keep_app.add(pending_ver)
+            else:
+                try:
+                    cur_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        failed_file = app_dir / "failed.json"
+        if failed_file.is_file():
+            keep_failed = False
+            try:
+                failed_data = json.loads(failed_file.read_text(encoding="utf-8"))
+                failed_ver = str(failed_data.get("version") or "").strip()
+                keep_failed = bool(failed_ver) and version(failed_ver) > version(cur_ver)
+            except (OSError, ValueError, TypeError, AttributeError):
+                keep_failed = False
+            if not keep_failed:
+                try:
+                    failed_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        clean(app_dir, keep=keep_app)
+
+    # 2. Old transport helper directories (keep active + current; drop duplicates already bundled in exe).
+    tr_dir = base / "transport"
+    if tr_dir.is_dir():
+        keep_tr = set()
+        active_slot = _transport_slot_of(active_transport, tr_dir)
+        if active_slot:
+            keep_tr.add(active_slot)
+        bundled_path = bundled_transport_binary() if bundled_transport is None else bundled_transport
+        bundled_sha = None
+        if bundled_path is not None and Path(bundled_path).is_file():
+            try:
+                bundled_sha = _sha256_file(bundled_path)
+            except OSError:
+                bundled_sha = None
+        cur_tr_file = tr_dir / "current.json"
+        cur_tr_sha = None
+        if cur_tr_file.is_file():
+            try:
+                cur_tr = json.loads(cur_tr_file.read_text(encoding="utf-8"))
+                sha = str(cur_tr.get("sha256") or "").lower()
+                slot = sha[:16]
+                valid_tr = (len(sha) == 64 and set(sha) <= SHA256
+                            and (tr_dir / slot / TRANSPORT_EXE).is_file())
+                if valid_tr:
+                    if bundled_sha and sha == bundled_sha and active_slot != slot:
+                        cur_tr_file.unlink(missing_ok=True)
+                    else:
+                        cur_tr_sha = sha
+                        keep_tr.add(slot)
+                else:
+                    cur_tr_file.unlink(missing_ok=True)
+            except (OSError, ValueError, TypeError, AttributeError):
+                try:
+                    cur_tr_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        failed_tr = transport_failed(tr_dir)
+        if failed_tr and (failed_tr["sha256"] == cur_tr_sha or failed_tr["sha256"] == bundled_sha):
+            clear_transport_failed(tr_dir)
+        elif (tr_dir / "failed.json").is_file() and failed_tr is None:
+            clear_transport_failed(tr_dir)
+        clean(tr_dir, keep=keep_tr)
+
+    # 3. Stale root-level *.tmp leftovers from interrupted atomic writes.
+    for path in list(base.iterdir()):
+        try:
+            if path.is_file() and path.name.endswith(".tmp"):
+                if now - path.stat().st_mtime > tmp_max_age:
+                    path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    # 4. Old Electron Crashpad dump files (>7 days).
+    crash_dir = base / "window" / "Crashpad" / "reports"
+    if crash_dir.is_dir():
+        for path in list(crash_dir.iterdir()):
+            try:
+                if path.is_file() and now - path.stat().st_mtime > crash_max_age:
+                    path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def transport_folder():

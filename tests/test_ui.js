@@ -661,6 +661,18 @@ async function main() {
   assert.ok(nodes.get('chat-me').innerHTML.includes('江东周郎'), nodes.get('chat-me').innerHTML);
   assert.equal(nodes.get('chat-me').innerHTML.includes('data-chat-rename="1"'), false, 'rename entry must disappear once renamed');
   assert.equal(vm.runInContext('S.chat.messages[0].name', context), '江东周郎');
+  // empty notices ready state: no phone/prefs buttons, shows desktop FAQ guidance
+  vm.runInContext(`
+    S.notices = [];
+    S.filter = 'all';
+    S.data.tokens = [{ key: 'k1', state: 'ok', role: '角色A', bark: { bound: false } }];
+    renderNotices();
+  `, context);
+  const emptyReadyHtml = nodes.get('notice-list').innerHTML;
+  assert.ok(emptyReadyHtml.includes('无需配置手机'), emptyReadyHtml);
+  assert.ok(emptyReadyHtml.includes('电脑端常见问题'), emptyReadyHtml);
+  assert.equal(emptyReadyHtml.includes('data-goto="phone"'), false, 'empty notice card must not show phone setup button');
+  assert.equal(emptyReadyHtml.includes('data-goto="prefs"'), false, 'empty notice card must not show prefs button');
   console.log('UI startup and refresh regression checks passed');
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

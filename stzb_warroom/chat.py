@@ -54,7 +54,8 @@ PRESENCE = "/v1/chat/presence"
 WEB_LOGOUT = "/v1/chat/web-logout"
 IMAGE_TYPES = {"jpg": "image/jpeg", "png": "image/png", "gif": "image/gif", "webp": "image/webp"}
 IMAGE_NAME = re.compile(r"[0-9a-f]{32}\.(?:jpg|png|gif|webp)\Z")
-IMAGE_CACHE = 300 * 1024 * 1024  # bytes of images kept on this computer
+IMAGE_CACHE = 60 * 1024 * 1024  # bytes of images kept on this computer
+IMAGE_MAX_AGE = 7 * 86400  # drop cached chat images older than a week (matches server retention)
 CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f​‌‎‏‪-‮⁠-⁩﻿\ud800-\udfff]")
 
 
@@ -504,14 +505,40 @@ class Chat:
         return data, kind
 
     @staticmethod
-    def _trim_images(folder, limit=None):
-        """The oldest looked at go once those kept pass IMAGE_CACHE."""
+    def trim_images(state_dir, limit=None, max_age=None, now=None):
+        """Remove expired or oversized cached chat images under `<state_dir>/chat-images`."""
+        try:
+            Chat._trim_images(Path(state_dir) / "chat-images", limit=limit, max_age=max_age, now=now)
+        except OSError:
+            pass
+
+    @staticmethod
+    def _trim_images(folder, limit=None, max_age=None, now=None):
+        """Drop expired images (>IMAGE_MAX_AGE), stale temp files, and oldest files past IMAGE_CACHE."""
+        folder = Path(folder)
+        if not folder.is_dir():
+            return
         limit = IMAGE_CACHE if limit is None else limit
+        max_age = IMAGE_MAX_AGE if max_age is None else max_age
+        now = time.time() if now is None else float(now)
         files = []
-        for path in folder.iterdir():
-            if IMAGE_NAME.match(path.name):
+        for path in list(folder.iterdir()):
+            try:
+                if not path.is_file():
+                    continue
                 stat = path.stat()
+                if path.name.endswith(".tmp"):
+                    if now - stat.st_mtime > 600:
+                        path.unlink(missing_ok=True)
+                    continue
+                if not IMAGE_NAME.match(path.name):
+                    continue
+                if max_age > 0 and now - stat.st_mtime > max_age:
+                    path.unlink(missing_ok=True)
+                    continue
                 files.append((stat.st_mtime, stat.st_size, path))
+            except OSError:
+                pass
         total = sum(size for _at, size, _path in files)
         for _at, size, path in sorted(files):
             if total <= limit:

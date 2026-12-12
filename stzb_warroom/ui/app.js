@@ -748,7 +748,11 @@ function noticesEmpty() {
   if (tokens.every(isNeedLogin)) {
     return `<div class="card guide-card">
       <h3>最后一步：登录一次游戏</h3>
-      <p>直接打开并登录《率土之滨》（已经在游戏里的，彻底退出重登一次）。进游戏后随便点开一块有敌军的地试试，这里会立刻显示阵容和推荐队伍。</p>
+      <p>电脑直接玩，无需配置手机。请先保持本软件开启，再打开并登录《率土之滨》（已经在游戏里的，彻底退出重登一次）。进游戏后点开一块<b>有敌军</b>的地块或要塞，这里会立刻显示阵容和推荐队伍。</p>
+      <ul class="guide-faq">
+        <li><b>登录后右上角「游戏连接」仍为 0</b>：内置抓包在部分电脑、热点或 USB 网卡上兼容性一般，可到左侧「设置」安装 <b>Wireshark</b>（保持勾选 <b>Npcap</b>，装完<b>重启电脑</b>）。</li>
+        <li><b>支持范围</b>：支持电脑本地客户端与模拟器（如 MuMu），暂不支持云游戏。</li>
+      </ul>
       <div class="row-actions">
         <button class="btn ghost" type="button" data-goto="accounts">查看账号状态</button>
       </div>
@@ -756,14 +760,17 @@ function noticesEmpty() {
   }
   const hasOk = tokens.some((a) => a.state === 'ok' && a.role);
   if (hasOk) {
-    const unbound = tokens.some((a) => a.state === 'ok' && a.bark && !a.bark.bound);
     return `<div class="card guide-card">
       <h3>已经就绪，去游戏里点地试试吧</h3>
-      <p>游戏里点开有敌军的地块或要塞，或收到敌袭时，这里会自动显示阵容、倒计时和推荐队伍。</p>
-      <div class="row-actions">
-        <button class="btn ${unbound ? 'primary' : 'ghost'}" type="button" data-goto="phone">${unbound ? '配置用手机玩' : '手机设置'}</button>
-        <button class="btn ghost" type="button" data-goto="prefs">提醒设置</button>
-      </div>
+      <p>电脑直接玩即可，无需配置手机。在游戏里点开<b>有敌军</b>的地块或要塞，或收到敌袭时，这里会自动显示敌军阵容、倒计时和推荐队伍。</p>
+      <div class="guide-faq-title">电脑端常见问题</div>
+      <ul class="guide-faq">
+        <li><b>点地没反应</b>：点自己或盟友的空地不会触发，请点有敌军驻守或调动的地块/要塞；若确认有敌军仍无提示，请<b>彻底退出游戏重登一次</b>（需先开本软件再登游戏）。</li>
+        <li><b>右上角「游戏连接」为 0</b>：确认「概览」显示「正在上报」；中途切过 Wi-Fi、热点或刚打开软件时，彻底退出游戏重登即可（显示 1、2、4 等大于 0 的数字均属正常）。</li>
+        <li><b>一直抓不到登录或换网失效</b>：可到左侧「设置」安装 <b>Wireshark</b>（安装时保持勾选 <b>Npcap</b>，装完<b>重启电脑</b>），兼容性最好；仅支持电脑本地客户端与模拟器，不支持云游戏。</li>
+        <li><b>弹窗延迟或偶尔没弹出</b>：常见于本地网络波动或开启了加速器/代理，建议关闭游戏加速器后重试；清空列表后重新点一次地块即可再次显示。</li>
+        <li><b>同电脑多开 / 换电脑玩</b>：每个号在「账号」页点一次「一键加入」再登游戏即可，无需删除旧账号；换新电脑时按原设备或手机推送里的确认提示放行。</li>
+      </ul>
     </div>`;
   }
   return '<div class="card empty">还没有通知</div>';

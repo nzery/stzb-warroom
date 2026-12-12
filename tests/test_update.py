@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -386,6 +387,95 @@ class RuntimeTests(unittest.TestCase):
         section = script.split(marker, 1)[1].split("if ($LASTEXITCODE) { throw \"rcedit transport failed\" }", 1)[0]
         self.assertIn("--set-file-version $trVersion --set-product-version $trVersion", section)
         self.assertNotIn("$Version", section)
+
+    def test_prune_storage_cleans_old_updates_transports_tmps_and_crash_dumps(self):
+        root = self.root / "state"
+        app_dir = root / "app"
+        for ver in ("1.40.8", "1.40.9", "1.40.10", "1.40.11"):
+            d = app_dir / ver / "stzb_warroom"
+            d.mkdir(parents=True)
+            (d / "__main__.py").write_text("# ok", encoding="utf-8")
+        (app_dir / "1.40.12.new").mkdir(parents=True)
+        (app_dir / "current.json").write_text(json.dumps({"version": "1.40.11", "runtime": "r"}), encoding="utf-8")
+        (app_dir / "current.json.tmp").write_text("partial", encoding="utf-8")
+        (app_dir / "failed.json").write_text(json.dumps({"version": "1.40.9"}), encoding="utf-8")
+
+        tr_dir = root / "transport"
+        old_bytes = b"exe-old"
+        cur_bytes = b"exe-cur"
+        old_sha = hashlib.sha256(old_bytes).hexdigest()
+        cur_sha = hashlib.sha256(cur_bytes).hexdigest()
+        for sha, payload in ((old_sha, old_bytes), (cur_sha, cur_bytes)):
+            slot_dir = tr_dir / sha[:16]
+            slot_dir.mkdir(parents=True)
+            (slot_dir / update.TRANSPORT_EXE).write_bytes(payload)
+        (tr_dir / "cccc.new").mkdir(parents=True)
+        (tr_dir / "current.json").write_text(json.dumps({"sha256": cur_sha, "file": update.TRANSPORT_EXE}), encoding="utf-8")
+        (tr_dir / "failed.json.tmp").write_text("partial", encoding="utf-8")
+
+        now = 2_000_000_000.0
+        stale_tmp = root / "settings.json.tmp"
+        fresh_tmp = root / "window.json.tmp"
+        stale_tmp.write_text("x", encoding="utf-8")
+        fresh_tmp.write_text("x", encoding="utf-8")
+        os.utime(stale_tmp, (now - 1200, now - 1200))
+        os.utime(fresh_tmp, (now - 30, now - 30))
+
+        crash_dir = root / "window" / "Crashpad" / "reports"
+        crash_dir.mkdir(parents=True)
+        old_dmp = crash_dir / "old.dmp"
+        new_dmp = crash_dir / "new.dmp"
+        old_dmp.write_bytes(b"old")
+        new_dmp.write_bytes(b"new")
+        os.utime(old_dmp, (now - 8 * 86400, now - 8 * 86400))
+        os.utime(new_dmp, (now - 3600, now - 3600))
+
+        update.prune_storage(
+            root,
+            current_version="1.40.10",
+            running_ver="1.40.10",
+            active_transport=tr_dir / cur_sha[:16] / update.TRANSPORT_EXE,
+            bundled_transport=self.root / "missing.exe",
+            now=now,
+        )
+        # Keep currently running 1.40.10 and pending newer 1.40.11; remove 1.40.8, 1.40.9, .new, .tmp, stale failed.json
+        self.assertTrue((app_dir / "1.40.10").is_dir())
+        self.assertTrue((app_dir / "1.40.11").is_dir())
+        self.assertFalse((app_dir / "1.40.8").exists())
+        self.assertFalse((app_dir / "1.40.9").exists())
+        self.assertFalse((app_dir / "1.40.12.new").exists())
+        self.assertFalse((app_dir / "current.json.tmp").exists())
+        self.assertFalse((app_dir / "failed.json").exists())
+
+        # Transport keeps active/current slot only; old slot + .new + .tmp removed
+        self.assertTrue((tr_dir / cur_sha[:16]).is_dir())
+        self.assertFalse((tr_dir / old_sha[:16]).exists())
+        self.assertFalse((tr_dir / "cccc.new").exists())
+        self.assertFalse((tr_dir / "failed.json.tmp").exists())
+
+        # Stale root tmp and >7d crash dump removed; fresh ones kept
+        self.assertFalse(stale_tmp.exists())
+        self.assertTrue(fresh_tmp.exists())
+        self.assertFalse(old_dmp.exists())
+        self.assertTrue(new_dmp.exists())
+
+        # Once user installs a full package whose bundled transport matches current.json (and active is bundled),
+        # the redundant incremental transport copy is also pruned.
+        bundled = self.root / "bundled-transport.exe"
+        bundled.write_bytes((tr_dir / cur_sha[:16] / update.TRANSPORT_EXE).read_bytes())
+        update.prune_storage(
+            root,
+            current_version="1.40.12",
+            running_ver=None,
+            active_transport=bundled,
+            bundled_transport=bundled,
+            now=now,
+        )
+        self.assertFalse((app_dir / "current.json").exists())
+        self.assertFalse((app_dir / "1.40.10").exists())
+        self.assertFalse((app_dir / "1.40.11").exists())
+        self.assertFalse((tr_dir / "current.json").exists())
+        self.assertFalse((tr_dir / cur_sha[:16]).exists())
 
 
 if __name__ == "__main__":

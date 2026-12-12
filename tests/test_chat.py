@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from urllib.error import HTTPError
@@ -284,9 +285,10 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(len(fetched), 2)
         # the oldest looked at go past the limit
         folder = self.dir / "chat-images"
+        base = time.time() - 60
         for n in range(3):
             (folder / f"{n:032x}.png").write_bytes(b"x" * 10)
-            os.utime(folder / f"{n:032x}.png", (n, n))
+            os.utime(folder / f"{n:032x}.png", (base + n, base + n))
         Chat._trim_images(folder, limit=25)
         self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted([name, f"{2:032x}.png"]))
 
@@ -421,6 +423,29 @@ class ChatTests(unittest.TestCase):
         room.server.reply = HTTPError("u", 409, "used", {}, io.BytesIO('{"error": "每个账号只能修改一次昵称"}'.encode()))
         with self.assertRaisesRegex(ValueError, "只能修改一次"):
             room.rename("再改一次")
+
+    def test_trim_images_drops_expired_oversized_and_stale_tmp(self):
+        folder = self.dir / "chat-images"
+        folder.mkdir(parents=True)
+        now = 2_000_000_000.0
+        expired = folder / ("a" * 32 + ".jpg")
+        older = folder / ("b" * 32 + ".png")
+        newest = folder / ("c" * 32 + ".webp")
+        stale_tmp = folder / ".partial.tmp"
+        expired.write_bytes(b"1" * 100)
+        older.write_bytes(b"2" * 100)
+        newest.write_bytes(b"3" * 100)
+        stale_tmp.write_bytes(b"tmp")
+        os.utime(expired, (now - 8 * 86400, now - 8 * 86400))
+        os.utime(older, (now - 3600, now - 3600))
+        os.utime(newest, (now - 60, now - 60))
+        os.utime(stale_tmp, (now - 1200, now - 1200))
+
+        chat.Chat.trim_images(self.dir, limit=150, max_age=7 * 86400, now=now)
+        self.assertFalse(expired.exists())
+        self.assertFalse(older.exists())
+        self.assertTrue(newest.exists())
+        self.assertFalse(stale_tmp.exists())
 
 
 if __name__ == "__main__":

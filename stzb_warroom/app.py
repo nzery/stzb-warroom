@@ -184,6 +184,20 @@ class App:
         except SystemExit:
             self.tokens = []
         self.chat = chat.Chat(server, self.state_dir, self.chat_token, self.touch)
+        self._cleanup_storage()
+
+    def _cleanup_storage(self):
+        active_tr = None
+        try:
+            from . import api as api_mod
+            active_tr = api_mod._find_transport_binary()
+        except Exception:
+            pass
+        try:
+            updates.prune_storage(self.state_dir, active_transport=active_tr)
+        except OSError:
+            pass
+        chat.Chat.trim_images(self.state_dir)
 
     # state for the page -----------------------------------------------------------------
 
