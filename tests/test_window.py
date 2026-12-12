@@ -1381,7 +1381,7 @@ class PageServerTests(unittest.TestCase):
         code = source[source.index("const CHAT_KEEP"):source.index("const CHAT_STATES")]
         unread = next(line for line in source.splitlines() if "const unread = S.chat.messages" in line)
         script = """
-        const saved = {chatSeen: 300}, schedule = () => {};
+        const saved = {chatSeen: 300}, schedule = () => {}, closeChatAt = () => {};
         const store = {get: (k, f) => k in saved ? saved[k] : f, set: (k, v) => { saved[k] = v; }};
         const S = {chat: {account: '', messages: [], c: 0, more: false, seen: 0}};
         """ + code + """

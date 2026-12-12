@@ -1595,6 +1595,7 @@ const chatSeenKey = () => `chatSeen:${S.chat.account}`;
 function takeChat(chat) {
   if (!chat || !Array.isArray(chat.messages)) return;
   if ((chat.account || '') !== S.chat.account) {
+    closeChatAt();
     const stale = S.chat.c !== 0;
     Object.assign(S.chat, { account: chat.account || '', messages: [], c: 0, more: false, key: '', bottom: true });
     S.chat.seen = store.get(chatSeenKey(), store.get('chatSeen', 0));  // before v1.13.2: one for all
@@ -1717,6 +1718,8 @@ function renderChat(d) {
   $('chat-mention-tip').title = c.phone ? '勾选后其他成员 @ 你时也推送到手机；管理员 @ 你一定会推送' : '先在“手机”页绑定手机，@ 你时才能推送';
   const canSend = c.state === 'online';
   $('chat-text').disabled = !canSend;
+  $('chat-at-button').disabled = !canSend;
+  if (!canSend) closeChatAt();
   if (!S.busy.has('chat')) $('chat-submit').disabled = !canSend;
   $('chat-image-button').disabled = !canSend;
   const list = $('chat-list'), messages = S.chat.messages;
@@ -2010,7 +2013,75 @@ function chatCount() {
   $('chat-count').textContent = length > 400 ? `${length}/500` : '';
   $('chat-count').className = length > 500 ? 'over' : '';
 }
+function chatAtNames(messages, me) {
+  const names = new Set(['战局助手']);
+  for (let i = messages.length - 1; i >= Math.max(0, messages.length - 100) && names.size < 21; i--) {
+    const m = messages[i];
+    if (m.name && !m.recalled && !m.mine && m.name !== me) names.add(m.name);
+  }
+  return [...names];
+}
+
+const atPanel = $('chat-at'), chatInput = $('chat-text');
+let chatAt = null;
+function closeChatAt() {
+  chatAt = null;
+  atPanel.hidden = true;
+  atPanel.innerHTML = '';
+}
+function updateChatAt() {
+  const end = chatInput.selectionStart;
+  if (chatInput.disabled || end !== chatInput.selectionEnd) return closeChatAt();
+  const match = /[@＠]([^\s@＠]*)$/.exec(chatInput.value.slice(0, end));
+  if (!match) return closeChatAt();
+  const query = match[1].toLowerCase();
+  const names = chatAtNames(S.chat.messages, S.data.chat?.name).filter(name => name.toLowerCase().includes(query));
+  if (!names.length) return closeChatAt();
+  chatAt = { start: match.index, end, names, index: 0 };
+  $('chat-emoji').hidden = true;
+  atPanel.innerHTML = names.map((name, i) =>
+    `<button type="button" tabindex="-1" role="option" aria-selected="${i === 0}" data-at="${i}">${esc(name)}</button>`).join('');
+  atPanel.hidden = false;
+  atPanel.scrollTop = 0;
+}
+function chooseChatAt(index) {
+  if (!chatAt || !chatAt.names[index]) return;
+  const { start, end, names } = chatAt;
+  if (chatInput.selectionStart !== end || chatInput.selectionEnd !== end) return closeChatAt();
+  const text = `@${names[index]} `;
+  if (chatInput.value.length - (end - start) + text.length > chatInput.maxLength) {
+    closeChatAt();
+    return toast('消息太长了，最多 500 个字', true);
+  }
+  chatInput.setRangeText(text, start, end, 'end');
+  closeChatAt();
+  chatCount();
+  chatInput.focus();
+}
+$('chat-at-button').addEventListener('click', () => {
+  chatInput.focus();
+  const { selectionStart: start, selectionEnd: end } = chatInput;
+  if (start !== end || !/[@＠]$/.test(chatInput.value.slice(0, start))) {
+    if (start === end && chatInput.value.length >= chatInput.maxLength) return;
+    chatInput.setRangeText('@', start, end, 'end');
+    chatCount();
+  }
+  updateChatAt();
+});
+atPanel.addEventListener('mousedown', event => event.preventDefault());
+atPanel.addEventListener('click', event => chooseChatAt(Number(event.target.dataset.at)));
+chatInput.addEventListener('blur', closeChatAt);
+chatInput.addEventListener('selectionchange', () => {
+  if (chatAt && (chatInput.selectionStart !== chatAt.end || chatInput.selectionEnd !== chatAt.end)) closeChatAt();
+});
+chatInput.addEventListener('compositionend', updateChatAt);
+chatInput.addEventListener('input', event => {
+  chatCount();
+  if (!event.isComposing) updateChatAt();
+});
+
 async function chatSend() {
+  closeChatAt();
   const input = $('chat-text');
   const text = input.value.trim();
   if ((!text && !chatPending.length) || S.busy.has('chat')) return;
@@ -2047,12 +2118,30 @@ async function chatSend() {
 }
 $('chat-text').addEventListener('keydown', (event) => {
   // Enter sends; not while an input method is still composing (Chinese is typed that way).
-  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+  if (event.isComposing || event.keyCode === 229) return;
+  if (chatAt && !event.shiftKey) {
+    if (event.key === 'Escape') return closeChatAt();
+    if (event.key === 'Enter' || event.key === 'Tab') {
+      event.preventDefault();
+      return chooseChatAt(chatAt.index);
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const n = chatAt.names.length;
+      atPanel.children[chatAt.index].setAttribute('aria-selected', 'false');
+      chatAt.index = (chatAt.index + (event.key === 'ArrowDown' ? 1 : -1) + n) % n;
+      const item = atPanel.children[chatAt.index];
+      item.setAttribute('aria-selected', 'true');
+      item.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+  }
+  if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault();
     chatSend();
   }
 });
-$('chat-text').addEventListener('input', chatCount);
+
 
 const chatPresence = { viewing: null, read: 0, at: 0 };
 function chatReportPresence(force) {

@@ -9,7 +9,7 @@ const html = fs.readFileSync(path.join(ui, 'index.html'), 'utf8');
 const nodes = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => {
   const classes = new Set();
   return [match[1], {
-    addEventListener() {},
+    listeners: {}, addEventListener(type, fn) { this.listeners[type] ??= fn; },
     classList: {
       add(c) { classes.add(c); },
       remove(c) { classes.delete(c); },
@@ -661,6 +661,44 @@ async function main() {
   assert.ok(nodes.get('chat-me').innerHTML.includes('江东周郎'), nodes.get('chat-me').innerHTML);
   assert.equal(nodes.get('chat-me').innerHTML.includes('data-chat-rename="1"'), false, 'rename entry must disappear once renamed');
   assert.equal(vm.runInContext('S.chat.messages[0].name', context), '江东周郎');
+  // Both entry points use the same bounded, newest-first set of visible speakers.
+  const input = nodes.get('chat-text'), panel = nodes.get('chat-at');
+  const names = () => Array.from(vm.runInContext('chatAt.names', context));
+  Object.assign(input, {
+    value: '前后', selectionStart: 1, selectionEnd: 1, maxLength: 500, focus() {},
+    setRangeText(text, start, end) {
+      this.value = this.value.slice(0, start) + text + this.value.slice(end);
+      this.selectionStart = this.selectionEnd = start + text.length;
+    },
+  });
+  vm.runInContext(`
+    S.chat.messages = [{name:'旧'}, ...Array(94).fill({name:'甲'}), {name:'乙'}, {name:'甲'},
+      {name:'江东周郎'}, {name:'本人',mine:true}, {name:'丙',recalled:true}, {name:'战局助手'}];
+  `, context);
+  nodes.get('chat-at-button').listeners.click();
+  assert.deepEqual(names(), ['战局助手', '甲', '乙']);
+  assert.equal(input.value, '前@后');
+  panel.children = names().map(() => ({ setAttribute() {}, scrollIntoView() {} }));
+  const key = (key, isComposing = false) => input.listeners.keydown({ key, isComposing, preventDefault() {} });
+  key('ArrowDown');
+  key('Enter', true);
+  assert.equal(input.value, '前@后');
+  key('Enter');
+  assert.equal(input.value, '前@甲 后');
+  assert.equal(panel.hidden, true);
+  input.setRangeText('＠乙', 4, 4);
+  input.listeners.input({});
+  assert.deepEqual(names(), ['乙']);
+  panel.listeners.click({ target: { dataset: { at: '0' } } });
+  assert.equal(input.value, '前@甲 @乙 后');
+  input.setRangeText('@', 7, 7);
+  input.listeners.input({});
+  key('Escape');
+  assert.equal(panel.hidden, true);
+  input.listeners.input({});
+  vm.runInContext("takeChat({account:'other', messages:[]})", context);
+  assert.equal(panel.hidden, true);
+  assert.equal(vm.runInContext("chatAtNames(Array.from({length:60}, (_,i) => ({name:'群友'+i}))).length", context), 21);
   // empty notices ready state: no phone/prefs buttons, shows desktop FAQ guidance
   vm.runInContext(`
     S.notices = [];
