@@ -2534,9 +2534,22 @@ document.addEventListener('click', async (event) => {
   }
   if (event.target.closest('[data-chat-older]')) return chatOlder();
   if (event.target.closest('[data-chat-rename]')) return openChatRename();
-  if (event.target.closest('#chat-web-logout')) {
-    if (!confirm('把手机群聊链接推送到你手机？之前发过的旧链接会马上失效（链接泄漏了也点这里换一条）。')) return;
-    try { const r = await act('chat_web_logout'); toast((r && r.message) || '已发出', !(r && r.ok)); } catch { /* act said why */ }
+  const webLink = event.target.closest('#chat-web-logout');
+  if (webLink) {
+    if (!confirm('复制新的群聊地址？之前用过的旧地址会马上失效（地址泄漏了也点这里换一条）。')) return;
+    try {
+      const r = await withBusy(webLink, '生成中', () => act('chat_web_logout'));
+      if (r && r.link) {
+        try {
+          await navigator.clipboard.writeText(r.link);
+          toast('群聊地址已复制，请勿外传；可在手机或浏览器中打开。');
+        } catch {
+          toast('已生成新地址，但复制失败，请稍后重试。', true);
+        }
+      } else {
+        toast((r && r.message) || '暂时无法获取群聊地址', !(r && r.ok));
+      }
+    } catch { /* act said why */ }
     return;
   }
   const recall = event.target.closest('[data-chat-recall]');

@@ -47,6 +47,8 @@ class OutputTests(unittest.TestCase):
         self.assertIn(private_host, str(original))
         self.assertNotIn("other", privacy.page_content(private_host.replace(".", "%2e")))
         self.assertEqual(privacy.page_content("STZB.NZERY.DEV"), "STZB.NZERY.DEV")
+        chat_link = "https://stzb.nzery.dev/chat#k=wck_" + "a" * 43
+        self.assertEqual(privacy.page_content({"ok": True, "link": chat_link}), {"ok": True, "link": chat_link})
 
     def test_business_message_or_status_only(self):
         for msg, expected in ((DETAIL, "服务暂时不可用，请稍后再试"), ("请稍后再试", "请稍后再试")):

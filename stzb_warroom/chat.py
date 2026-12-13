@@ -409,12 +409,16 @@ class Chat:
         return {"name": new_name, "can_rename": self.can_rename}
 
     def web_logout(self):
-        """发群聊链接到手机: the server makes this account a new phone web chat link (the old one ends) and
-        pushes it to the phone bound; the link never comes here -> {"ok", "message"} as the server says."""
-        value = self._post(WEB_LOGOUT, {})
+        """复制群聊地址: the server makes this account a new web chat link (the old one ends) and
+        returns it to copy to the clipboard -> {"ok", "link"?, "message"}."""
+        value = self._post(WEB_LOGOUT, {"copy": True})
         value = value if isinstance(value, dict) else {}
+        link = value.get("link") if isinstance(value.get("link"), str) else ""
         message = value.get("message") if isinstance(value.get("message"), str) else ""
-        return {"ok": value.get("ok") is True, "message": message[:200]}
+        result = {"ok": value.get("ok") is True, "message": message[:200]}
+        if link:
+            result["link"] = link[:512]
+        return result
 
     def report_presence(self, viewing=None, read_id=None, *, force=False):
         """Best-effort, non-blocking report of whether the chat tab is visible and the newest read id."""

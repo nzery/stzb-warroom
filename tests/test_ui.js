@@ -779,6 +779,25 @@ async function main() {
   assert.ok(!emptyReadyHtml.includes('guide-faq') && !emptyReadyHtml.includes('已经就绪'));
   assert.equal(emptyReadyHtml.includes('data-goto="phone"'), false, 'empty notice card must not show phone setup button');
   assert.equal(emptyReadyHtml.includes('data-goto="prefs"'), false, 'empty notice card must not show prefs button');
+  // 群聊: 复制群聊地址 generates a link and copies it without requiring phone push.
+  assert.ok(html.includes('id="chat-web-logout"') && html.includes('>复制群聊地址</button>'));
+  const chatLinkCopied = [];
+  const chatLinkToasts = [];
+  context.confirm = () => true;
+  context.navigator = { clipboard: { writeText: async (text) => { chatLinkCopied.push(text); } } };
+  context.toast = (msg, err) => { chatLinkToasts.push([msg, Boolean(err)]); };
+  vm.runInContext(`act = async (action) => action === 'chat_web_logout' ? { ok: true, link: 'https://example.test/chat#k=wck_sample' } : null;`, context);
+  const webLinkBtn = nodes.get('chat-web-logout');
+  webLinkBtn.innerHTML = '复制群聊地址';
+  const clickListener = docListeners.get('click').at(-1);
+  await clickListener({ target: { closest: (sel) => (sel === '#chat-web-logout' ? webLinkBtn : null) } });
+  assert.deepEqual(chatLinkCopied, ['https://example.test/chat#k=wck_sample']);
+  assert.equal(webLinkBtn.innerHTML, '复制群聊地址');
+  assert.equal(webLinkBtn.disabled, false);
+  assert.equal(chatLinkToasts.at(-1)[1], false);
+  context.navigator = { clipboard: { writeText: async () => { throw new Error('denied'); } } };
+  await clickListener({ target: { closest: (sel) => (sel === '#chat-web-logout' ? webLinkBtn : null) } });
+  assert.equal(chatLinkToasts.at(-1)[1], true);
   console.log('UI startup and refresh regression checks passed');
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });
