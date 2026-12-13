@@ -1164,6 +1164,40 @@ function viewCard(c) {
     ${stats ? `<div class="vstats">${stats}</div>` : ''}${lines ? `<ul class="vlines">${lines}</ul>` : ''}${table}</div>`;
 }
 
+// One row per team, with positions across the page. Use only the cells and
+// labels supplied by the page, including previews without any visible rows.
+function rosterTable(d) {
+  const columns = d.roster?.columns;
+  if (!Array.isArray(columns) || columns.length !== 4 || !d.cards.length) return '';
+  const groups = d.cards.map((c) => {
+    const tags = c.tags || [];
+    const badge = d.roster.badge && tags[0];
+    const rest = tags.slice(badge ? 1 : 0);
+    const rows = c.table?.rows;
+    const hint = !rows && rest.length > 1 ? rest.pop() : null;
+    const extra = rest.length === 1 ? rest[0] : null;
+    const title = `<th scope="row" title="${esc(c.title)}"><strong>${esc(c.subtitle)}</strong>
+      ${badge ? `<span class="roster-badge${level(badge.level)}">${esc(badge.text)}</span>` : ''}
+      ${extra ? `<small>${esc(extra.text)}</small>` : ''}</th>`;
+    const entries = rows?.length === 3 ? rows.map((row) =>
+      `<td><b>${cell(row[1])}</b><span>${cell(row[2])}</span></td>`).join('')
+      : `<td colspan="3" class="muted">${esc(c.title)}${hint ? `　${cell(hint)}` : ''}</td>`;
+    const details = !extra && rest.length ? `<tr><td colspan="4" class="roster-info"><div>${rest.map((t) =>
+      `<span class="lv${level(t.level)}">${esc(t.text)}</span>`).join('')}</div></td></tr>` : '';
+    return `<tbody class="vcard"><tr>${title}${entries}</tr>${details}</tbody>`;
+  }).join('');
+  return `<div class="roster"><table><thead><tr>${columns.map((h) => `<th scope="col">${esc(h)}</th>`).join('')}</tr></thead>${groups}</table></div>`;
+}
+
+function selectPersonalRole(roleId) {
+  if (roleId === personalRoleChoice()?.roleId) return;
+  S.personalRole = roleId;
+  store.set('personalRole', roleId);
+  for (const name of PERSONAL) S.personal[name] = { query: {} };
+  if (personalAsked(S.personal[S.page])) loadPersonal(S.page);
+  else renderPersonal(S.page);
+}
+
 function renderPersonal(page) {
   const view = S.personal[page];
   const choices = personalRoleChoices();
@@ -1179,10 +1213,19 @@ function renderPersonal(page) {
   if (key === view.key) return;
   view.key = key;
   const d = view.role === choice.roleId ? view.data : null;
-  const who = choices.length > 1 ? `<div class="vfilter"><span>角色</span><div class="chips">${choices.map((c) =>
-    `<button class="chip${c.roleId === choice.roleId ? ' active' : ''}" data-prole="${esc(c.roleId)}">${esc(c.chip)}</button>`).join('')}</div></div>` : '';
-  const filters = (d?.filters || []).map((f) => `<div class="vfilter"><span>${esc(f.label)}</span><div class="chips">${f.options.map((o) =>
-    `<button class="chip${o.value === f.value ? ' active' : ''}" data-pfilter="${esc(f.key)}" data-value="${esc(o.value)}">${esc(o.label)}</button>`).join('')}</div></div>`).join('');
+  const who = choices.length < 2 ? '' : page === 'recommend'
+    ? `<select class="roster-role" aria-label="角色" data-prole-select>${choices.map((c) =>
+      `<option value="${esc(c.roleId)}"${c.roleId === choice.roleId ? ' selected' : ''}>${esc(c.chip)}</option>`).join('')}</select>`
+    : `<div class="vfilter"><span>角色</span><div class="chips">${choices.map((c) =>
+      `<button class="chip${c.roleId === choice.roleId ? ' active' : ''}" data-prole="${esc(c.roleId)}">${esc(c.chip)}</button>`).join('')}</div></div>`;
+  const filters = (d?.filters || []).map((f) => {
+    const value = view.loading || view.error ? (view.query[f.key] ?? f.value) : f.value;
+    const control = f.checkbox
+      ? `<label class="check"><input type="checkbox" data-pfilter="${esc(f.key)}"${value === '1' ? ' checked' : ''}>${esc(f.checkbox)}</label>`
+      : `<div class="chips">${f.options.map((o) =>
+        `<button class="chip${o.value === value ? ' active' : ''}" data-pfilter="${esc(f.key)}" data-value="${esc(o.value)}">${esc(o.label)}</button>`).join('')}</div>`;
+    return `<div class="vfilter"><span>${esc(f.label)}</span>${control}</div>`;
+  }).join('');
   const asked = personalAsked(view);
   const refresh = !asked || view.error ? '' : `<button class="btn ghost small" data-prefresh="1"${view.loading ? ' disabled' : ''}>${view.loading ? '<span class="spin"></span>读取中' : `${icon('refresh').replace('<svg', '<svg width="14" height="14"')}刷新`}</button>`;
   // A page with a box to type in (玩家信息: the name); what is typed goes as the server's `search.key`.
@@ -1202,11 +1245,13 @@ function renderPersonal(page) {
   else if (view.loading) body = `<div class="card empty" role="status">${page === 'players' ? '正在查询玩家…' : '正在读取配队建议…'}</div>`;
   else if (!d && !asked) body = `<div class="card empty">${PERSONAL_EMPTY}</div>`;
   else if (!d) body = '<div class="card empty">正在读取…</div>';
-  else body = (d.note ? `<p class="muted prefs-note">${esc(d.note)}</p>` : '')
+  else body = (d.roster?.summary
+    ? `<details class="muted prefs-note roster-note"><summary>${esc(d.roster.summary)}</summary>${esc(d.note)}</details>`
+    : d.note ? `<p class="muted prefs-note">${esc(d.note)}</p>` : '')
     // layout 'grid': the cards side by side as the width allows (玩家信息: five armies at a glance);
     // a `wide` card takes a whole row (the player's own, above their armies).
-    + (d.cards.length ? `<div class="vcards${d.layout === 'grid' ? ' grid' : ''}">${d.cards.map(viewCard).join('')}</div>`
-      : `<div class="card empty">${esc(d.empty || '没有内容')}</div>`)
+    + (rosterTable(d) || (d.cards.length ? `<div class="vcards${d.layout === 'grid' ? ' grid' : ''}">${d.cards.map(viewCard).join('')}</div>`
+      : `<div class="card empty">${esc(d.empty || '没有内容')}</div>`))
     + (d.page && d.page.pages > 1 ? `<div class="pager"><button class="btn ghost small" data-ppage="${d.page.page - 1}"${d.page.page <= 1 ? ' disabled' : ''}>上一页</button>
       <span>第 ${d.page.page} / ${d.page.pages} 页，共 ${d.page.total} 条</span>
       <button class="btn ghost small" data-ppage="${d.page.page + 1}"${d.page.page >= d.page.pages ? ' disabled' : ''}>下一页</button></div>` : '');
@@ -1250,12 +1295,11 @@ function personalClick(event) {
     return true;
   }
   if (role) {
-    if (Number(role.dataset.prole) === personalRoleChoice()?.roleId) return true;
-    S.personalRole = Number(role.dataset.prole);
-    store.set('personalRole', S.personalRole);
-    for (const name of PERSONAL) S.personal[name] = { query: {} };  // its teams are other teams
+    selectPersonalRole(Number(role.dataset.prole));
+    return true;
   } else if (filter) {
-    view.query = { ...view.query, [filter.dataset.pfilter]: filter.dataset.value, page: 1 };
+    const value = filter.type === 'checkbox' ? (filter.checked ? '1' : '0') : filter.dataset.value;
+    view.query = { ...view.query, [filter.dataset.pfilter]: value, page: 1 };
   } else if (pager) {
     view.query = { ...view.query, page: Number(pager.dataset.ppage) };
   } else if (!event.target.closest('[data-prefresh]')) {
@@ -2646,6 +2690,10 @@ $('open-mini').classList.toggle('hidden', MINI || !window.warroomWindow);  // on
 $('open-mini').addEventListener('click', () => window.warroomWindow?.openMini());
 
 document.addEventListener('change', async (event) => {
+  if (event.target.matches?.('[data-prole-select]')) {
+    selectPersonalRole(Number(event.target.value));
+    return;
+  }
   const localNotify = event.target.closest('[data-local-notify]');
   if (localNotify) {
     const index = Number(localNotify.dataset.localNotify);

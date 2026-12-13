@@ -76,6 +76,52 @@
 .spin.dark { display: inline-block; vertical-align: middle; border-style: solid; border-width: 2px; border-radius: 50%;
   animation: spin .8s linear infinite; }
 .vsearch input { flex: 1; min-width: 0; max-width: 22em; }
+#page-recommend.active { padding: 14px 20px; }
+#page-recommend .vtoolbar { flex-direction: row; align-items: center; margin-bottom: 10px; }
+#page-recommend .vfilters { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; }
+#page-recommend .vfilter { flex-wrap: nowrap; gap: 6px; }
+#page-recommend .vfilter:has(.check) > span { display: none; }
+#page-recommend .prefs-note { font-size: 13px; line-height: 1.45; margin-bottom: 9px; }
+.roster-note summary { cursor: pointer; color: var(--gold); }
+.roster-note[open] summary { margin-bottom: 4px; }
+.roster-role { padding: 5px 6px; border-radius: 4px; font: inherit; font-size: 13px; color: var(--text);
+  background: var(--panel); border: 1px solid var(--line2); min-width: 94px; max-width: 180px; text-overflow: ellipsis; }
+.roster { --label: 106px; --pad: 9px; background: var(--panel); border: 1px solid var(--line2);
+  border-radius: var(--radius); overflow: hidden; }
+.roster table { border-collapse: collapse; table-layout: fixed; width: 100%; font-size: 13px; line-height: 19px; }
+.roster th, .roster td { text-align: left; padding: var(--pad) 12px; overflow-wrap: anywhere; }
+.roster th:first-child { width: var(--label); text-align: center; }
+.roster thead { color: var(--muted); background: var(--panel2); }
+.roster thead th { font-size: 12px; font-weight: 500; padding-block: 6px; }
+.roster tbody { border-top: 1px solid var(--line); }
+.roster tbody:hover { background: var(--panel2); }
+.roster tbody th { font-weight: 400; }
+.roster tbody td:not(.roster-info) { border-left: 1px solid var(--line); }
+.roster tbody tr:has(+ tr) > * { padding-bottom: 0; }
+.roster tbody :is(b, strong) { display: block; font-weight: 600; }
+.roster tbody td > span:not(.lv) { display: block; text-wrap: balance; }
+.roster tbody small, .roster-badge { display: block; font-size: 12px; color: var(--muted); }
+.roster-badge { color: var(--gold); }
+.roster-badge.warn { color: var(--amber); font-weight: 600; }
+.roster .roster-info { padding: 4px 12px var(--pad) calc(var(--label) + 12px); }
+.roster-info > div { display: flex; flex-wrap: wrap; column-gap: 14px; font-size: 12px; line-height: 17px; color: var(--muted); }
+.roster-info span { white-space: nowrap; }
+.roster .lv.muted { color: var(--muted); }
+@media (max-width: 960px), (max-height: 610px) {
+  #page-recommend.active { padding: 8px 10px; }
+  #page-recommend .vtoolbar { gap: 6px; margin-bottom: 6px; }
+  #page-recommend .vfilters { gap: 6px 10px; }
+  #page-recommend .vfilter > span { display: none; }
+  #page-recommend .vfilter .chip { padding-inline: 8px; }
+  #page-recommend .prefs-note { font-size: 12px; line-height: 16px; margin-bottom: 5px; }
+  .roster-role { max-width: 126px; }
+  .roster { --label: 86px; --pad: 3px; }
+  .roster table { font-size: 12px; line-height: 17px; }
+  .roster th, .roster td { padding-inline: 6px; }
+  .roster thead th { padding-block: 4px; }
+  .roster .roster-info { padding: 2px 6px 3px 9px; }
+  .roster-info > div { column-gap: 6px; line-height: 16px; }
+}
 .vtoolbar .vactions { flex-wrap: wrap; }
 .vsearch { max-width: 100%; }
 .segmented input { display: inline; opacity: 0; width: 1px; height: 1px; margin: 0; position: absolute; }
@@ -122,6 +168,8 @@
   .chat-pinned { max-height: 12vh; }
 }
 @media (max-height: 554px) {
+  .main:has(#page-recommend.active) .topbar { min-height: 44px; padding-block: 8px; }
+  .main:has(#page-recommend.active) .topbar .sub { display: none; }
   .sidebar .brand, .side-status small { display: none; }
   .setup { margin-top: 32px; }
   .phone-step { min-height: 262px; }
@@ -129,6 +177,11 @@
   .phone-step-nav .btn { padding-block: 6px; }
   .phone-bar { margin-bottom: 8px; }
   #page-phone.active { padding-block: 10px; }
+}
+@media (max-height: 515px) {
+  .roster table { line-height: 16px; }
+  .roster .roster-info { padding-block: 1px 3px; }
+  .roster-info > div { line-height: 15px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .page.active, .dot.run, .toast { animation: none; }

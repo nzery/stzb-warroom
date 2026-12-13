@@ -159,6 +159,21 @@ async function check(browser, width, height, theme) {
   assert.match(await text('#notice-list'), /本机通知已关闭/);
   await sync(ready);
   for (const key of ['chat', 'overview', 'players', 'recommend', 'prefs', 'phone', 'accounts', 'settings', 'diagnostics', 'about']) {
+    if (key === 'recommend') {
+      fixture.reply = ({ action, query }) => action === 'personal' && { json: { ok: true, result: {
+        roster: { columns: ['位置', '大营', '中军', '前锋'], badge: true, summary: '查看说明' },
+        note: '示例说明', filters: [{ key: 'size', label: '数量', value: '5',
+          options: ['5', '4', '3'].map(value => ({ value, label: '主 ' + value + ' 队' })) },
+          { key: 'extra', label: '选项', checkbox: '示例开关', value: query.extra || '0' }],
+        cards: Array.from({ length: query.extra === '1' ? 5 : 1 }, (_, i) => ({
+          title: '阵容' + i, subtitle: '第 ' + (i + 1) + ' 队',
+          tags: [{ text: i < 4 ? '现有队伍' : '新增推荐', level: i < 4 ? null : 'warn' },
+            ...['均衡交换比 1.20', '胜 55%', '平 10%', '败 35%', '10红 · 高红', '参考中红 130 场', '克 武将甲/武将乙/武将丙'].map(text => ({ text }))],
+          table: { rows: ['大营', '中军', '前锋'].map(pos => [pos, '示例武将(阵营 · 兵种) 5红',
+            i === 4 ? '示例战法(研究30%)、示例战法' : '示例战法、示例战法']) },
+        })),
+      } } };
+    }
     await nav(key);
     if (key === 'players') {
       assert.ok(!fixture.actions.includes('personal'));
@@ -166,6 +181,26 @@ async function check(browser, width, height, theme) {
       await page.press('[data-psearch] input', 'Enter');
     }
     if (['players', 'recommend'].includes(key)) await page.waitForSelector('#page-' + key + ' .vcard');
+    if (key === 'recommend') {
+      const box = page.getByRole('checkbox', { name: '示例开关' });
+      assert.equal(await box.isChecked(), false);
+      await page.getByText('示例开关').click();
+      await page.waitForSelector('#page-recommend tbody:nth-of-type(5)');
+      assert.equal(await box.isChecked(), true);
+      await page.click('#page-recommend [data-prefresh]');
+      await page.waitForSelector('#page-recommend tbody:nth-of-type(5)');
+      assert.equal(await page.locator('#page-recommend tbody b').count(), 15);
+      assert.equal(await page.locator('.main').evaluate(el => el.scrollHeight <= el.clientHeight + 1), true,
+        'all five recommendations should fit without scrolling');
+      await shot('checked');
+      await page.click('.roster-note summary');
+      assert.equal(await page.locator('.roster-note').evaluate(el => el.open), true);
+      await box.press('Space');
+      await page.waitForSelector('#page-recommend .vcard');
+      assert.equal(await page.locator('#page-recommend .vcard').count(), 1);
+      assert.equal(await box.isChecked(), false);
+      fixture.reply = null;
+    }
     if (key === 'about') {
       await page.click('#check-update');
       await page.getByText('已经是最新版本').waitFor();

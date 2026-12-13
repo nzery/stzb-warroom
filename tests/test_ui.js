@@ -121,6 +121,36 @@ async function main() {
   answer(3, 'resolve', { cards: [], empty: '乙' });
   await new Promise(setImmediate);
   assert.equal(vm.runInContext('S.personal.players.loading', context), false);
+  // A checkbox is a server-defined filter. Keep other choices and ignore stale responses.
+  vm.runInContext(`S.page = 'recommend'; pending = [];
+    const exampleView = { cards: [], filters: [{ key: 'extra', label: '选项', checkbox: '<示例>', value: '0',
+      options: [{ value: '1', label: '旧按钮' }] }] };
+    S.personal.recommend = { role: 7, query: { size: '5' }, data: exampleView };
+    renderPersonal('recommend');
+    const flip = (checked) => personalClick({ target: { closest: selector => selector === '[data-pfilter]'
+      ? { type: 'checkbox', dataset: { pfilter: 'extra' }, checked } : null } });`, context);
+  const filterHtml = () => nodes.get('personal-recommend').innerHTML;
+  assert.ok(filterHtml().includes('type="checkbox" data-pfilter="extra">&lt;示例&gt;'));
+  assert.ok(!filterHtml().includes('旧按钮'));
+  vm.runInContext('flip(true)', context);
+  assert.equal(vm.runInContext('pending[0].args.query.extra', context), '1');
+  assert.equal(vm.runInContext('pending[0].args.query.size', context), '5');
+  assert.ok(filterHtml().includes('data-pfilter="extra" checked'));
+  vm.runInContext('flip(false)', context);
+  assert.equal(vm.runInContext('pending[1].args.query.extra', context), '0');
+  vm.runInContext('pending[1].resolve(exampleView); pending[0].resolve({cards: [], empty: "过期"})', context);
+  await new Promise(setImmediate);
+  assert.ok(!filterHtml().includes('过期') && !filterHtml().includes('data-pfilter="extra" checked'));
+  // The compact layout shows all positions and keeps hidden rows hidden. Every string is escaped.
+  const roster = vm.runInContext(`rosterTable({ roster: { columns: ['队伍', '甲', '乙', '丙'], badge: true },
+    cards: [
+      { title: '示例', subtitle: '一', tags: [{ text: '<来源>' }, { text: '示例红度' }],
+        table: { rows: [['甲', '<将一>', '战法甲'], ['乙', '将二', '战法乙'], ['丙', '将三', { text: '待解锁', level: 'muted' }]] } },
+      { title: '待解锁阵容', subtitle: '二', tags: [{ text: '新增' }, { text: '示例说明' }, { text: '<提示>', level: 'warn' }] },
+    ] })`, context);
+  assert.ok(roster.includes('&lt;将一&gt;') && roster.includes('&lt;来源&gt;') && roster.includes('&lt;提示&gt;'));
+  assert.ok(roster.includes('战法甲') && roster.includes('战法乙') && roster.includes('待解锁阵容'));
+  assert.equal((roster.match(/<tbody/g) || []).length, 2);
   // the phone page: pick the phone, then the server's steps one at a time; QR codes only as images, texts escaped
   vm.runInContext(`S.page = 'phone'; S.phoneOs = null; S.phoneStep = {}; S.phoneSeen = null; S.data.tokens.forEach((t) => { t.bark = { bound: false }; });
     act = async () => ({ status: null });
