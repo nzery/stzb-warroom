@@ -115,6 +115,7 @@ const S = {
   // The server's pages (玩家信息), as it gave them: {query, data, error, loading, key} each.
   personal: { players: { query: {} }, recommend: { query: {} } },
   personalRole: store.get('personalRole', null),
+  battleRole: null, battleRead: null,
   // The server's phone page for the chosen account: {data, error, loading, role, key}.
   phone: {},
   phoneOs: store.get('phoneOs', null),  // the phone page's iPhone / Android
@@ -562,6 +563,58 @@ function updateBanner(u, d = {}) {
   }
 }
 
+// Keep the reference time still while reports are being uploaded. The normal
+// one-second UI refresh must not trigger a new read or replace the selector.
+function renderBattleTime(force = false) {
+  const choices = personalRoleChoices();
+  $('ov-battle').classList.toggle('hidden', !choices.length);
+  if (!choices.length) {
+    S.battleRead = null;
+    S.battleRole = null;
+    $('ov-battle-role').innerHTML = '';
+    $('ov-battle-role').dataset.html = '';
+    $('ov-battle-time').textContent = '';
+    return;
+  }
+  const choice = choices.find(c => c.roleId === S.battleRole)
+    || choices.find(c => c.roleId === c.a.role.id) || choices[0];
+  const select = $('ov-battle-role');
+  const html = choices.map(c => `<option value="${esc(c.roleId)}">${esc(c.server ? c.name + ' · ' + c.server : c.chip)}</option>`).join('');
+  if (select.dataset.html !== html) { select.innerHTML = html; select.dataset.html = html; }
+  select.disabled = choices.length === 1;
+  if (select.value !== String(choice.roleId)) select.value = String(choice.roleId);
+  const key = JSON.stringify([choice.index, choice.a.token, choice.roleId, choice.label]);
+  if (S.battleRead?.key === key && (!force || S.battleRead.loading)) return;
+  const read = S.battleRead = { key, loading: true };
+  loadBattleTime(choice, read);
+}
+
+async function loadBattleTime(choice, read) {
+  const text = $('ov-battle-time'), button = $('ov-battle-refresh');
+  text.textContent = '读取中…';
+  button.disabled = true;
+  button.textContent = '刷新';
+  try {
+    const result = await act('latest_battle', { index: choice.index, role: choice.roleId }, { quiet: true });
+    if (S.battleRead !== read) return;
+    if (!result || (result.time !== null && typeof result.time !== 'string')) throw new Error();
+    text.textContent = result.time || '暂无战报';
+  } catch {
+    if (S.battleRead !== read) return;
+    text.textContent = '读取失败';
+    button.textContent = '重试';
+  } finally {
+    read.loading = false;
+    if (S.battleRead === read) button.disabled = false;
+  }
+}
+
+$('ov-battle-role').addEventListener('change', () => {
+  S.battleRole = Number($('ov-battle-role').value);
+  renderBattleTime();
+});
+$('ov-battle-refresh').addEventListener('click', () => renderBattleTime(true));
+
 function renderOverview(d, visible = visibleNotices()) {
   const view = captureView(d);
   $('hero').className = 'hero ' + view.cls;
@@ -581,6 +634,7 @@ function renderOverview(d, visible = visibleNotices()) {
     tile('游戏连接', String(st.connections), st.connections ? '最近 5 分钟看到的游戏连接' : '最近 5 分钟没看到：没在玩时正常'),
   ].join('');
   if ($('ov-stats').dataset.html !== stats) { $('ov-stats').innerHTML = stats; $('ov-stats').dataset.html = stats; }
+  renderBattleTime();
   // The accounts with their push binding, and the phone through this computer (2026-11-07 user:
   // the push's state is here, not on 账号).
   const noticesOn = noticesEnabled(d);
@@ -2356,6 +2410,7 @@ function show(page) {
   if (MINI) page = 'notices';
   else if (S.data && !noticesEnabled(S.data) && (page === 'notices' || page === 'prefs' || page === 'phone')) page = defaultPage(S.data);
   const changed = page !== S.page;
+  if (changed && S.page === 'overview') S.battleRead = null;
   if (changed && S.page === 'phone') watchPhone(false);
   S.page = page;
   // The steps and keyed QR codes are read again when opening the phone page so server-side failover

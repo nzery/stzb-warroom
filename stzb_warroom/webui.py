@@ -617,7 +617,7 @@ class Window(ThreadingHTTPServer):
     def act(self, action, body):
         app = self.app
         index = body.get("index")
-        if action in ("remove_token", "chat_use", "bark_bind", "ntfy_bind", "bark_copy", "bark_unbind", "bark_test", "set_local_notify", "personal", "export_players", "export", "phone", "phone_status", "phone_copy", "rejoin_answer", "stop_computer") and type(index) is not int:
+        if action in ("remove_token", "chat_use", "bark_bind", "ntfy_bind", "bark_copy", "bark_unbind", "bark_test", "set_local_notify", "personal", "latest_battle", "export_players", "export", "phone", "phone_status", "phone_copy", "rejoin_answer", "stop_computer") and type(index) is not int:
             raise ValueError("没有这个账号")
         if action == "bark_copy" and type(body.get("source")) is not int:
             raise ValueError("没有这个账号")
@@ -631,6 +631,7 @@ class Window(ThreadingHTTPServer):
             "join_public": app.join_public,
             "remove_token": lambda: app.remove_token(int(index)),
             "refresh_accounts": app.poke.set,
+            "latest_battle": lambda: app.latest_battle(index, body.get("role")),
             "bark_bind": lambda: app.bark_bind(int(index), body.get("address")),
             "ntfy_bind": lambda: app.ntfy_bind(int(index)),
             "bark_copy": lambda: app.bark_copy(int(index), int(body.get("source"))),

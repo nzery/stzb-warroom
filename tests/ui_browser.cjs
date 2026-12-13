@@ -107,7 +107,7 @@ async function open(browser, width, height, theme, mode = '') {
       const result = {
         phone: ({ node: { nodes: [code] }, sub: { android: code }, rules: { rules: code } })[body.part] || { guide },
         phone_status: { status: { checked: 10, check_ok: true, game: null } },
-        personal, check_update: { latest: '1.2.3', newer: false },
+        personal, latest_battle: { time: '12-09 23:59:58' }, check_update: { latest: '1.2.3', newer: false },
       }[body.action] || null;
       return route.fulfill({ json: { ok: true, result } });
     }
@@ -171,6 +171,7 @@ async function check(browser, width, height, theme) {
       await page.getByText('已经是最新版本').waitFor();
     }
     if (key === 'phone') await page.waitForSelector('[data-phone-os="iphone"]');
+    if (key === 'overview') await page.getByText('12-09 23:59:58').waitFor();
     await shot(key);
     if (key === 'phone') {
       for (const os of ['iphone', 'android']) {
@@ -215,6 +216,65 @@ async function check(browser, width, height, theme) {
   assert.deepEqual(fixture.errors, []);
   await page.close();
   console.log(theme, width, 'all pages passed');
+}
+
+async function checkBattleTime(browser) {
+  const { page, fixture, sync, nav, shot } = await open(browser, 704, 480, 'light');
+  const reads = [], ok = time => ({ json: { ok: true, result: { time } } });
+  let release, reply = () => ok('12-09 23:59:58');
+  fixture.reply = body => {
+    if (body.action !== 'latest_battle') return;
+    reads.push([body.index, body.role]);
+    return reply();
+  };
+  const first = { ...ready.tokens[0], bound_roles: [
+    { id: 1001, name: '角色甲', server: '一服' }, { id: 1003, name: '角色甲', server: '二服' },
+  ] };
+  const accounts = { ...ready, tokens: [first, ready.tokens[1]] };
+  await sync(accounts);
+  assert.equal(reads.length, 0);
+  await nav('overview');
+  const time = page.locator('#ov-battle-time'), choose = page.locator('#ov-battle-role');
+  const refresh = page.locator('#ov-battle-refresh');
+  const waitTime = value => page.waitForFunction(s => document.getElementById('ov-battle-time').textContent === s, value);
+  await waitTime('12-09 23:59:58');
+  await sync({ ...accounts, stats: { ...ready.stats, uploaded_at: now, uploaded: 123480 } });
+  assert.deepEqual(reads, [[0, 1001]], 'new uploads leave the reference time unchanged');
+  assert.equal(await time.innerText(), '12-09 23:59:58');
+  const started = new Promise(begin => {
+    reply = () => new Promise(resolve => { release = resolve; begin(); });
+  });
+  await choose.selectOption('1003');
+  await waitTime('读取中…');
+  await started;
+  assert.ok(await refresh.isDisabled());
+  reply = () => ok('12-10 00:04:05');
+  await choose.selectOption('1002');
+  await waitTime('12-10 00:04:05');
+  assert.deepEqual(reads, [[0, 1001], [0, 1003], [1, 1002]]);
+  const late = page.waitForResponse(r => r.url().endsWith('/api/action') && r.request().postDataJSON().role === 1003);
+  release(ok('12-09 10:10:10'));
+  await (await late).finished();
+  await sync(accounts);
+  assert.equal(await time.innerText(), '12-10 00:04:05', 'a late response cannot overwrite a new role');
+  reply = () => ({ status: 503, json: { error: '测试错误' } });
+  await refresh.click();
+  await waitTime('读取失败');
+  assert.equal(await refresh.innerText(), '重试');
+  assert.equal(await time.innerText(), '读取失败');
+  reply = () => ok(null);
+  await refresh.click();
+  await waitTime('暂无战报');
+  await sync({ ...ready, tokens: [ready.tokens[0]] });
+  await page.waitForFunction(() => !document.getElementById('ov-battle-refresh').disabled);
+  assert.ok(await choose.isDisabled());
+  assert.deepEqual(reads.at(-1), [0, 1001]);
+  await shot('latest-single');
+  await sync(base);
+  assert.ok(!await page.locator('#ov-battle').isVisible());
+  assert.equal(await time.textContent(), '');
+  assert.deepEqual(fixture.errors, []);
+  await page.close();
 }
 
 async function checkRecovery(browser) {
@@ -361,6 +421,7 @@ async function checkRecovery(browser) {
       assert.deepEqual(mini.fixture.errors, []);
       await mini.page.close();
     }
+    await checkBattleTime(browser);
     await checkRecovery(browser);
     const popup = await open(browser, 640, 120, 'light', 'banner');
     await popup.page.waitForSelector('.banner.in');

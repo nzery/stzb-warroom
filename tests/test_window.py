@@ -492,6 +492,23 @@ class AppTests(unittest.TestCase):
         self.assertFalse(app.settings["notice_prefs"]["skip_spartan"])
         self.assertFalse(self.server.prefs[GOOD]["skip_spartan"])
 
+    def test_latest_battle_only_returns_the_requested_time(self):
+        app = self.app(saved=f"{GOOD},{NEW}")
+        for stamp in ("12-09 23:59:58", None):
+            reply = {"latest_battle": {"role": 23, "time": stamp}, "extra": "private"}
+            with unittest.mock.patch.object(self.server, "json", return_value=reply) as read:
+                self.assertEqual(app.latest_battle(0, 23), {"time": stamp})
+                read.assert_called_once_with("/v1/client/status?latest_battle=23", GOOD, timeout=10)
+        for role in (True, -1, 0, 2**53, "23", None):
+            with self.assertRaises(ValueError):
+                app.latest_battle(0, role)
+        for item in (None, {}, {"role": 23}, {"role": 24, "time": "12-09 23:59:58"},
+                     {"role": 23, "time": "https://private.example.test"}, {"role": 23, "time": []}):
+            with unittest.mock.patch.object(self.server, "json", return_value={"latest_battle": item}):
+                with self.assertRaisesRegex(ValueError, "暂时读不到最新战报") as caught:
+                    app.latest_battle(0, 23)
+                self.assertNotIn("private", str(caught.exception))
+
     def test_the_players_page_is_the_servers(self):
         app = self.app(saved=f"{GOOD},{NEW}")
         page = app.personal(0, "players", {"name": "张三", "page": 2, "x": True, "y": None})
@@ -1398,6 +1415,7 @@ class PageServerTests(unittest.TestCase):
                 self.assertIn(status, (400, 500))
                 output.append(json.loads(body)["error"])
         for call in (lambda: self.app.phone(0, part="guide"), lambda: self.app.bark_test(0),
+                     lambda: self.app.latest_battle(0, 23),
                      lambda: self.app.personal(0, "players"), lambda: self.app.export(0),
                      lambda: self.app.send_diagnostics()):
             with self.assertRaises(ValueError) as caught:
@@ -1409,6 +1427,16 @@ class PageServerTests(unittest.TestCase):
         for result in output + sent:
             for part in ("backup.example.test", "192.0.2.45", "2001:db8", "private"):
                 self.assertNotIn(part, result)
+
+    def test_window_latest_battle_action(self):
+        reply = {"latest_battle": {"role": 42, "time": "01-02 03:04:05"}}
+        with unittest.mock.patch.object(self.app.server, "json", return_value=reply) as read:
+            for index in (True, -1, 1, "0"):
+                with self.assertRaises(ValueError):
+                    self.window.act("latest_battle", {"index": index, "role": 42})
+            read.assert_not_called()
+            self.assertEqual(self.window.act("latest_battle", {"index": 0, "role": 42}),
+                             {"time": "01-02 03:04:05"})
 
     def test_phone_links_only_on_explicit_copy(self):
         app = self.app

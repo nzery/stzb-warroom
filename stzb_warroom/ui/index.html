@@ -63,6 +63,12 @@
         <div class="hero-actions" id="hero-actions"></div>
       </div>
       <div class="ov-stats" id="ov-stats"></div>
+      <div class="ov-battle hidden" id="ov-battle">
+        <span title="所选角色的同盟已收录的最新战斗时间（北京时间）">同盟最新战报</span>
+        <strong id="ov-battle-time" aria-live="polite"></strong>
+        <select id="ov-battle-role" aria-label="查看最新战报的角色"></select>
+        <button class="link" type="button" id="ov-battle-refresh">刷新</button>
+      </div>
       <div class="columns">
         <div class="card">
           <div class="card-head"><h3>账号与手机</h3><button class="link" data-goto="accounts">管理账号</button></div>

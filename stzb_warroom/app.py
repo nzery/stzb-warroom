@@ -27,6 +27,7 @@ import json
 import os
 import platform
 import random
+import re
 import sys
 import threading
 import time
@@ -711,6 +712,27 @@ class App:
             return self.tokens[index]
 
     # the accounts' status and Bark --------------------------------------------------
+
+    def latest_battle(self, index, role):
+        """Read just the selected role's displayed time when the overview asks."""
+        if type(role) is not int or not 0 < role < 2**53:
+            raise ValueError("请选择角色")
+        token = self._token(index)
+        failed = "暂时读不到最新战报，请稍后再试"
+        try:
+            result = self.server.json(f"/v1/client/status?latest_battle={role}", token, timeout=10)
+        except (OSError, ValueError):
+            raise ValueError(failed) from None
+        item = result.get("latest_battle") if isinstance(result, dict) else None
+        if not isinstance(item, dict) or item.get("role") != role or "time" not in item:
+            raise ValueError(failed)
+        stamp = item["time"]
+        if stamp is not None and (not isinstance(stamp, str) or not re.fullmatch(
+                r"[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}", stamp)):
+            raise ValueError(failed)
+        if self._token(index) != token:
+            raise ValueError("账号已变化，请重新选择")
+        return {"time": stamp}
 
     def check_accounts(self, asked=False):
         newly_ok = False

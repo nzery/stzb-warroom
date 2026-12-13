@@ -3,6 +3,13 @@
 .topbar > :first-child { min-width: 90px; }
 .topbar .sub:empty, .account-list:empty, .account-actions:empty { display: none; }
 .top-stats, .topbar .sub, .ov-stat small, .empty { color: var(--muted); }
+.ov-battle { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; padding: 9px 14px;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); color: var(--muted); font-size: 13px; }
+.ov-battle strong { color: var(--gold); font-variant-numeric: tabular-nums; font-size: 16px; white-space: nowrap; }
+.ov-battle select { flex: 0 1 auto; min-width: 0; max-width: 50%; margin-left: auto; text-overflow: ellipsis;
+  border: 1px solid var(--line); border-radius: 4px; padding: 4px 6px; color: var(--text); background: var(--panel); font: inherit; }
+.ov-battle select:disabled { appearance: none; border-color: transparent; color: var(--muted); opacity: 1; }
+.ov-battle > :not(select) { flex: none; }
 .hero-actions, .setup .row-actions { align-items: center; gap: 12px; }
 .hero-actions:empty { display: none; }
 .banner .text, .notice .body, .account-head .who b, .toast, .chat-pinned, .vtitle, .guide-card {
