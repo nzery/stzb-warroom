@@ -2011,36 +2011,38 @@ class LocalTransportTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             q = Queue(Path(tmp) / "q.sqlite")
-            self.addCleanup(q.close)
-            sent = []
+            try:
+                sent = []
 
-            class DualServer:
-                origin = "https://example.test"
+                class DualServer:
+                    origin = "https://example.test"
 
-                def json(self, path, tokens, body=None, compress=False, timeout=45):
-                    sent.append(("json", path, body))
-                    return {"stream_id": body["stream_id"], "cursor": body["start_seq"] + len(body["frames"]) - 1,
-                            "bin_upload": True}
+                    def json(self, path, tokens, body=None, compress=False, timeout=45):
+                        sent.append(("json", path, body))
+                        return {"stream_id": body["stream_id"], "cursor": body["start_seq"] + len(body["frames"]) - 1,
+                                "bin_upload": True}
 
-                def post_raw(self, path, tokens, data, content_type, compress=False, timeout=45):
-                    sent.append(("raw", path, content_type, data))
-                    if len(sent) == 2:
-                        return {"stream_id": "s1", "cursor": 2, "bin_upload": True}
-                    raise HTTPError(self.origin + path, 415, "unsupported", {}, io.BytesIO(b"{}"))
+                    def post_raw(self, path, tokens, data, content_type, compress=False, timeout=45):
+                        sent.append(("raw", path, content_type, data))
+                        if len(sent) == 2:
+                            return {"stream_id": "s1", "cursor": 2, "bin_upload": True}
+                        raise HTTPError(self.origin + path, 415, "unsupported", {}, io.BytesIO(b"{}"))
 
-            up = Uploader(q, DualServer(), ["sta_" + "a" * 43], log=lambda **_kw: None)
-            q.add("s1", 1, f_row)
-            self.assertTrue(up.upload_once())
-            self.assertTrue(up.bin_upload)
-            self.assertEqual(sent[0][0], "json")
+                up = Uploader(q, DualServer(), ["sta_" + "a" * 43], log=lambda **_kw: None)
+                q.add("s1", 1, f_row)
+                self.assertTrue(up.upload_once())
+                self.assertTrue(up.bin_upload)
+                self.assertEqual(sent[0][0], "json")
 
-            q.add("s1", 2, f_row)
-            self.assertTrue(up.upload_once())
-            self.assertEqual(sent[1][0], "raw")
-            self.assertEqual(sent[1][2], upload.BIN_CONTENT_TYPE)
+                q.add("s1", 2, f_row)
+                self.assertTrue(up.upload_once())
+                self.assertEqual(sent[1][0], "raw")
+                self.assertEqual(sent[1][2], upload.BIN_CONTENT_TYPE)
 
-            # A 415 falls back to JSON cleanly and disables binary mode.
-            q.add("s1", 3, f_row)
-            self.assertTrue(up.upload_once())
-            self.assertEqual(sent[2][0], "raw")
-            self.assertEqual(sent[3][0], "json")
+                # A 415 falls back to JSON cleanly and disables binary mode.
+                q.add("s1", 3, f_row)
+                self.assertTrue(up.upload_once())
+                self.assertEqual(sent[2][0], "raw")
+                self.assertEqual(sent[3][0], "json")
+            finally:
+                q.close()

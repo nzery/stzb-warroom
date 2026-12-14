@@ -185,7 +185,7 @@ class App:
         self.quit = threading.Event()
         self.poke = threading.Event()  # look at the accounts now
         self._prompt_wake = threading.Event()  # wake prompt check immediately on SSE refresh
-        self._last_prefs_sync = 0.0  # monotonic time of last notice-prefs sync
+        self._last_prefs_sync = None  # monotonic time of last notice-prefs sync (None: sync on next check)
         self.exit_said = {}  # (event, relay) -> when the phone exit last said it in the log
         self.exit_connected = set()  # relay hosts already logged as connected (suppress silent reconnect spam)
         self.settings = self._read_settings()
@@ -799,6 +799,7 @@ class App:
             need_prefs = (asked or newly_ok or bool(restored_tokens)
                           or self.notice_prefs.get("values") is None
                           or bool(self._prefs_due())
+                          or self._last_prefs_sync is None
                           or time.monotonic() - self._last_prefs_sync >= PREFS_EVERY)
         if need_prefs:
             self.sync_notice_prefs()
@@ -1992,7 +1993,7 @@ class App:
         """Wake background polling immediately when the server pushes a refresh hint over SSE."""
         kind = str(scope or "all")
         if kind in ("prefs", "all"):
-            self._last_prefs_sync = 0.0
+            self._last_prefs_sync = None
         if kind in ("prompt", "all"):
             self._prompt_wake.set()
         if kind in ("status", "prefs", "all"):
