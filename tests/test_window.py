@@ -429,9 +429,15 @@ class AppTests(unittest.TestCase):
         sent = len(posts())
         again.check_accounts()
         self.assertEqual(len(posts()), sent)
-        # changed elsewhere (another computer with the same token): followed, never sent back
+        # steady-state account checks do not re-fetch prefs until PREFS_EVERY or SSE refresh
+        gets_before = len([c for c in self.server.calls if c[0] == "GET" and c[1] == "/v1/client/notice-prefs"])
+        again.check_accounts()
+        self.assertEqual(len([c for c in self.server.calls if c[0] == "GET" and c[1] == "/v1/client/notice-prefs"]),
+                         gets_before)
+        # changed elsewhere (another computer with the same token): SSE refresh wakes sync immediately
         for token in (GOOD, NEW, THIRD):
             self.server.prefs[token]["skip_spartan"] = True
+        again._on_sse_refresh("prefs")
         again.check_accounts()
         again.check_accounts()
         self.assertEqual(len(posts()), sent)

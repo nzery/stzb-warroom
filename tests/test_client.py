@@ -20,7 +20,7 @@ from stzb_warroom import capture as capturemod
 from stzb_warroom.capture import Capture, command_folder, find_dumpcap
 from stzb_warroom.frames import Splitter, body
 from stzb_warroom.pcap import tcp_segment
-from stzb_warroom.notify import UNKNOWN, Follower, follow_prompts, follow_roles, render
+from stzb_warroom.notify import PROMPT_EVERY, UNKNOWN, Follower, follow_prompts, follow_roles, render
 from stzb_warroom.runner import lock
 from stzb_warroom import upload
 from stzb_warroom.api import ConnectTimeout
@@ -1163,7 +1163,46 @@ class NotifyTests(unittest.TestCase):
         waits = []
         stop.wait = lambda delay: waits.append(delay) or stop.is_set()
         follow_prompts(server, "t", stop, show=lambda text, ask: "1234" if ask else None)
-        self.assertEqual(waits, [2, 60, 60])
+        self.assertEqual(waits, [2, PROMPT_EVERY, PROMPT_EVERY])
+
+    def test_sse_refresh_event_invokes_callback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stop = threading.Event()
+            stream = io.BytesIO(
+                b'event: ready\ndata: {"event_epoch": "e1"}\n\n'
+                b'event: refresh\ndata: {"scope": "prefs"}\n\n'
+            )
+
+            class StreamServer:
+                def json(self, path, token):
+                    return {"event_epoch": "e1", "next_id": 1}
+
+                def open(self, path, token, timeout=25):
+                    return stream
+
+            scopes = []
+            follower = Follower(StreamServer(), "t", Path(tmp) / "c.json", on_refresh=scopes.append)
+            follower.follow_once(stop)
+            self.assertEqual(scopes, ["prefs"])
+
+    def test_prompt_wake_interrupts_steady_wait(self):
+        stop = threading.Event()
+        wake = threading.Event()
+        calls = []
+
+        def reply(_body):
+            calls.append(time.monotonic())
+            if len(calls) == 1:
+                threading.Timer(0.05, wake.set).start()
+                return {"id": None}
+            stop.set()
+            return {"id": None}
+
+        server = FakeServer([reply, reply])
+        t0 = time.monotonic()
+        follow_prompts(server, "t", stop, show=lambda *_a: None, wake=wake)
+        self.assertEqual(len(calls), 2)
+        self.assertLess(time.monotonic() - t0, 2.0)
 
     def test_a_prompt_the_server_drops_is_taken_down(self):
         for gone in ({"id": None, "text": None, "ask": None}, refuse(403)):
@@ -1939,3 +1978,69 @@ class LocalTransportTests(unittest.TestCase):
                 server._transport._proc.wait(timeout=3)
                 recovered = server.json("/v1/client/status", "sta_1", timeout=5)
                 self.assertEqual(recovered["path"], "/v1/client/status")
+
+    def test_binary_upload_encode_and_fallback(self):
+        raw_frame = server_frame(0x101, {"k": "v"}, pad=3)
+        f_row = upload.frame_row(1700000000.125, False, raw_frame)
+        r_row = {"captured_at": 1700000000.5, "channel": "alliance", "reports": [report(42)]}
+        blob = upload.encode_bin_batch("s1", 1, [f_row, r_row], {"timing": {"run": "r1"}})
+        self.assertTrue(blob.startswith(b"STB3"))
+        meta_len = struct.unpack(">I", blob[4:8])[0]
+        meta = json.loads(blob[8:8 + meta_len].decode("utf-8"))
+        self.assertEqual(meta["stream_id"], "s1")
+        self.assertEqual(meta["start_seq"], 1)
+        pos = 8 + meta_len
+        count = struct.unpack(">I", blob[pos:pos + 4])[0]
+        pos += 4
+        self.assertEqual(count, 2)
+        kind, flags, mid, pad = struct.unpack(">BBII", blob[pos:pos + 10])
+        pos += 10
+        self.assertEqual((kind, flags, mid, pad), (0, 0x02, 0x101, 3))
+        cap_ms = struct.unpack(">q", blob[pos:pos + 8])[0]
+        pos += 8
+        self.assertEqual(cap_ms, 1700000000125)
+        flen = struct.unpack(">I", blob[pos:pos + 4])[0]
+        pos += 4
+        self.assertEqual(blob[pos:pos + flen], raw_frame.rstrip(b"\0"))
+        pos += flen
+        self.assertEqual(blob[pos], 1)
+        jlen = struct.unpack(">I", blob[pos + 1:pos + 5])[0]
+        pos += 5
+        self.assertEqual(json.loads(blob[pos:pos + jlen].decode("utf-8"))["reports"][0]["battle_id"], 42)
+        self.assertEqual(pos + jlen, len(blob))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            q = Queue(Path(tmp) / "q.sqlite")
+            self.addCleanup(q.close)
+            sent = []
+
+            class DualServer:
+                origin = "https://example.test"
+
+                def json(self, path, tokens, body=None, compress=False, timeout=45):
+                    sent.append(("json", path, body))
+                    return {"stream_id": body["stream_id"], "cursor": body["start_seq"] + len(body["frames"]) - 1,
+                            "bin_upload": True}
+
+                def post_raw(self, path, tokens, data, content_type, compress=False, timeout=45):
+                    sent.append(("raw", path, content_type, data))
+                    if len(sent) == 2:
+                        return {"stream_id": "s1", "cursor": 2, "bin_upload": True}
+                    raise HTTPError(self.origin + path, 415, "unsupported", {}, io.BytesIO(b"{}"))
+
+            up = Uploader(q, DualServer(), ["sta_" + "a" * 43], log=lambda **_kw: None)
+            q.add("s1", 1, f_row)
+            self.assertTrue(up.upload_once())
+            self.assertTrue(up.bin_upload)
+            self.assertEqual(sent[0][0], "json")
+
+            q.add("s1", 2, f_row)
+            self.assertTrue(up.upload_once())
+            self.assertEqual(sent[1][0], "raw")
+            self.assertEqual(sent[1][2], upload.BIN_CONTENT_TYPE)
+
+            # A 415 falls back to JSON cleanly and disables binary mode.
+            q.add("s1", 3, f_row)
+            self.assertTrue(up.upload_once())
+            self.assertEqual(sent[2][0], "raw")
+            self.assertEqual(sent[3][0], "json")

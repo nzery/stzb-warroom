@@ -43,7 +43,9 @@ from .capture import adapter_report, find_dumpcap
 from .privacy import connection_message, network_error, page_content, redact, server_error
 from .runner import run_capture
 
-ACCOUNT_EVERY = 60  # seconds between two looks at the accounts' status
+ACCOUNT_EVERY = 300  # steady-state seconds between two looks at the accounts' status (woken by SSE refresh)
+ACCOUNT_RETRY_EVERY = 60  # faster check while any token is pending approval, awaiting a role, or offline
+PREFS_EVERY = 900  # seconds between routine notice-prefs syncs (woken on save or SSE refresh)
 INVALID_EVERY = 1800  # a token the server rejected (401) is looked at again this rarely, unless asked
 PREFS = "/v1/client/notice-prefs"
 PERSONAL = "/v1/client/personal/"
@@ -54,7 +56,7 @@ DIAGNOSTICS = "/v1/client/diagnostics"
 DIAGNOSTICS_MAX = 60000  # characters the server takes
 RELAYS_EVERY = 60  # seconds between two asks for the relays while none is known
 RELAYS_REFRESH = 600  # and once there are some (a token approved or moved since: more relays)
-NODE_RELAYS_REFRESH = 180  # refresh interval for scoped community node exits (woken immediately on phone page changes)
+NODE_RELAYS_REFRESH = 600  # refresh interval for scoped community node exits (woken immediately on phone page changes)
 UPDATE_EVERY = 3600
 UPDATE_JITTER = 600  # spread periodic update checks across up to 10 minutes
 AUTO_RESTART_DELAY = 60  # countdown while a window is open before restarting into a downloaded update
@@ -182,6 +184,8 @@ class App:
         server.outdated = self._outdated
         self.quit = threading.Event()
         self.poke = threading.Event()  # look at the accounts now
+        self._prompt_wake = threading.Event()  # wake prompt check immediately on SSE refresh
+        self._last_prefs_sync = 0.0  # monotonic time of last notice-prefs sync
         self.exit_said = {}  # (event, relay) -> when the phone exit last said it in the log
         self.exit_connected = set()  # relay hosts already logged as connected (suppress silent reconnect spam)
         self.settings = self._read_settings()
@@ -791,7 +795,13 @@ class App:
         if newly_ok:
             self._wake_exits()
         self.touch()
-        self.sync_notice_prefs()
+        with self.lock:
+            need_prefs = (asked or newly_ok or bool(restored_tokens)
+                          or self.notice_prefs.get("values") is None
+                          or bool(self._prefs_due())
+                          or time.monotonic() - self._last_prefs_sync >= PREFS_EVERY)
+        if need_prefs:
+            self.sync_notice_prefs()
 
     # notice settings ----------------------------------------------------------------
 
@@ -829,6 +839,7 @@ class App:
         kept as this computer's choice: one made elsewhere is followed, not undone."""
         with self.prefs_lock:
             self._sync_notice_prefs()
+        self._last_prefs_sync = time.monotonic()
         self.touch()
 
     def _sync_notice_prefs(self):
@@ -1530,6 +1541,8 @@ class App:
                      ready_for=self.notify_ready, roles_for=self.notify_roles, show_for=self.notice_for,
                      on_relogin=lambda states: self.on_relogin(session, states),
                      on_disabled=self.poke.set,
+                     on_refresh=self._on_sse_refresh,
+                     prompt_wake=self._prompt_wake,
                      warn=lambda text: self.log(text, "warn"))
         if self.settings["phone_exit"]:
             self._start_exits(session)  # the phone's connections are reported by this capture
@@ -1975,13 +1988,34 @@ class App:
 
     # background work ----------------------------------------------------------------
 
+    def _on_sse_refresh(self, scope):
+        """Wake background polling immediately when the server pushes a refresh hint over SSE."""
+        kind = str(scope or "all")
+        if kind in ("prefs", "all"):
+            self._last_prefs_sync = 0.0
+        if kind in ("prompt", "all"):
+            self._prompt_wake.set()
+        if kind in ("status", "prefs", "all"):
+            self.poke.set()
+        if kind in ("phone", "all"):
+            self._wake_exits()
+
+    def _accounts_need_fast_check(self):
+        with self.lock:
+            for token in self.tokens:
+                state = (self.accounts.get(token) or {}).get("state")
+                if state in (None, "pending", "no_role", "offline"):
+                    return True
+        return False
+
     def run_background(self):
         """Look at the accounts and the release now and then, until quit."""
         last_accounts = 0
         next_update = 0
         while not self.quit.is_set():
             now = time.monotonic()
-            if self.poke.is_set() or now - last_accounts >= ACCOUNT_EVERY:
+            interval = ACCOUNT_RETRY_EVERY if self._accounts_need_fast_check() else ACCOUNT_EVERY
+            if self.poke.is_set() or now - last_accounts >= interval:
                 asked = self.poke.is_set()
                 self.poke.clear()
                 last_accounts = now

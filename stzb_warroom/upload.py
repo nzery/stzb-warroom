@@ -15,6 +15,7 @@ import json
 import os
 import random
 import sqlite3
+import struct
 import sys
 import threading
 import time
@@ -27,6 +28,8 @@ from .frames import Splitter, body, message_id
 from .privacy import network_error, redact
 
 PATH = "/v2/capture/frames"
+BIN_CONTENT_TYPE = "application/x-stzb-bin"
+BIN_MAGIC = b"STB3"
 # Report lists: the personal one and the alliance one.
 BATTLE_LISTS = {0x0A: "personal", 0x5C: "alliance"}
 # The game's own time sync: about once a minute the game asks and its server answers [its time in
@@ -281,6 +284,33 @@ def frame_row(captured_at, client, frame):
     return row
 
 
+def encode_bin_batch(stream_id, start_seq, rows, extra):
+    """Pack a batch in the compact binary upload format ("STB3") without Base64 overhead."""
+    meta = {"stream_id": stream_id, "start_seq": start_seq, **(extra or {})}
+    meta_bytes = json.dumps(meta, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    parts = [BIN_MAGIC, struct.pack("!I", len(meta_bytes)), meta_bytes, struct.pack("!I", len(rows))]
+    for row in rows:
+        if "frame" in row and "reports" not in row:
+            raw = base64.b64decode(row["frame"])
+            flags = 0x01 if row.get("client") else 0
+            cap = row.get("captured_at")
+            has_cap = isinstance(cap, (int, float))
+            if has_cap:
+                flags |= 0x02
+            mid = int(row.get("message_id") or 0) & 0xFFFFFFFF
+            pad = max(0, int(row.get("pad") or 0)) & 0xFFFFFFFF
+            parts.append(struct.pack("!BBII", 0, flags, mid, pad))
+            if has_cap:
+                parts.append(struct.pack("!q", int(round(cap * 1000))))
+            parts.append(struct.pack("!I", len(raw)))
+            parts.append(raw)
+        else:
+            row_bytes = json.dumps(row, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+            parts.append(struct.pack("!BI", 1, len(row_bytes)))
+            parts.append(row_bytes)
+    return b"".join(parts)
+
+
 class Uploader:
     """Packets in (from the capture thread), rows out to the server (upload thread)."""
 
@@ -307,6 +337,7 @@ class Uploader:
         self.whole = set()  # report lists the server also wants as they came, besides their reports
         self.flush = {"client": set(), "server": set()}  # message ids that flush any coalesced batch at once
         self.batch_ms = 0  # milliseconds to coalesce ordinary frames (0: send immediately)
+        self.bin_upload = False  # enabled once the server advertises compact binary uploads
         self._grace_until = 0.0
         self._batch_lock = threading.Lock()
         self._urgent_seq = {}  # stream id -> highest queued urgent seq not yet acknowledged
@@ -345,6 +376,7 @@ class Uploader:
         self.drop = {"client": set(), "server": set()}
         self.flush = {"client": set(), "server": set()}
         self.batch_ms = 0
+        self.bin_upload = False
         self._grace_until = 0.0
 
     def network_moved(self):
@@ -641,13 +673,24 @@ class Uploader:
             if planned:
                 timeout = GRACE_TIMEOUT
             self._grace_until = 0.0
+            use_bin = self.bin_upload and "captureLocal" not in payload and hasattr(self.http, "post_raw")
             try:
-                result = self.http.json(PATH, self.tokens, payload, compress=True, timeout=timeout)
+                if use_bin:
+                    raw_body = encode_bin_batch(stream_id, start, rows, extra)
+                    result = self.http.post_raw(PATH, self.tokens, raw_body, BIN_CONTENT_TYPE,
+                                                compress=True, timeout=timeout)
+                else:
+                    result = self.http.json(PATH, self.tokens, payload, compress=True, timeout=timeout)
             except HTTPError as exc:
                 if planned and exc.code == 502:
                     # The previous worker may have closed just as this batch
                     # arrived. Retry the identical sequence once, never ack here.
                     exc.close()
+                elif use_bin and exc.code in (400, 415):
+                    # A server rollback may not accept the compact binary framing yet.
+                    exc.close()
+                    self.bin_upload = False
+                    use_bin = False
                 elif ("captureLocal" in payload and
                       (exc.code == 413 or exc.code == 400 and _error(exc) == "invalid frame batch")):
                     # A rollback may not know the optional envelope.
@@ -655,7 +698,11 @@ class Uploader:
                     self.local_capture.unavailable_until = time.monotonic() + 60
                 else:
                     raise
-                result = self.http.json(PATH, self.tokens, payload, compress=True, timeout=timeout)
+                if use_bin:
+                    result = self.http.post_raw(PATH, self.tokens, raw_body, BIN_CONTENT_TYPE,
+                                                compress=True, timeout=timeout)
+                else:
+                    result = self.http.json(PATH, self.tokens, payload, compress=True, timeout=timeout)
             took = time.monotonic() - started
             if took > SLOW_BATCH:
                 self.log(event="upload_slow", seconds=round(took, 1), rows=len(rows))
@@ -709,6 +756,8 @@ class Uploader:
             self.flush = {side: set(result["flush"].get(side) or ()) for side in ("client", "server")}
         if type(result.get("batch_ms")) is int:
             self.batch_ms = max(0, min(MAX_BATCH_MS, result["batch_ms"]))
+        if isinstance(result.get("bin_upload"), bool):
+            self.bin_upload = result["bin_upload"]
         self.whole = set(result.get("whole") or ())
         self._batch_acked(stream_id, cursor)
         if result.get("rejected_tokens"):

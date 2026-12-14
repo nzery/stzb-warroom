@@ -263,6 +263,17 @@ def request_body(tokens, body=None, compress=False):
     return data, headers
 
 
+def raw_request_body(tokens, data, content_type, compress=False):
+    """(data, headers) of a request carrying raw bytes typed `content_type`."""
+    headers = {
+        "Authorization": "Bearer " + (tokens if isinstance(tokens, str) else ",".join(tokens)),
+        "Content-Type": content_type,
+    }
+    if compress:
+        data, headers["Content-Encoding"] = gzip.compress(data, compresslevel=1), "gzip"
+    return data, headers
+
+
 def _find_transport_binary():
     """Optional local HTTP transport helper: env override, then incremental update, then bundled exe."""
     env_path = str(os.environ.get("ST_TRANSPORT_BIN") or "").strip()
@@ -804,8 +815,8 @@ class Connection:
         conn.connect_timeout = min(self.CONNECT, timeout)
         return conn
 
-    def _json_via_transport(self, transport, path, tokens, body, compress, timeout):
-        data, headers = request_body(tokens, body, compress)
+    def _send_via_transport(self, transport, path, data, headers, timeout):
+        headers = dict(headers)
         headers.update(dict(self.server.opener.addheaders))
         headers["X-Transport-Timeout"] = f"{float(timeout):.3f}"
         headers["X-Transport-Connect-Timeout"] = f"{min(float(self.CONNECT), float(timeout)):.3f}"
@@ -843,15 +854,12 @@ class Connection:
                 raise HTTPError(self.server.origin + path, status, reason, resp_headers, io.BytesIO(payload))
             return json.loads(payload)
 
-    def json(self, path, tokens, body=None, compress=False, timeout=45):
-        transport = self.server._get_transport()
-        if transport is not None:
-            try:
-                return self._json_via_transport(transport, path, tokens, body, compress, timeout)
-            except TransportStartError as exc:
-                if not self.server._disable_transport(transport, exc):
-                    raise
+    def _json_via_transport(self, transport, path, tokens, body, compress, timeout):
         data, headers = request_body(tokens, body, compress)
+        return self._send_via_transport(transport, path, data, headers, timeout)
+
+    def _send_direct(self, path, data, headers, timeout):
+        headers = dict(headers)
         headers.update(dict(self.server.opener.addheaders))
         if time.monotonic() - self.used_at > self.IDLE:
             self.close()
@@ -890,3 +898,26 @@ class Connection:
             raise HTTPError(self.server.origin + path, response.status, response.reason, response.headers,
                             io.BytesIO(payload))
         return json.loads(payload)
+
+    def json(self, path, tokens, body=None, compress=False, timeout=45):
+        transport = self.server._get_transport()
+        if transport is not None:
+            try:
+                return self._json_via_transport(transport, path, tokens, body, compress, timeout)
+            except TransportStartError as exc:
+                if not self.server._disable_transport(transport, exc):
+                    raise
+        data, headers = request_body(tokens, body, compress)
+        return self._send_direct(path, data, headers, timeout)
+
+    def post_raw(self, path, tokens, data, content_type, compress=False, timeout=45):
+        """POST raw bytes typed `content_type` and parse the JSON reply."""
+        body_bytes, headers = raw_request_body(tokens, data, content_type, compress)
+        transport = self.server._get_transport()
+        if transport is not None:
+            try:
+                return self._send_via_transport(transport, path, body_bytes, headers, timeout)
+            except TransportStartError as exc:
+                if not self.server._disable_transport(transport, exc):
+                    raise
+        return self._send_direct(path, body_bytes, headers, timeout)

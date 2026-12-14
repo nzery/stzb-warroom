@@ -49,9 +49,10 @@ def render(notice, color):
     return ("\a" if level == "alarm" else "") + "\n".join(lines)
 
 
-# The server sends a keep-alive at least every 15 s on its event streams: a stream silent this long
+# The server sends a keep-alive regularly on its event streams: a stream silent this long
 # (seconds) is dead (a lossy line in the evening), dropped and opened again at once, not after a minute.
-STREAM_TIMEOUT = 25
+STREAM_TIMEOUT = 35
+PROMPT_EVERY = 300  # steady-state prompt poll interval (seconds); woken immediately by SSE refresh
 RECONNECT_FIRST, RECONNECT_MAX = 0.5, 10  # seconds before opening a stream again, doubling on failures
 STREAM_LASTED = 60  # a stream open this long (seconds) ended normally: the next wait starts small again
 
@@ -106,10 +107,11 @@ class Follower:
     """
 
     def __init__(self, server, token, path, color=False, show=None, warn=say, ready=None, role=None,
-                 seed=None, on_disabled=None):
+                 seed=None, on_disabled=None, on_refresh=None):
         self.server, self.token, self.path, self.color = server, token, Path(path), color
         self.show, self.warn, self.ready, self.role = show or self.print, warn, ready, role
         self.on_disabled = on_disabled
+        self.on_refresh = on_refresh
         self.problem = None  # the last problem reported, until the stream opens again
         self.rejected = False  # the token was refused (401)
         value = {}
@@ -166,6 +168,12 @@ class Follower:
                 elif kind == "reset":  # the event log was rebuilt: start from its newest event
                     self.after = self.epoch = None
                     return
+                elif kind == "refresh":  # server nudges the client to re-read status/prefs/prompts now
+                    if self.on_refresh:
+                        try:
+                            self.on_refresh(data.get("scope"))
+                        except Exception:
+                            pass
                 elif kind == "unavailable":
                     raise ConnectionError("no game login captured for this token yet")
 
@@ -228,7 +236,23 @@ class Follower:
             stop.wait(jittered(delay))
 
 
-def follow_prompts(server, token, stop, show=ask_terminal, on_relogin=None):
+def _wait_stop_or_wake(stop, wake, seconds):
+    """Wait up to `seconds`, returning early when `stop` or `wake` is set."""
+    if wake is None:
+        stop.wait(seconds)
+        return
+    deadline = time.monotonic() + seconds
+    while not stop.is_set():
+        if wake.is_set():
+            wake.clear()
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        wake.wait(min(remaining, 1.0))
+
+
+def follow_prompts(server, token, stop, show=ask_terminal, on_relogin=None, wake=None):
     """Show the server's prompt when it changes; answer it when it asks.
 
     `show(text, ask)` displays a prompt and, when `ask` is set, returns the answer;
@@ -246,11 +270,11 @@ def follow_prompts(server, token, stop, show=ask_terminal, on_relogin=None):
             if exc.code in (401, 404):
                 return
             if exc.code != 403:  # 403: no prompt, and the token not approved yet
-                stop.wait(60)
+                _wait_stop_or_wake(stop, wake, 60)
                 continue
             value, start = {}, False
         except (OSError, ValueError, HTTPException):
-            stop.wait(30)
+            _wait_stop_or_wake(stop, wake, 30)
             continue
         prompt_id = value.get("id") if isinstance(value.get("id"), str) else None
         if shown and not prompt_id:
@@ -264,9 +288,9 @@ def follow_prompts(server, token, stop, show=ask_terminal, on_relogin=None):
                     pass
         shown = prompt_id
         # Every 2 s only while the server asks for an answer. A prompt that only tells (an alliance short of
-        # reports, a capture hint) stays up for hours: every 2 s it was about 1600 requests an hour per player
-        # (2026-11-11); it is taken down within a minute of the server dropping it.
-        stop.wait(2 if prompt_id and value.get("ask") else 60)
+        # reports, a capture hint) stays up for hours: steady-state polling uses PROMPT_EVERY and is woken
+        # immediately by SSE refresh events.
+        _wait_stop_or_wake(stop, wake, 2 if prompt_id and value.get("ask") else PROMPT_EVERY)
 
 
 UNKNOWN = object()  # roles_for: the token's roles not known yet
@@ -307,7 +331,7 @@ def follow_roles(server, token, state_dir, stop, roles_for, ready, options, ever
 
 
 def start(server, tokens, state_dir, stop, prompt_for=lambda _token: ask_terminal, ready_for=lambda _token: None,
-          roles_for=lambda _token: None, on_relogin=None, show_for=None, **options):
+          roles_for=lambda _token: None, on_relogin=None, show_for=None, prompt_wake=None, **options):
     """Follow every token's notifications and prompts until `stop`; the notification threads.
 
     `prompt_for(token)`: follow_prompts's `show` for that token; `ready_for(token)`: its
@@ -320,7 +344,8 @@ def start(server, tokens, state_dir, stop, prompt_for=lambda _token: ask_termina
         token_options = {**options, "show": show_for(token)} if show_for else options
         threads.append(threading.Thread(target=follow_roles, daemon=True, args=(
             server, token, state_dir, stop, roles_for, ready_for(token), token_options)))
-        threading.Thread(target=follow_prompts, args=(server, token, stop, prompt_for(token), on_relogin), daemon=True).start()
+        threading.Thread(target=follow_prompts, args=(server, token, stop, prompt_for(token), on_relogin, prompt_wake),
+                         daemon=True).start()
     for thread in threads:
         thread.start()
     return threads
