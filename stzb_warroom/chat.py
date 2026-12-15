@@ -30,6 +30,7 @@ import json
 import os
 import re
 import socket
+import ssl
 import threading
 import time
 from http.client import HTTPException
@@ -638,8 +639,13 @@ class Chat:
                 self._set(state="offline", conn=None, error=server_error(exc))
             except (OSError, ValueError, HTTPException) as exc:
                 if self.token() == token:  # not the stream cut by a switch
-                    delay = min(delay * 2, RECONNECT_MAX)
-                    self._set(state="offline", conn=None, error="群聊连接中断，正在自动重连")
+                    if isinstance(exc, ssl.SSLCertVerificationError):
+                        delay = min(max(delay * 2, 10), 60)
+                        msg = connection_message(exc)
+                    else:
+                        delay = min(delay * 2, RECONNECT_MAX)
+                        msg = "群聊连接中断，正在自动重连"
+                    self._set(state="offline", conn=None, error=msg)
             if self.token() != token:  # another account chosen (or this one removed): connect with it now
                 self._set(state="connecting", conn=None, online=None, error=None)
                 delay = RECONNECT_FIRST

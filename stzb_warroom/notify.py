@@ -12,6 +12,7 @@ import json
 import os
 import random
 import re
+import ssl
 import sys
 import threading
 import time
@@ -229,7 +230,11 @@ class Follower:
                     self.warn(f"notifications unavailable: {summary}")
                     self.problem = summary
             except (OSError, ValueError, HTTPException) as exc:
-                summary, delay = network_error(exc), min(delay * 2, RECONNECT_MAX)
+                if isinstance(exc, ssl.SSLCertVerificationError):
+                    delay = min(max(delay * 2, 10), 60)
+                else:
+                    delay = min(delay * 2, RECONNECT_MAX)
+                summary = network_error(exc)
                 if summary != self.problem:
                     self.warn(f"notifications interrupted: {summary}")
                     self.problem = summary

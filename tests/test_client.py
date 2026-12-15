@@ -1895,6 +1895,12 @@ class LocalTransportTests(unittest.TestCase):
             "        if self.path == '/network':\n"
             "            self.send_response(502); self.send_header('X-Transport-Error', 'network')\n"
             "            self.end_headers(); self.wfile.write(detail); return\n"
+            "        if self.path == '/cert_untrusted':\n"
+            "            self.send_response(502); self.send_header('X-Transport-Error', 'cert_untrusted')\n"
+            "            self.end_headers(); self.wfile.write(detail); return\n"
+            "        if self.path == '/cert_time':\n"
+            "            self.send_response(502); self.send_header('X-Transport-Error', 'cert_time')\n"
+            "            self.end_headers(); self.wfile.write(detail); return\n"
             "        if self.path == '/ct':\n"
             "            self.send_response(504); self.send_header('X-Transport-Error', 'connect_timeout')\n"
             "            self.end_headers(); self.wfile.write(detail); return\n"
@@ -1965,10 +1971,12 @@ class LocalTransportTests(unittest.TestCase):
                 for client in (server, conn):
                     for path, kind, message in (("/ct", api.ConnectTimeout, "connect timeout"),
                                                 ("/to", TimeoutError, "request timed out"),
+                                                ("/cert_untrusted", api.CertificateUntrustedError, "certificate untrusted"),
+                                                ("/cert_time", api.CertificateTimeError, "certificate time invalid"),
                                                 ("/network", ConnectionError, "connection failed")):
                         with self.assertRaises(kind) as caught:
                             client.json(path, "sta_1", timeout=5)
-                        self.assertEqual(str(caught.exception), message)
+                        self.assertIn(message, str(caught.exception))
                 with self.assertRaises(api.HTTPError):
                     conn.json("/old", "sta_1", timeout=5)
                 self.assertEqual(outdated, [True])

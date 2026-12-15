@@ -92,6 +92,17 @@ class OutputTests(unittest.TestCase):
         with self.assertRaisesRegex(ConnectionError, "^connection failed$"):
             api._raise_transport_error(HTTPError("local", 502, DETAIL, {"X-Transport-Error": DETAIL},
                                                  io.BytesIO(DETAIL.encode())))
+        for kind, expected_net, expected_hint in (
+            ("cert_untrusted", "certificate untrusted", "杀毒软件"),
+            ("cert_time", "certificate time invalid", "校准系统时间"),
+        ):
+            with self.assertRaises(api.ssl.SSLCertVerificationError) as caught:
+                api._raise_transport_error(HTTPError("local", 502, DETAIL, {"X-Transport-Error": kind},
+                                                     io.BytesIO(DETAIL.encode())))
+            self.assertEqual(privacy.network_error(caught.exception), expected_net)
+            msg = privacy.connection_message(caught.exception)
+            self.assertIn(expected_hint, msg)
+            self.assert_clean(msg)
 
     def test_join_and_updates_accessing_network_directly(self):
         with patch.object(api, "_find_transport_binary", return_value=None):

@@ -116,6 +116,16 @@ def network_error(exc):
     if isinstance(exc, socket.gaierror):
         return "DNS lookup failed"
     if isinstance(exc, ssl.SSLCertVerificationError):
+        cert_kind = getattr(exc, "cert_kind", None)
+        if cert_kind == "untrusted":
+            return "certificate untrusted"
+        if cert_kind == "time":
+            return "certificate time invalid"
+        verify_code = getattr(exc, "verify_code", None)
+        if verify_code in (9, 10):  # X509_V_ERR_CERT_NOT_YET_VALID / CERT_HAS_EXPIRED
+            return "certificate time invalid"
+        if verify_code in (18, 19, 20, 21, 62):  # untrusted/self-signed CA or hostname mismatch
+            return "certificate untrusted"
         return "certificate verification failed"
     if isinstance(exc, ssl.SSLError):
         return "TLS failed"
@@ -124,13 +134,15 @@ def network_error(exc):
 
 
 def connection_message(exc):
-    if isinstance(exc, (ValueError, HTTPException)):
+    if isinstance(exc, (ValueError, HTTPException)) and not isinstance(exc, OSError):
         return "未收到完整回复，请稍后重试"
     detail = network_error(exc)
     return {
         "timed out": "连接服务器超时，请稍后再试",
         "DNS lookup failed": "无法找到服务器地址，请检查网络后重试",
-        "certificate verification failed": "证书验证失败，请检查电脑时间和网络",
+        "certificate untrusted": "连接被杀毒软件或代理拦截（如卡巴斯基“扫描加密连接”），请将本程序目录加入杀软白名单或关闭对该程序的加密连接扫描后重试",
+        "certificate time invalid": "电脑系统日期或时间不准导致证书验证失败，请先校准系统时间后重试",
+        "certificate verification failed": "证书验证失败，请检查电脑系统时间，或确认是否被杀毒软件（如卡巴斯基加密扫描）或代理拦截",
         "TLS failed": "无法建立安全连接，请稍后再试",
     }.get(detail, "连不上服务器，请稍后再试")
 

@@ -294,9 +294,25 @@ def _find_transport_binary():
     return None
 
 
+class CertificateUntrustedError(ssl.SSLCertVerificationError):
+    """Server certificate chain was rejected (e.g. local HTTPS scanning or proxy interception)."""
+
+    cert_kind = "untrusted"
+
+
+class CertificateTimeError(ssl.SSLCertVerificationError):
+    """Server certificate validity window failed (typically local system clock skew)."""
+
+    cert_kind = "time"
+
+
 def _transport_failure(headers):
     """Older helpers may include addresses in the body. Only use known categories."""
     kind = str(headers.get("X-Transport-Error") or "").strip().lower() if headers else ""
+    if kind == "cert_untrusted":
+        return CertificateUntrustedError("certificate untrusted")
+    if kind == "cert_time":
+        return CertificateTimeError("certificate time invalid")
     if kind == "connect_timeout":
         return ConnectTimeout("connect timeout")
     if kind == "timeout":

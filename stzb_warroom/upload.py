@@ -15,6 +15,7 @@ import json
 import os
 import random
 import sqlite3
+import ssl
 import struct
 import sys
 import threading
@@ -56,6 +57,9 @@ STALL_AFTER = (4, 4, 6, 8, 10)
 GRACE_WINDOW = 20
 GRACE_TIMEOUT = 15
 RETRY_AFTER = (0, 0, 0.5, 1, 2, 4, 8, 15, 25)  # seconds before the next try, by failures in a row
+# Certificate errors (e.g. local HTTPS scanning or skewed clock) are persistent until fixed locally;
+# back off calmly instead of hammering the server with failed handshakes.
+CERT_RETRY_AFTER = (5, 15, 30, 60)
 # First two missed SYN handshakes retry immediately (single-packet evening loss);
 # sustained connect timeouts back off with jitter so a temporary route blackhole is not flooded.
 CONNECT_RETRY_AFTER = (0, 0, 1, 2, 4, 8, 15, 25)
@@ -809,7 +813,8 @@ class Uploader:
                     self.log(event="upload_failed", error=last_error[:120], failures=1)
                 self.failures += 1
                 streak = self.failures + self.unanswered
-                base_wait = RETRY_AFTER[min(streak - 1, len(RETRY_AFTER) - 1)]
+                schedule = CERT_RETRY_AFTER if isinstance(exc, ssl.SSLCertVerificationError) else RETRY_AFTER
+                base_wait = schedule[min(streak - 1, len(schedule) - 1)]
                 delay = round(base_wait * random.uniform(0.8, 1.2), 2) if base_wait > 0 else 0
                 self.stop.wait(delay)
                 continue

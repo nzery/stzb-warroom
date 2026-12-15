@@ -495,7 +495,8 @@ function renderBanners(d, visible = visibleNotices()) {
     } else if (!hasRoleHere && d.tokens.some(isNeedLogin) && d.capture.state === 'running' && !d.relogin?.messages?.length && !captureView(d).cls) {
       parts.push(banner('info', 'play', LOGIN_STEPS, accountButton()));
     } else if (!hasRoleHere && d.tokens.some((a) => a.state === 'offline')) {
-      parts.push(banner('warn', 'refresh', '暂时无法确认账号状态，稍后会自动重试。', accountButton()));
+      const offlineErr = d.tokens.find((a) => a.state === 'offline' && a.error)?.error;
+      parts.push(banner('warn', 'refresh', esc(offlineErr || '暂时无法确认账号状态，稍后会自动重试。'), accountButton()));
     }
   }
   if (!onboarding && !allInvalid && d.tokens.length && S.page !== 'overview' && S.page !== 'diagnostics') {
@@ -875,7 +876,11 @@ function setupGuide(d, notices = false) {
       notices ? noticeHelp(d) : '');
   }
   if (tokens.some((a) => a.state === 'offline')) {
-    return guideCard({ icon: 'refresh', title: '暂时无法确认账号状态', desc: '请检查网络，程序会自动重试。无需删除账号。',
+    const offlineErr = tokens.find((a) => a.state === 'offline' && a.error)?.error;
+    const isBlocked = offlineErr && offlineErr.includes('杀毒软件');
+    return guideCard({ icon: isBlocked ? 'alert' : 'refresh',
+      title: isBlocked ? '连接被杀毒软件或代理拦截' : '暂时无法确认账号状态',
+      desc: offlineErr ? `${offlineErr}。处理后程序会自动重试，无需删除账号。` : '请检查网络，程序会自动重试。无需删除账号。',
       actions: runButton('refresh_accounts', '重新检查') + goButton('diagnostics', '查看诊断') });
   }
   if (tokens.some((a) => a.state === 'checking')) return guideCard({ icon: 'clock', title: '正在检查账号…' });
@@ -1812,9 +1817,10 @@ function renderChecks(d) {
   $('send-diag').classList.toggle('hidden', !canSend);
   $('diag-help').textContent = (canSend ? '发送失败时可复制诊断信息。' : '暂无可用账号，请复制诊断信息。')
     + '内容包括角色、运行环境和近期日志，请仅私下发给管理员。';
+  const offlineErr = accounts.find((a) => a.state === 'offline' && a.error)?.error;
   const rows = [
     row(offline ? (responded ? null : false) : responded ? true : null, '服务器',
-      offline ? (responded ? '部分账号暂时无法检查，正在重试' : '连接异常，正在自动重试') : responded ? '上次检查已连接' : '尚未检查'),
+      offline ? (responded ? '部分账号暂时无法检查，正在重试' : (offlineErr || '连接异常，正在自动重试')) : responded ? '上次检查已连接' : '尚未检查'),
     row(accountOk, '账号', accountText),
     row(mode !== 'none', '网络组件', netText),
     row(v.cls === 'err' ? false : v.cls ? null : on, '上报', v.cls ? `${v.title}。${v.desc}` : '运行中'),
@@ -1833,7 +1839,10 @@ function appendLogs(lines) {
   for (const line of lines) {
     const div = document.createElement('div');
     div.className = line.level === 'info' ? '' : line.level;
-    const message = line.text.replace(/^notifications interrupted:.*/, '通知连接中断，正在自动重连')
+    const message = line.text
+      .replace(/^notifications interrupted:\s*certificate untrusted$/i, '通知连接被杀毒软件或代理拦截（如卡巴斯基“扫描加密连接”），请将本程序目录加入白名单或关闭加密扫描')
+      .replace(/^notifications interrupted:\s*certificate time invalid$/i, '通知连接失败：电脑系统日期或时间不准，请先校准系统时间')
+      .replace(/^notifications interrupted:.*/, '通知连接中断，正在自动重连')
       .replace(/^notifications unavailable:.*/, '暂时无法接收通知，正在自动重试')
       .replace(/^notifications resumed$/, '通知连接已恢复')
       .replace(/^upload deferred:.*/, '上传暂缓，程序会自动重试');
