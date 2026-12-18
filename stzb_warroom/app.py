@@ -160,6 +160,7 @@ class App:
         self.prefs_lock = threading.Lock()
         self.session = None
         self._restart_lock = threading.Lock()
+        self._phone_rejected = set()  # paused until a successful account check
         self._phone_links = {}  # short-lived copy handles, per account
         self._kept_source = None  # running PktMonCapture kept across add/remove token to avoid repeat UAC prompts
         self.update = None  # a newer release: {"version", "url", "code_only", "state", "error"}
@@ -644,6 +645,7 @@ class App:
                 return
             self.tokens.remove(token)
             self.accounts.pop(token, None)
+            self._phone_rejected.discard(token)
             self._phone_links.pop(token, None)
             self.hints.pop(token, None)
             muted = self._muted_tags()
@@ -739,7 +741,7 @@ class App:
         return {"time": stamp}
 
     def check_accounts(self, asked=False):
-        newly_ok = False
+        newly_ok = phone_changed = False
         restored_tokens = []
         for token in list(self.tokens):
             known = self.accounts.get(token) or {}
@@ -775,6 +777,12 @@ class App:
                             and self._status_notices_enabled(value)
                             and value.get("state") not in ("offline", "invalid")):
                         restored_tokens.append(token)
+                    was_rejected = token in self._phone_rejected
+                    if value["state"] == "invalid":
+                        self._phone_rejected.add(token)
+                    elif value["state"] != "offline":
+                        self._phone_rejected.discard(token)
+                    phone_changed |= was_rejected != (token in self._phone_rejected)
                     self.accounts[token] = value
         if restored_tokens:
             for token in restored_tokens:
@@ -792,7 +800,7 @@ class App:
             with self.lock:
                 self.notices.clear()
                 self.banners.clear()
-        if newly_ok:
+        if newly_ok or phone_changed:
             self._wake_exits()
         self.touch()
         with self.lock:
@@ -1207,34 +1215,46 @@ class App:
         def live():
             return not session["stop"].is_set() and self.settings["phone_exit"] and session["exits_run"] is mine
 
+        def eligible():
+            return [t for t in session["tokens"] if t not in self._phone_rejected
+                    and (self.accounts.get(t) or {}).get("state") != "invalid"]
+
         def run():
             last_problem, last_problem_at = None, -3600.0
             while live():
                 wake.clear()
                 problem = "暂时没有可用的手机线路"
                 wanted, errors, relay_state = {}, [], {}
+                with self.lock:
+                    tokens = eligible()
                 try:
-                    origins = relay.relays_of(self.server, session["tokens"], wanted, errors, relay_state)
+                    origins = relay.relays_of(self.server, tokens, wanted, errors, relay_state) if tokens else []
                 except ConnectionError as exc:
                     origins, problem = [], f"暂时连不上服务器（{exc}）"
-                misses = session["scoped_misses"] = session.get("scoped_misses", 0) + 1 if errors else 0
                 enroll = bool(not origins and not wanted and not errors and relay_state.get("enroll"))
                 pending = bool(not origins and not wanted and not errors and relay_state.get("pending"))
                 with self.lock:
+                    if not live() or tokens != eligible():
+                        continue  # the session or its valid accounts changed during a slow request
+                    self._phone_rejected.update(tokens[i] for i in relay_state.get("rejected", ()))
+                    active = eligible()
+                    misses = session["scoped_misses"] = session.get("scoped_misses", 0) + 1 if errors else 0
                     exits = session.get("exits") or []
+                    closing = exits if not active else []
+                    exits = session["exits"] = relay.update_legacy_exits(exits, active) if active else []
                     known = {e.origin for e in exits}
                     new = [o for o in origins if o.rstrip("/") not in known]
-                    if live():
-                        node_exits = session.setdefault("node_exits", {})
-                        relay.sync_scoped(node_exits, relay.kept_scoped(node_exits, wanted, misses), self._exit_log)
-                        session["phone_enroll"] = enroll and not exits and not node_exits
-                    if new and live():
-                        session["exits"] = exits + relay.start(new, session["tokens"], log=self._exit_log)
+                    node_exits = session.setdefault("node_exits", {})
+                    relay.sync_scoped(node_exits, relay.kept_scoped(node_exits, wanted, misses), self._exit_log)
+                    session["phone_enroll"] = enroll and not exits and not node_exits
+                    if new and active:
+                        session["exits"] = exits + relay.start(new, active, log=self._exit_log)
                         session["phone_enroll"] = False
                         if not exits:
                             self.log("手机经本机连接游戏：已开启")
-                # Asking takes up to 20 s a token: this run may have been replaced meanwhile.
-                if origins or exits or wanted or enroll or pending:
+                for exit_ in closing:  # socket shutdown can block, keep it outside the window lock
+                    exit_.close()
+                if not active or origins or exits or wanted or enroll or pending:
                     last_problem = None
                 elif live():
                     key = "unreachable" if problem.startswith("暂时连不上服务器") else problem
@@ -1243,7 +1263,7 @@ class App:
                         self.log(f"手机经本机连接游戏：{problem}，稍后再试", "warn")
                         last_problem, last_problem_at = key, now
                 self.touch()
-                wait_for = (NODE_RELAYS_REFRESH if session.get("node_exits")
+                wait_for = (INVALID_EVERY if not active else NODE_RELAYS_REFRESH if session.get("node_exits")
                             else RELAYS_REFRESH if session.get("exits") or enroll
                             else RELAYS_EVERY)
                 deadline = time.monotonic() + wait_for

@@ -654,6 +654,75 @@ class AppTests(unittest.TestCase):
             self.assertEqual(app.snapshot()["capture"]["retrying"], retrying)
         app.session = None
 
+    def test_phone_poll_skips_only_invalid_accounts_and_resumes_on_status(self):
+        app = self.app(saved=f"{GOOD},{BAD}")
+        app.check_accounts()
+        session = app.session = {"tokens": list(app.tokens), "exits": [], "stop": threading.Event()}
+        calls, asked, restored = [], threading.Event(), threading.Event()
+        def ask(_server, tokens, *_args):
+            calls.append(list(tokens))
+            (restored if BAD in tokens else asked).set()
+            return []
+        original = self.server.json
+        def recovered(path, token, *args, **kwargs):
+            return original(path, GOOD if token == BAD else token, *args, **kwargs)
+        with unittest.mock.patch.object(appmod.relay, "relays_of", side_effect=ask):
+            app._start_exits(session)
+            try:
+                self.assertTrue(asked.wait(2))
+                self.assertEqual(calls, [[GOOD]])
+                with unittest.mock.patch.object(self.server, "json", side_effect=recovered):
+                    app.check_accounts(asked=True)
+                self.assertTrue(restored.wait(2))
+                self.assertEqual(calls[-1], [GOOD, BAD])
+                self.assertEqual(session["tokens"], [GOOD, BAD])
+            finally:
+                app._stop_exits(session)
+
+    def test_phone_401_pauses_before_status_and_does_not_log_a_network_failure(self):
+        app = self.app(saved=BAD)
+        session = app.session = {"tokens": [BAD], "exits": [], "stop": threading.Event()}
+        touched = threading.Event()
+        real = app.touch
+        def touch():
+            if threading.current_thread().name == "relays":
+                touched.set()
+            real()
+        with unittest.mock.patch.object(self.server, "json", wraps=self.server.json) as ask, \
+                unittest.mock.patch.object(app, "touch", side_effect=touch):
+            app._start_exits(session)
+            try:
+                self.assertTrue(touched.wait(2))
+                for _ in range(3):
+                    touched.clear()
+                    app._wake_exits()
+                    self.assertTrue(touched.wait(2))
+                self.assertEqual(ask.call_count, 1)
+                self.assertFalse(any("连不上服务器" in row["text"] for row in app.logs))
+                self.assertNotIn(BAD, str(app.snapshot()))
+            finally:
+                app._stop_exits(session)
+
+    def test_delayed_phone_reply_cannot_start_an_exit_after_invalidation(self):
+        app = self.app(saved=BAD)
+        session = app.session = {"tokens": [BAD], "exits": [], "stop": threading.Event()}
+        done = threading.Event()
+        def slow(*_args):
+            app.check_accounts(asked=True)
+            return ["https://old.example"]
+        def updated():
+            if threading.current_thread().name == "relays" and "node_exits" in session:
+                done.set()
+        with unittest.mock.patch.object(appmod.relay, "relays_of", side_effect=slow), \
+                unittest.mock.patch.object(appmod.relay, "start") as start, \
+                unittest.mock.patch.object(app, "touch", side_effect=updated):
+            app._start_exits(session)
+            try:
+                self.assertTrue(done.wait(2))
+                start.assert_not_called()
+            finally:
+                app._stop_exits(session)
+
     def test_the_phone_exit_is_always_on_and_follows_the_capture(self):
         """No switch since 2026-11-07: the exits run with the capture, a saved "off" is not kept."""
         (self.folder / "settings.json").write_text('{"phone_exit": false}', encoding="utf-8")

@@ -689,17 +689,23 @@ def relays_of(server, tokens, scoped=None, errors=None, state=None):
     ConnectionError when there are none but a token got no answer: nothing is known about that one,
     it may well be approved. A server without ?only=relays gets the whole page asked.
     `errors` gets each token's failure; `state` records {"enroll": True} when no exit is assigned yet
-    but at least one token can enroll on the phone page."""
+    but at least one token can enroll on the phone page. A caller tracking
+    state gets the positions of rejected accounts separately from connectivity failures."""
     found, failed, enroll, pending = [], None, False, False
-    for token in tokens:
+    for index, token in enumerate(tokens):
         try:
             try:
                 page = server.json("/v1/client/phone?only=relays", token, timeout=20)
             except HTTPError as exc:
                 if exc.code != 404:
                     raise
+                exc.close()
                 page = server.json("/v1/client/phone", token, timeout=20)
         except (OSError, ValueError) as exc:
+            if state is not None and isinstance(exc, HTTPError) and exc.code == 401:
+                state.setdefault("rejected", []).append(index)
+                exc.close()
+                continue
             failed = exc
             if errors is not None:
                 errors.append(exc)
@@ -748,32 +754,64 @@ def sync_scoped(exits, wanted, log=None):
             exits[origin] = keys, start([origin], keys, log=log)[0]
 
 
+def update_legacy_exits(exits, active):
+    """Keep running games for other accounts. Future unscoped connections
+    only send the current account set. Node-specific keys never enter here."""
+    if active:
+        for exit_ in exits:
+            exit_.auth = "Bearer " + ",".join(active)
+        return exits
+    for exit_ in exits:
+        exit_.close()
+    return []
+
+
+RECHECK_REJECTED = 1800
+
+
 def run(server, tokens, stop, log=None, origins=None):
-    """The `relay` command: keep the exits open until `stop` is set."""
-    scoped, running, state = {}, {}, {}
-    explicit = bool(origins)
+    """The relay command has no account-status worker. Recheck each rejected
+    account slowly without a service restart loop, even if none are usable."""
+    running, retry_at, exits = {}, {}, []
     try:
-        origins = origins or relays_of(server, tokens, scoped, state=state)
-    except ConnectionError:
-        raise SystemExit("暂时连不上服务器，请检查网络后重试。") from None
-    if not origins and not scoped:
-        raise SystemExit("手机线路尚未开通，请先在客户端“手机”页按步骤扫码开通" if state.get("enroll") else "暂时没有可用的手机线路")
-    exits = start(origins, tokens, log=log)
-    try:
-        if explicit:
+        if origins:
+            exits = start(origins, tokens, log=log)
             stop.wait()
-        else:
-            misses = 0
-            while not stop.is_set():
-                sync_scoped(running, kept_scoped(running, scoped, misses), log)
-                if stop.wait(180 if running else 600):
-                    break
-                scoped, errors = {}, []
-                try:
-                    relays_of(server, tokens, scoped, errors)
-                except ConnectionError:
-                    scoped.clear()
-                misses = misses + 1 if errors else 0
+            return
+        misses, first = 0, True
+        while not stop.is_set():
+            now = time.monotonic()
+            ready = [t for t in tokens if retry_at.get(t, 0) <= now]
+            scoped, errors, state = {}, [], {}
+            try:
+                origins = relays_of(server, ready, scoped, errors, state) if ready else []
+            except ConnectionError:
+                if first and not state.get("rejected"):
+                    raise SystemExit("暂时连不上服务器，请检查网络后重试。") from None
+                origins = []
+            for index in state.get("rejected", ()):
+                retry_at[ready[index]] = time.monotonic() + RECHECK_REJECTED
+            active = [t for t in ready if retry_at.get(t, 0) <= now]
+            if first and not origins and not scoped and not retry_at:
+                raise SystemExit("手机线路尚未开通，请先在客户端“手机”页按步骤扫码开通"
+                                 if state.get("enroll") else "暂时没有可用的手机线路")
+            first = False
+            exits = update_legacy_exits(exits, active)
+            if origins and active and not exits:
+                exits = start(origins, active, log=log)
+            misses = misses + 1 if errors else 0
+            sync_scoped(running, kept_scoped(running, scoped, misses), log)
+            delay = 180 if running else 600
+            if errors and not running and not exits:
+                delay = 60
+            if not active:
+                if log:
+                    log(event="relay_refused", status=401)
+                else:
+                    print(json.dumps({"event": "relay_refused", "status": 401}), flush=True)
+                delay = max(1, min(retry_at.values()) - time.monotonic())
+            if stop.wait(delay):
+                break
     finally:
         sync_scoped(running, {})
         for exit_ in exits:

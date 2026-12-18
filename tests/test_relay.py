@@ -476,6 +476,56 @@ class RelaysTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "尚未开通"):
             relay.run(Server(), ["enroll"], threading.Event())
 
+    def test_headless_unauthorized_wait_is_interruptible_and_per_account(self):
+        class Server:
+            def __init__(self):
+                self.asked = []
+
+            def json(self, path, token, timeout):
+                self.asked.append(token)
+                if token == "bad":
+                    raise relay.HTTPError(path, 401, "unauthorized", {}, None)
+                return {"relays": ["https://a.example"]}
+
+        stop = unittest.mock.Mock()
+        stop.is_set.return_value = False
+        stop.wait.return_value = True
+        server = Server()
+        with unittest.mock.patch.object(relay, "start") as start:
+            relay.run(server, ["bad"], stop)
+            start.assert_not_called()
+            self.assertEqual(server.asked, ["bad"])
+            self.assertGreater(stop.wait.call_args.args[0], relay.RECHECK_REJECTED - 2)
+        server = Server()
+        stop.wait.side_effect = [False, True]
+        exit_ = unittest.mock.Mock()
+        with unittest.mock.patch.object(relay, "start", return_value=[exit_]) as start:
+            relay.run(server, ["bad", "ok"], stop)
+            self.assertEqual(start.call_args.args[1], ["ok"])
+            self.assertEqual(server.asked, ["bad", "ok", "ok"])
+            self.assertEqual(exit_.auth, "Bearer ok")
+            exit_.close.assert_called_once()
+
+    def test_headless_recheck_restores_account_without_restart(self):
+        good = {"host": "n.example", "exit": "e" * 64, "phone": "00000000-0000-4000-8000-000000000001"}
+        server, stop = unittest.mock.Mock(), unittest.mock.Mock()
+        server.json.side_effect = [relay.HTTPError("", 401, "test", {}, None), {"candidates": [good]}]
+        stop.is_set.return_value = False
+        stop.wait.side_effect = [False, True]
+        with unittest.mock.patch.object(relay.time, "monotonic", side_effect=[0, 0, 0, 1800]), \
+                unittest.mock.patch.object(relay, "start", return_value=[unittest.mock.Mock()]) as start:
+            relay.run(server, ["account"], stop, log=unittest.mock.Mock())
+            self.assertEqual(server.json.call_count, 2)
+            self.assertEqual(start.call_args.args[:2], (["https://n.example"], ["e" * 64]))
+
+    def test_fallback_401_is_not_a_transient_failure(self):
+        class Server:
+            def json(self, path, token, timeout):
+                raise relay.HTTPError(path, 404 if "?" in path else 401, "test", {}, None)
+        errors, state = [], {}
+        self.assertEqual(relay.relays_of(Server(), ["bad"], {}, errors, state), [])
+        self.assertEqual((errors, state["rejected"]), ([], [0]))
+
     def test_node_exits_stay_until_asking_failed_several_times_in_a_row(self):
         running = {"https://a.example": (["ka"], object()), "https://b.example": (["kb"], object())}
         answered = {"https://a.example": ["ka2"], "https://c.example": ["kc"]}  # b's token got no answer
