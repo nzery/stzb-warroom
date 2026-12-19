@@ -2,8 +2,8 @@
 
 本仓库是《率土之滨》第三方游戏助手“率土战局”的电脑端（公开仓库 github.com/nzery/stzb-warroom）。
 
-- **保持薄**：客户端只读取本机游戏连接、切帧、判断是否游戏连接、战报去重、上传，以及原样显示收到的通知、提示和账号状态。
-  分流、绑定、过滤、通知内容等业务逻辑都不放在客户端。
+- **保持薄**：客户端负责读取本机游戏连接、切帧、判断是否游戏连接、本地隐私处理、战报去重和上传。手机连接只按用户配置转发，不修改游戏内容。
+  窗口负责展示通知、提示、账号状态和查询结果，传递用户操作（含提醒设置、群聊等）。分流、绑定、业务过滤、通知内容、队伍识别和推荐逻辑都不放在客户端。
 - Python 只用标准库。窗口用固定版本的 Electron（`electron/`，只负责显示页面，不放业务逻辑）。安装或下载其他依赖前先征得用户许可。
 - 不引入任何自动操作游戏的代码（截图、模拟输入、发包）。只读，不改动任何流量。
 - Token 只从 `ST_CLIENT_TOKEN` 读取，或者由用户在 Windows 窗口里添加，用 DPAPI 加密保存（`vault.py`）。
@@ -13,7 +13,12 @@
 - Windows 整合包用 PyInstaller 构建（`packaging/windows/`，只在构建时用，不是运行依赖），Electron 由构建脚本按固定版本和 SHA-256 下载放进包里。不要把 Npcap 安装程序放进包里，它的免费版不允许再分发。
 - 不写个人环境信息（主机名、内网地址、私有服务配置）。也不写任何服务器的地址、节点和主机商：只出现玩家要用的 `stzb.nzery.dev`、`api.nzery.dev`，
   其余地址由服务器下发；注释、测试、提交说明和 tag 说明同样适用。`tests/test_public.py` 检查文件和全部历史，提交前必须通过。
-- 本仓库是公开的：README 只写用户能做什么、怎么用，不写原理、协议和服务器相关内容。
+- 本仓库是公开的：[README](README.md) 只写用户能做什么、怎么用，不写原理、协议和服务器相关内容。Windows 包内的 [使用说明](packaging/windows/使用说明.txt) 只保留上手步骤，改入口时一起核对。贡献流程见 [CONTRIBUTING](CONTRIBUTING.md)。
 - 游戏版本与字段的解析对照由服务端维护。公开客户端的代码、测试和提交记录只使用通用逻辑与虚构样例。标签和 Release 说明只写玩家能看到的变化，省略解析方式。
 - 玩家提示、桌面弹窗、终端、日志和诊断中不显示内部服务的 IP 或域名。新增显示入口要覆盖异常回复和历史内容，测试只用虚构地址。手机配置仅在用户明确复制时返回原链接。
-- 测试：`PYTHONIOENCODING=cp1252 python3 -m unittest discover -s tests` 与 `node tests/test_ui.js`（`capture.py`/`runner.py` 等模块的 `print()` 保持纯 ASCII，避免在 Windows 英文控制台报 `UnicodeEncodeError`，面向玩家的中文日志走 `app.log()`）。测试通过后提交并推送，不必等维护者要求；发版是推带说明的 `v*` tag（见 `packaging/windows/README.md`）。
+
+## 测试、提交与发布
+
+- 在仓库根目录跑 `PYTHONIOENCODING=cp1252 python3 -m unittest discover -s tests` 与 `node tests/test_ui.js`。`capture.py`/`runner.py` 等模块的 `print()` 保持纯 ASCII，避免在 Windows 英文控制台报 `UnicodeEncodeError`，面向玩家的中文日志走 `app.log()`。
+- 维护者自己的改动测试通过后提交并推送，不必等维护者要求。外部 PR 先审查、测试并向维护者汇报，未经同意不对外评论或合并。重点核对工作流、打包、下载与网络请求、Electron 和页面变更。
+- 推送 `main` 只跑测试，不发版。发版另推带标题和正文的 `v*` 注释标签，先审阅公开说明，构建后核对 Release 与网站同步结果。涉及 `electron/main.js` 或 `packaging/windows/launcher.py` 时，发版前必须提醒维护者完整包下载要求，区分旧包和支持增量更新的包。详见 [Windows 构建与发布](packaging/windows/README.md)。

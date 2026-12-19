@@ -1,208 +1,127 @@
-# Windows 整合包的打包机制
+# Windows 整合包：构建、更新与发布
 
-Windows 整合包把程序、运行它要用的 Python 和显示窗口用的 Electron 放进一个文件夹，压成 zip。
-解压后双击 `stzb-warroom.exe` 就能运行，电脑上不需要装 Python 或 Node。
+玩家上手见 [README](../../README.md)，贡献者测试见 [CONTRIBUTING](../../CONTRIBUTING.md)。以下操作从仓库根目录执行。Windows 整合包自带 Python 和 Electron，解压整个文件夹后双击 `stzb-warroom.exe`，无需另外安装 Python 或 Node.js。
 
-本目录的文件：
+## 一、选对流程
 
-| 文件 | 作用 |
+| 目的 | 入口 | 结果 |
+|---|---|---|
+| 验证改动 | PR 或推送到 `main` | [test](../../.github/workflows/test.yml) 在 Linux 和 Windows 分别跑 Python 和页面测试，不打包 |
+| 试用构建 | Actions → windows → Run workflow，选择分支 | [windows](../../.github/workflows/windows.yml) 在 Windows 测试、构建、检查并上传 Artifacts，不创建 Release |
+| 正式发版 | 推送带说明的 `vX.Y.Z` 注释标签 | 同一个 windows 工作流，另外创建 GitHub Release 并附上发布文件 |
+| 本机验证整合包 | Windows PowerShell 运行 [build.ps1](build.ps1) | 本地 `build` 目录生成程序文件夹、压缩包及清单，不自动发布 |
+
+手动试包要选**分支**。工作流按 Git 引用决定是否进入 Release 步骤，不能把在标签上运行当成只构建。
+
+## 二、构建与产物
+
+### GitHub Actions
+
+维护者在 Settings → Secrets and variables → Actions 配置 `ST_SERVER`（必填）和 `ST_SITE`（可选）。这两个地址会写入分发给玩家的 `config.json`，只使用可公开的地址，不能包含凭据。未配置可选网络组件时工作流跳过它；如需加入，使用工作流提供的可选下载配置并核对来源与摘要。不要在源码、日志或说明里粘贴实际配置。
+
+工作流使用 Python 3.12，分别运行 `python -m unittest discover -s tests -v` 和 `node tests/test_ui.js`，再构建并检查 exe、页面、配置、窗口入口和 runtime 是否齐全、一致。配置了可选组件时还检查对应的 exe、压缩包和清单项。
+
+运行页面的 Artifacts 中，`stzb-warroom-windows` 是 GitHub 打包的程序目录，`stzb-warroom-release` 是代码包、清单和可选组件包。**不要用 Artifacts 的外层压缩包替换 Release 附件**，两者目录结构和摘要可能不同。
+
+### Windows 本机构建
+
+PyInstaller 不能从 Linux 直接构建 Windows 包。使用 Windows x64、Python 3.12（脚本支持 3.11+）、Node.js 和带标签的仓库检出。先按 [贡献指南](../../CONTRIBUTING.md) 跑完两组测试。构建会通过 pip 安装固定版本的 PyInstaller，还会下载 Electron 和 rcedit。以下示例地址仅占位，实际使用时换成可公开的配置。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1 -Server https://api.example.com
+# 需要指定网站和测试版本时：
+powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1 -Server https://api.example.com `
+    -Site https://example.com -Version 1.0.2
+```
+
+- `-Server`、`-Site` 默认取 `ST_SERVER`、`ST_SITE`。可选的 `-Transport` 默认取 `ST_TRANSPORT_BIN`，指向已准备好的组件文件。`-Include` 只用于有权分发的附带文件。
+- `-Version` 默认取 `GITHUB_REF_NAME`，去掉前缀 `v` 后使用点分数字版本。不是数字版本时，以 `git describe --tags --abbrev=0 --match "v*"` 找到的最近可达标签为基础，追加 `GITHUB_RUN_NUMBER`（本机默认 `0`）。例如 `v1.7.2` 加第 38 次运行得到 `1.7.2.38`。找不到可用数字标签才退回 `0.0.0`，手动构建不再固定为 `0.0.0`。
+- 脚本写入 `stzb_warroom/_version.py`，不手改源码版本。PyInstaller 以 [launcher.py](launcher.py) 为入口，采用 `--onedir --windowed` 模式，带图标和页面，不带 tkinter。
+- Electron 和 rcedit 按脚本中固定的版本与 SHA-256 下载，缓存到 `build\downloads`。升级 Electron 要一起更新 `$electronVersion` 和 `$downloads` 中的摘要。脚本只保留中英文语言包，用 rcedit 设置程序名称、图标和版本。
+
+### 程序目录与发布文件
+
+```text
+build\dist\stzb-warroom\
+├── stzb-warroom.exe       程序入口
+├── _internal\             Python 运行文件和 stzb_warroom\ui 页面
+├── window\                Electron（stzb-window.exe）
+│   └── resources\app\     bootstrap.js、main.js、两个 preload、package.json 和图标
+├── transport\             可选：stzb-transport.exe
+├── 使用说明.txt            从 packaging\windows\ 原样复制
+└── config.json            地址、版本和 runtime
+```
+
+`build.ps1` 会复制本目录下的所有 `*.txt` 到完整包，当前只有 [使用说明.txt](使用说明.txt)。**发版说明草稿不要放在这里。** 仓库根目录和本目录的 Markdown 不随 Windows 包分发。
+
+[release.py](release.py) 在 `build\` 下生成以下附件：
+
+| 文件 | 内容 |
 |---|---|
-| `build.ps1` | 构建脚本：打包 exe、放入 Electron、写配置、压成 zip |
-| `launcher.py` | exe 的入口 |
-| `使用说明.txt` | 原样复制进包里的使用说明 |
+| `stzb-warroom-windows.zip` | 整个 `stzb-warroom` 文件夹，包括使用说明 |
+| `stzb-warroom-app.zip` | `stzb_warroom/` 源码和页面，以及 `electron/` 下的 `main.js`、`window-preload.js`、`banner-preload.js`，不含使用说明 |
+| `stzb-warroom-transport.zip` | 可选，只有 `stzb-transport.exe`；没提供组件时不生成 |
+| `release.json` | 版本、runtime、各包的文件名、字节数和 SHA-256；有组件时还列出组件 exe 的 SHA-256 |
 
-## 一、包里有什么
+**不要打包 Npcap 安装程序**，免费版不允许再分发。默认构建也不附带 Wireshark 安装程序；需要时由窗口引导下载。`-Include` 能复制文件，不代表取得了再分发许可。发布后不要自行往压缩包里加文件。
 
-```
-stzb-warroom/
-├── stzb-warroom.exe        程序本体（PyInstaller 打包，自带 Python）
-├── _internal/              PyInstaller 的运行文件，含窗口页面 stzb_warroom/ui
-├── window/                 Electron（stzb-window.exe），程序自己启动它显示窗口
-│   └── resources/app/      窗口的应用代码，来自仓库的 electron/
-├── 使用说明.txt             来自 packaging/windows/使用说明.txt
-├── config.json             构建时写入的服务器地址（和网站地址）
-└── Wireshark-…-x64.exe     可选：构建时用 -Include 放进来的文件
-```
+## 三、什么时候需要完整包
 
-用的是 PyInstaller 的文件夹模式（`--onedir`），不是单文件 exe：启动快，被杀毒软件误报的情况也少一些。
+判断依据是 [release.py](release.py) 生成的 runtime 和 [update.py](../../stzb_warroom/update.py) 读取到的更新信息。不要只看改动的目录。
 
-## 二、构建脚本做了什么
+- **完整包**：`launcher.py`、[window-bootstrap.js](window-bootstrap.js)、Python、PyInstaller、Electron 版本变更，或打入程序的外部 Python 模块清单、运行文件名、窗口中不可增量更新的文件内容等改变，都会影响 runtime。即使只改 Python 业务代码，新增模块依赖也可能导致 runtime 变化。
+- **代码包**：支持增量更新且 runtime 相同的整合包，可以更新 Python 代码、页面和上表中的三个 Electron 脚本。自 `v1.39.1` 起，打包时将窗口入口改为 `bootstrap.js`，这三个脚本的内容不再计入 runtime。早期没有该入口的包不能靠代码包切换到新入口。
+- **可选网络组件**：独立打包，不改变 runtime。客户端按组件 exe 摘要判断是否已有相同文件，不必随每次客户端发版重复下载。在“关于”页点“检查更新”也可检查组件。
 
-`build.ps1` 按顺序做这些事：
+**发布前提醒**：改动 `electron/main.js` 或 `launcher.py` 时，先告知维护者完整包下载要求。`launcher.py` 变更需要完整包；`main.js` 变更要核对旧包是否已有 `bootstrap.js` 和相同 runtime，不能承诺所有旧版都能增量更新。
 
-1. **写版本号**：取 `-Version`（默认是 GitHub Actions 的 `GITHUB_REF_NAME`，也就是正在构建的 tag），去掉开头的 `v`，
-   写进 `stzb_warroom/_version.py`。不是 `数字.数字…` 形式的（比如手动构建、分支构建）一律记为 `0.0.0`。
-   源码里不写版本号，`pyproject.toml` 也从这里读。
-2. **打包 exe**：用 pip 装固定版本的 PyInstaller（6.22.3，只在构建时用），以 `launcher.py` 为入口打包，
-   不带控制台（`--windowed`），带上图标，把 `stzb_warroom/ui` 作为数据文件放进去，去掉用不到的 tkinter。
-3. **放入 Electron**：从 GitHub 下载固定版本的 Electron 和 rcedit，逐个核对 SHA-256，不对就失败。
-   下载的文件留在 `build\downloads`，下次构建核对通过就不再下载。然后：
-   - 解压到 `window\`，删掉 Electron 自带的默认应用，语言包只留中文和英文；
-   - `electron.exe` 改名为 `stzb-window.exe`，用 rcedit 换上程序图标、名称和版本号；
-   - 把 `electron/main.js`、`electron/banner-preload.js`、`electron/window-preload.js`、`electron/package.json` 和图标复制到 `window\resources\app`。
-4. **写配置**：把 `-Server`（默认取环境变量 `ST_SERVER`，必填）和 `-Site`（默认取 `ST_SITE`，可选）写进 exe 旁边的
-   `config.json`（UTF-8，无 BOM）。地址不进源码，换服务器时也可以直接改这个文件。
-5. **复制附带文件**：`使用说明.txt`，以及 `-Include` 指定的文件。
-6. **发布文件**（`release.py`）：算出这个包的“运行环境”（runtime，见下文），和版本号一起写进 `config.json`；
-   用 Python 的 `zipfile` 压出完整包 `build\stzb-warroom-windows.zip`（中文文件名带 UTF-8 标记，各种解压工具都能正确识别）、
-   只含程序代码的 `build\stzb-warroom-app.zip`（`stzb_warroom` 的源码和页面，不到 1 MB），以及记着两者大小和 SHA-256 的
-   `build\release.json`。
+### 检查、重启与回退
 
-Electron 的版本和 SHA-256 写在 `build.ps1` 的 `$electronVersion` 和 `$downloads` 里，升级时改这两处。
+1. 窗口约每小时检查一次更新（另加 0～10 分钟错峰），也可在“关于”手动检查。优先读取网站的 `download/latest.json`；未配置网站或读取失败时回退到 GitHub Release 页面，这条路径不提供代码包自动更新。
+2. 有新版本、runtime 匹配、网站提供代码包且该版本没有启动失败记录时，窗口后台下载并核对代码包，解压到 `%LOCALAPPDATA%\stzb-warroom\app\<版本>`，更新 `app\current.json`。不符合条件则提示下载完整包。
+3. 下载完成后，通常在托盘静默重启，窗口打开时倒计时 60 秒，可选“立即重启”或“稍后”。预计重启时需要重新确认 Windows 内置抓包权限的，不自动重启。关窗口不等于退出；再次启动同版或旧版只唤起已有窗口，新版会请求旧程序退出后接手。
+4. 启动时 `launcher.py` 和 `bootstrap.js` 分别加载同 runtime 的较新 Python 和窗口代码。Python 导入失败会退回自带代码并尝试记录 `app\failed.json`，窗口提示改用完整包；窗口脚本加载失败则回退到自带 `main.js`。两种回退不是同一件事。
+5. 必须换完整包时，从托盘退出旧程序，在新文件夹完整解压后启动。账号与设置保存在 `%LOCALAPPDATA%\stzb-warroom`，不需要复制旧程序文件夹里的文件。
 
-### exe 入口
+## 四、正式发布
 
-`launcher.py` 决定 exe 怎么启动：
+1. 确认要发布的提交、版本号、测试结果和完整包要求。审阅公开说明，不要直接拿提交记录当更新文案。
+2. 用仓库外的 `notes.txt` 写说明：第一行是标题（如 `率土战局 vX.Y.Z`），空一行后是非空正文。一个更新一条短句，说清在哪里、能做什么。只写玩家能看到的变化，不写内部实现。涉及玩家隐私保护时说明保护了什么；只有内部改进时写“内部改进，日常使用没有变化”。不写更新方法，必须下载完整包时才补一句。
+3. 将示例版本替换为实际新版本，创建带说明的标签。检查标签指向和正文，确认公开内容检查通过后再推送。
 
-- 不带参数，或只带 `--background`：打开窗口（`--background` 是开机启动用的，先不显示窗口）；
-- 带其他参数：等同于 `python -m stzb_warroom …`，比如 `stzb-warroom.exe --help`。exe 没有控制台，看不到输出，
-  命令行排查建议在装了 Python 的电脑上直接用 `python -m stzb_warroom`。
-
-### 只下载程序代码的更新
-
-完整包约 150 MB，绝大部分是 Python 运行时和 Electron，它们很少变。`release.py` 把“只更新代码改变不了的东西”算成一个
-runtime 指纹：构建用的 Python 和 PyInstaller 版本、PyInstaller 打进 exe 的模块列表（`stzb_warroom` 以外）、`_internal` 和
-`window` 里的文件名、Electron 版本、`launcher.py` 和 `window\resources\app` 里各文件的内容。代码改了而这些都没变的两个
-版本 runtime 相同。
-
-- 窗口每 1 小时（加 0～10 分钟随机错峰，以及“关于”里的“检查更新”）读网站的 `<site>/download/latest.json`（网站从 GitHub Releases 同步来，
-  国内下载快）；没有网站或读不到时退回 GitHub。
-  请求带 `User-Agent: stzb-warroom/<版本> (<系统>; runtime <指纹>)`，网站据此统计各版本的客户端。
-- 新版本与本机 exe 的 runtime 相同：后台下载 `stzb-warroom-app.zip`，核对大小和 SHA-256，解压到
-  `%LOCALAPPDATA%\stzb-warroom\app\<版本>`，写 `app\current.json`；下载完成后自动重启生效（在托盘挂机时立即静默重启并保持在托盘；窗口打开时倒计时 60 秒后自动重启，可点“立即重启”或“稍后”）。若当前以普通权限使用 Windows 内置 PktMon 抓包，为避免无人值守时卡在系统 UAC 权限弹窗，不自动重启，仅保留“立即重启”横幅。
-  下次启动时 `launcher.py` 先从这里加载 `stzb_warroom`，代码连导入都失败就退回 exe 自带的代码，并把那个版本记进
-  `app\failed.json`，以后不再自动下载它（改为提示下载完整包）。退回后启动时读 `failed.json`：窗口横幅、日志和诊断信息
-  写明“新版本 X 没能启动，用的是自带的 Y”，请玩家下载完整包（`launcher.py` 不用改，所以只发代码包）。
-- 玩家只点 × 关窗口时（开机自启或“关掉窗口也不停”），程序还在托盘里，再双击 exe 通常只是把它的窗口调出来。
-  如果这次启动的是更新下载来的新版本，比正在运行的版本新，就让旧的退出（`quit`，所有版本都有这个操作），
-  等它放开 `window.lock` 后自己接着跑，关窗口后也照旧留在托盘（2026-11-11 用户：网友更新重启后还是原来版本）。
-  版本相同或更旧的启动仍只调出窗口。
-- runtime 不同（升级了 Python、Electron、`main.js`、`launcher.py`，或新代码用到了 exe 里没有的模块）：提示下载完整包，
-  链接也指向网站。
-
-所以改 `electron/main.js` 或 `launcher.py` 的版本，玩家要下载完整包；只改 `stzb_warroom` 的版本只下载代码。
-
-### 窗口怎么跑起来
-
-程序在本机 `127.0.0.1` 的随机端口开一个只给自己用的网页服务（`stzb_warroom/webui.py`），再启动
-`window\stzb-window.exe` 打开它：没有地址栏和菜单，外部链接交给系统默认浏览器，窗口数据放在
-`%LOCALAPPDATA%\stzb-warroom\window`。找不到 `window\` 时退回用默认浏览器打开，功能一样。
-页面只认启动时随机生成的密钥 Cookie，且只接受以 `127.0.0.1:端口` 访问，别的网站和别的电脑用不了。
-
-### 抓包方式：Windows 内置 PktMon 与 Wireshark（可选）
-
-Windows 10（2004 及以后）和 Windows 11 无需安装 Wireshark 即可抓包：
-
-- 如果电脑已装好 Wireshark 和 Npcap，程序仍**优先**使用 `dumpcap.exe`（免每次确认权限，老用户无感）。
-- 否则程序自动使用系统自带的 `PktMon`（`%SystemRoot%\System32\pktmon.exe` + `Microsoft-Windows-PktMon` ETW 实时流，`stzb_warroom/winpktmon.py`），在内核态只过滤 TCP 8001，零第三方驱动、无需重启电脑。主窗口（Electron）继续以普通用户运行，只按需弹一次系统 UAC 提权一个极简子进程（`pktmon-helper`），通过本机随机端口和一次性密钥回传数据包。
-- 若玩家手动指定了 `ST_DUMPCAP` 或在“设置”里选了 `dumpcap.exe`，按指定路径优先使用。
-- 查找 `dumpcap.exe` 的顺序：
-
-1. 环境变量 `ST_DUMPCAP`；
-2. 用户在“设置”里手动选过的路径（记在 `%LOCALAPPDATA%\stzb-warroom\dumpcap.txt`）；
-3. 注册表里 Wireshark 安装程序登记的位置（`App Paths\Wireshark.exe`，以及“卸载”列表里名字以 Wireshark 开头的那一项）；
-4. PATH；
-5. `%ProgramFiles%`、`%ProgramFiles(x86)%` 下的 `Wireshark` 文件夹。
-
-老版本系统既没有 `pktmon.exe` 又没有 Wireshark 时，窗口会提供“安装 Wireshark”（包里有安装程序就运行它，没有就打开网站 `/download/wireshark.json` 给的链接，取不到时用 `/download/Wireshark-x64.exe`，构建时没配置网站才打开官网下载页）和“手动选择 dumpcap”。
-
-### 哪些能放进包里
-
-- **Npcap 不能放。** 它的免费版不允许再分发（“The free version of Npcap may be used (but not externally redistributed)”），
-  分发要买 OEM 授权。
-- **Wireshark 安装程序可以选择放。** Wireshark 是 GPL，但它的安装程序里也带着 Npcap，属于灰色地带。默认不放，
-  由窗口引导去下载；要放的话用 `-Include` 放官方原版安装程序，不要改动它。
-- Npcap 免费版只经由 Wireshark 使用时不限装机数量，本程序就是通过 Wireshark 的 dumpcap 用它。
-
-## 三、构建方法 A：GitHub Actions（推荐，不需要 Windows 电脑）
-
-`.github/workflows/windows.yml` 在 GitHub 的 Windows 机器上依次：跑测试 → 运行 `build.ps1` → 检查包里关键文件
-（exe、窗口页面、`config.json`、`stzb-window.exe`、`main.js`）都在 → 上传程序文件夹。
-
-**先设置一次：** 仓库 Settings → Secrets and variables → Actions → New repository secret，添加
-`ST_SERVER`（如 `https://api.example.com`），可选 `ST_SITE`。它们以 secret 形式传给构建脚本，不进源码，日志里也会被遮住。
-没设 `ST_SERVER` 构建会失败。
-
-**手动构建：** Actions → 左边选 “windows” → “Run workflow”。跑完后在这次运行页面底部 Artifacts 里下载
-`stzb-warroom-windows`（GitHub 会自动压成 zip）和 `stzb-warroom-release`（代码包与 `release.json`）。手动构建的版本号是 `0.0.0`。
-
-**发版本：**
-
-```sh
-git tag -a v1.0.2 -F notes.txt   # 必须是带说明的 tag
-git push origin v1.0.2
-```
-
-`notes.txt` 第一行是 Release 的标题（`率土战局 v1.0.2`），空一行后是给玩家看的更新说明：写简单，一个更新一条，
-每条一句话说清在哪里、能做什么（2026-11-12 维护者）；不写更新方法，只有必须下载完整包时才写一句。Release 页面原样显示这段说明；tag 没有说明时构建失败，
-不会只发出一个 “Full Changelog” 链接。网站同步时把它一起放进 `latest.json`（`notes`），窗口在提示“发现新版本 / 新版本已下载”时可以展开“这次更新了什么”，
-第一次以新版本启动时再显示一次“已更新到 x.y.z”和这段说明（关掉后不再出现），所以要写给玩家看。
-
-推送 `v*` tag 会自动构建，版本号取自 tag，并在 Releases 创建同名版本，附上 `stzb-warroom-windows.zip`、
-`stzb-warroom-app.zip` 和 `release.json`。网站约 10 分钟内同步过去，之后窗口才会提示更新。
-
-GitHub 上构建的包里没有 Wireshark 安装程序。要放的话，解压后把安装程序放进 `stzb-warroom` 文件夹再重新压缩。
-
-### 仅更新已发布版本的使用说明
-
-只修改包内 `使用说明.txt`、版本号保持不变时，可以取回该版本的完整包，替换这一份文件后重新压缩，
-不必重新构建 exe。包内说明使用 UTF-8 和 Windows 换行，中文文件名保留 UTF-8 标记。
-逐文件核对重新压缩前后的内容，确认只有说明变化，版本号、runtime 和代码包保持原值，并检查 ZIP 的 CRC。
-
-同时更新 `release.json` 中完整包的大小与 SHA-256，再替换原 Release 的完整包和 `release.json` 附件，
-触发网站同步并核对网站下载包与 `latest.json` 的大小、SHA-256。源码中的 `使用说明.txt` 也必须提交，
-避免下次构建又带上旧说明。同版本替换不会让已安装的客户端收到版本更新提示。
-
-## 四、构建方法 B：在 Windows 电脑上本地构建
-
-PyInstaller 只能打包当前系统的程序，所以不能在 Linux 上构建 Windows 包。
-
-1. 安装 Python 3.12：勾选 “Add python.exe to PATH”。
-2. 获取代码：`git clone https://github.com/nzery/stzb-warroom.git`，或在 GitHub 上 Code → Download ZIP 后解压。
-3. 在 PowerShell 里进入代码目录，先跑测试：
-
-   ```powershell
-   cd D:\stzb-warroom
-   python -m unittest discover -s tests
+   ```sh
+   git tag -a vX.Y.Z -F ../notes.txt
+   git show --no-patch vX.Y.Z
+   PYTHONIOENCODING=cp1252 python3 -m unittest discover -s tests -p test_public.py
+   git push origin vX.Y.Z
    ```
 
-4. 构建：
+4. 确认 windows 工作流完成并检查 GitHub Release 的标题、正文和全部附件。轻量标签或没有正文的标签会在 Release 步骤失败；存在构建产物并不代表发布成功。
+5. 手动同步下载站，核对 `download/latest.json` 的版本、runtime、更新说明和各包大小、摘要与本次 Release 一致。窗口在更新提示中可展开说明，首次运行新版本时还会展示一次。修改已发布说明后也要重新同步、核对，不能只看 GitHub 页面。
 
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1 -Server https://api.example.com
-   # 指定版本号、网站地址，并把 Wireshark 安装程序一起放进去：
-   powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1 -Server https://api.example.com `
-       -Site https://example.com -Version 1.0.2 -Include D:\下载\Wireshark-4.6.9-x64.exe
-   ```
+### 特例：只替换已发布完整包里的使用说明
 
-5. 产物：
-   - `build\dist\stzb-warroom\`：程序文件夹，可以直接运行里面的 exe；
-   - `build\stzb-warroom-windows.zip`：整合包。
+正常文档改动随下次构建分发。确需在**版本号不变**时只修正 `使用说明.txt`，可取回原完整包，仅替换该文件后重新压缩，无需重建 exe。保留原目录结构，说明用 UTF-8 和 Windows 换行，中文文件名保留 UTF-8 标记。逐文件比较，确认仅使用说明有变化，检查 ZIP 的 CRC。
 
-## 五、打包后的检查
+同步更新 `release.json` 中完整包的大小和 SHA-256，只替换原 Release 的完整包和清单，版本号、runtime、代码包和可选组件均保持不变。重新同步并核对网站下载包与 `latest.json`。源码里的使用说明也必须提交。同版本替换不会向已安装的客户端推送新版本。
 
-本地已有 Chrome 和 Playwright 时，可以用 `ST_UI_BROWSER=浏览器可执行文件路径 node tests/ui_browser.cjs` 检查两种配色、两种窗口尺寸下的全部页面、置顶小窗和桌面弹窗。测试使用虚构数据并拦截所有请求。需要检查截图时，可将 `ST_UI_SHOTS` 指向本机临时目录。
+## 五、运行与验收
 
-在 Windows 整合包里再检查以下行为。
+### 窗口和网络组件
 
-1. 解压 zip，双击 `stzb-warroom.exe` 后打开标题为“工作台”的窗口，没有地址栏，没有黑色命令行窗口。
-   任务栏和标题栏的图标一出现就是清晰的，“关于”页显示的版本号对、链接在默认浏览器里打开。
-2. 首次运行只显示一个“一键加入”。在“账号”页确认失效的 Token 有删除入口，临时断网时提示自动重试。
-3. 登录前在“诊断”确认上报启动，游戏连接为 0 时仍可进入游戏。
-4. 登录游戏后“游戏连接”大于 0，“账号”页出现对应角色和“正常”。点开有敌军的地块检查通知。打开有新战报的列表后，再看“最近上传战报”。
-5. Bark 绑定、测试推送、解绑都正常。
-6. 右下角有托盘图标，单击能打开窗口。默认关掉窗口后程序和托盘仍在，继续上报；
-   托盘右键菜单可以打开窗口或退出。退出后窗口和上报程序一起关闭。
-7. 重新打开：Token 还在，自动开始上报。再双击一次 exe：不会开第二个程序，只是再打开一个窗口。
-8. 打开“开机自动启动”，注销再登录：有 `stzb-warroom.exe`、没有窗口；双击 exe 能打开窗口。
-9. 关闭“关闭窗口后继续在后台运行”，正常启动时关窗口后程序退出；重新打开后该设置仍为关闭。
-10. 未装 Wireshark 时测试 Windows 内置抓包。取消权限后能点“重试”。系统没有可用组件时，能从提示直达“设置”里的网络组件。
-11. “诊断 → 复制诊断信息”：没有完整 Token，没有 Bark key。
-12. 把 `window` 文件夹改名后打开：退回用默认浏览器显示页面。
+- `launcher.py` 不带参数启动窗口，`--background` 用于登录后先在后台运行；其他参数传给命令行入口。整合包没有控制台，命令行排查请用源码 `python -m stzb_warroom`。
+- 本机窗口由 [webui.py](../../stzb_warroom/webui.py) 和 Electron 显示。窗口数据在 `%LOCALAPPDATA%\stzb-warroom\window`，外部链接交给默认浏览器。内置窗口无法使用时可回退到浏览器，但浏览器不能使用置顶小窗和桌面弹窗。
+- Windows 10（2004 及以后）和 Windows 11 可用内置 PktMon，启动时可能要确认权限。“设置 → 网络组件”默认选“自动（推荐）”：通常优先用可用的 Wireshark 和 Npcap，必要时尝试内置抓包。“仅 Wireshark”不会自动切换。手动指定 `dumpcap.exe` 后，自动模式优先用指定方式；选择“Windows 内置抓包”时，保存路径不会切换当前方式。
+- `dumpcap.exe` 的查找顺序见 [capture.py](../../stzb_warroom/capture.py)：`ST_DUMPCAP`、手动选择的路径、注册表、PATH、标准安装目录和本地固定磁盘常用目录。没有可用组件时，可从窗口安装 Wireshark 或手动选择 `dumpcap.exe`。
 
-## 六、签名与更新
+### 验收清单
 
-- 包没有代码签名，第一次运行会出现 SmartScreen 的“Windows 已保护你的电脑”，要点“更多信息 → 仍要运行”。
-  个别杀毒软件可能误报（PyInstaller 打包的程序常见），被隔离时表现为双击没反应或 `window` 文件夹不见了。
-  要彻底解决只能买代码签名证书。
-- 更新就是用新文件夹替换旧文件夹。数据和 Token 在 `%LOCALAPPDATA%\stzb-warroom`，不在程序文件夹里，替换不受影响。
+已有 Chrome 和 Playwright 时，可选跑 `ST_UI_BROWSER=浏览器可执行文件路径 node tests/ui_browser.cjs`（POSIX shell）。它用虚构数据拦截请求，检查两种配色、两种窗口尺寸、置顶小窗和桌面弹窗。需要截图时可将 `ST_UI_SHOTS` 指向本机临时目录。页面测试不能代替 Windows 整合包实测。
+
+1. 完整解压后启动，检查“工作台”标题、图标、无黑色控制台、“关于”版本和外部链接。程序未签名，可能出现 SmartScreen 或杀毒软件提示，先核实下载来源和文件完整性。
+2. 首次使用按“一键加入”引导操作。“概览”显示上报启动，没玩游戏时连接数可以为 0。未装 Wireshark 时检查内置抓包；取消权限后能重试，缺组件时能进入设置。
+3. 登录后检查连接数、角色和“正常”状态。点开有敌军的地块检查通知。打开新战报后看“最近上传战报”，再在“概览”切换角色并刷新“同盟最新战报”。
+4. 验证失效账号可删除，临时断网提示重试。检查“诊断 → 复制诊断信息”不含完整 Token、推送密钥、个人链接或手机配置码。
+5. 检查 iPhone、安卓的绑定、测试推送和解绑；检查网页群聊地址复制与替换。仅使用自己的测试账号，不公开诊断或截图。
+6. 检查托盘打开、退出、默认关闭窗口后继续上报、重开后保留账号并自动上报。再次双击不重复启动。关闭后台运行时，普通启动后关窗口应退出；开机自动启动时，登录后先在后台运行。
+7. 检查内置窗口、置顶小窗和桌面弹窗，模拟缺少 `window` 目录时确认回退到浏览器。更新相关改动还应分别检查同 runtime 增量更新、需完整包的提示和启动失败回退。
