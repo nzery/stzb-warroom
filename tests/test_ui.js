@@ -515,9 +515,14 @@ async function main() {
     { state: 'ok', role: { id: 8, label: '角色乙 · 盟 · 1区' }, roles: [{ id: 8, name: '角色乙（1区）' }] },
   ] }; S.tapped = { role: 8, place: '5' }; S.notices = [
     { seq: 1, role: 7, tapped: '9', level: 'info', title: '甲点开', view: { blocks: [] } },
-    { seq: 2, role: 8, tapped: '5', level: 'info', title: '乙点开', view: { blocks: [] } }]; renderNotices();`, context);
+    { seq: 2, role: 8, tapped: '5', level: 'info', tag: '查看', title: '乙点开', view: { blocks: [] } }]; renderNotices();`, context);
   const noticeHtml = vm.runInContext(`document.getElementById('notice-list').innerHTML`, context);
-  assert.ok(noticeHtml.indexOf('乙点开') < noticeHtml.indexOf('其他通知') && noticeHtml.indexOf('其他通知') < noticeHtml.indexOf('甲点开'), noticeHtml);
+  assert.ok(noticeHtml.indexOf('乙点开') < noticeHtml.indexOf('甲点开'), noticeHtml);
+  assert.match(noticeHtml, /current">刚点开<\/span>/);
+  assert.doesNotMatch(noticeHtml, /notice-group|其他通知|还没打到/);
+  vm.runInContext(`S.data.tokens[1].tap = {role:8, place:'6', at:Date.now()/1000, stamp:10, text:'已收到点地'};
+    renderNotices(); delete S.data.tokens[1].tap;`, context);
+  assert.doesNotMatch(nodes.get('notice-list').innerHTML, /刚点开/);
   assert.ok(!noticeHtml.includes('class="who"') && !noticeHtml.includes('角色甲') && !noticeHtml.includes('角色乙'), noticeHtml);
   assert.ok(noticeHtml.includes('<div class="title">乙点开</div>') && noticeHtml.includes('<div class="title">甲点开</div>'), noticeHtml);
   // settings & checks reflect built-in Windows PktMon capture cleanly without requiring Wireshark
@@ -793,7 +798,11 @@ async function main() {
   assert.ok(nodes.get('notice-list').innerHTML.includes('游戏数据已上传，通知已连接'));
   vm.runInContext(`S.data.tokens[0].tap.text = '再次查看 土地 L7 (301,402)，暂无新敌情'; renderNotices()`, context);
   assert.equal(tapBox.textContent, '再次查看 土地 L7 (301,402)，暂无新敌情');
-  vm.runInContext(`S.data.tokens[0].stream = false; renderNotices()`, context);
+  vm.runInContext(`S.data.tokens[0].uploaded_game = false; S.data.tokens[0].received_tap = true; renderNotices()`, context);
+  assert.ok(!nodes.get('notice-list').innerHTML.includes('等待游戏数据'));
+  vm.runInContext(`S.data.capture.retrying = true; renderNotices()`, context);
+  assert.ok(!tapBox.hidden, 'a tap from another device does not depend on local uploads');
+  vm.runInContext(`S.data.capture.retrying = false; S.data.tokens[0].stream = false; renderNotices()`, context);
   assert.match(nodes.get('notice-connection').textContent, /通知连接中断/);
   assert.doesNotMatch(tapBox.textContent, /通知连接/);
   vm.runInContext(`S.data.tokens.push({state:'ok', role:'示例乙', stream:true,

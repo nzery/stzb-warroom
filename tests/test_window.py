@@ -353,6 +353,43 @@ class AppTests(unittest.TestCase):
         u.queued.set.assert_called_once()
         self.assertGreater(app._account_interval(GOOD), 15)
 
+    def test_tap_stream_is_scoped_ephemeral_and_not_an_upload_or_notice(self):
+        from stzb_warroom.notify import Follower
+        app = self.app(saved=GOOD)
+        app.check_accounts()
+        session = app.session = {"stop": threading.Event(), "uploader": None}
+        tap = {"role": 7, "tap": "再次查看 北门要塞 (301,402)，暂无新敌情", "tap_at": 123, "tapped": "5"}
+        def receive(token, data):
+            app.on_activity(session, data, token)
+        for token, data in [(BAD, tap), (GOOD, dict(tap, role=42)), (GOOD, dict(tap, tap_at=None))]:
+            receive(token, data)
+            self.assertNotIn("tap", app._account(GOOD))
+        path = self.folder / "tap-cursor.json"
+        path.write_text('{"after":12,"epoch":"demo"}')
+        follower = Follower(self.server, GOOD, path, role=7, on_tap=receive, show=app.notice_for(GOOD))
+        payload = ''.join('event: tap\ndata: ' + json.dumps(d) + '\n\n' for d in
+                          (tap, dict(tap, role=8, tap_at=124), dict(tap, tap="旧回执", tap_at=122)))
+        with unittest.mock.patch.object(self.server, "open", return_value=io.BytesIO(payload.encode())):
+            follower.follow_once(session["stop"])
+        state = app._account(GOOD)
+        self.assertEqual(state["tap"]["text"], tap["tap"])
+        self.assertEqual(state["tap"]["place"], "5")
+        self.assertNotIn("uploaded_game", state)
+        self.assertNotIn(GOOD, app.progress)
+        self.assertFalse(app.notices or app.banners)
+        self.assertEqual(path.read_text(), '{"after":12,"epoch":"demo"}')
+        received = session["taps"][GOOD]
+        app.on_activity(session, tap)
+        self.assertEqual(session["taps"][GOOD], received)
+        self.assertTrue(app._account(GOOD)["uploaded_game"])
+        app.set_local_notify(0, False)
+        receive(GOOD, dict(tap, tap_at=125))
+        app.set_local_notify(0, True)
+        self.assertNotIn("tap", app._account(GOOD))
+        session["stop"].set()
+        receive(GOOD, tap)
+        self.assertNotIn("tap", app._account(GOOD))
+
     def test_activity_is_scoped_and_receipts_exclude_muted_expired_and_hidden(self):
         app = self.app(saved=GOOD)
         app.check_accounts()

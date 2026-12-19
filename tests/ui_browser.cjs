@@ -207,6 +207,12 @@ async function check(browser, width, height, theme) {
     }
     if (key === 'phone') await page.waitForSelector('[data-phone-os="iphone"]');
     if (key === 'overview') await page.getByText('12-09 23:59:58').waitFor();
+    const header = await page.locator('.topbar').boundingBox();
+    assert.ok(header && header.height <= 42, `${theme} ${width} ${key}: header ${header?.height}`);
+    if (key === 'chat') {
+      const chat = await page.locator('.chat-list').boundingBox();
+      assert.ok(chat && chat.y <= 133, `chat starts at ${chat?.y}`);
+    }
     await shot(key);
     if (key === 'phone') {
       for (const os of ['iphone', 'android']) {
@@ -225,6 +231,15 @@ async function check(browser, width, height, theme) {
   const label = '再次查看 土地 L7 (301,402)，暂无新敌情';
   await sync({ ...ready, notices: [notice], tokens: ready.tokens.map(a => ({ ...a, tap: { text: label, at: Date.now()/1000 } })) });
   assert.equal(await text('#notice-tools #tap-feedback'), label);
+  assert.equal(await page.locator('#notice-list .notice-group').count(), 0);
+  assert.equal(await text('#notice-list .tag.current'), '刚点开');
+  const layout = await page.evaluate(() => {
+    const rect = id => document.querySelector(id).getBoundingClientRect();
+    return { first: rect('#notice-list .notice').top, tap: rect('#tap-feedback').right,
+      tools: rect('.toolbar-right').left, bottom: rect('#tap-feedback').bottom, top: rect('.toolbar-right').top };
+  });
+  assert.ok(layout.first <= (width < 900 ? 116 : 90), JSON.stringify(layout));
+  assert.ok(layout.tap <= layout.tools || layout.bottom <= layout.top, 'tap must not cover buttons');
   await shot('notice');
   await page.focus('tr.has-detail');
   await page.keyboard.press('Enter');

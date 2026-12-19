@@ -313,18 +313,21 @@ class App:
         if self.session and value.get("state") == "ok":
             roles = self._role_ids(value)
             seen = self.session.get("activity", {})
-            latest = max((seen[r] for r in roles if r in seen), default=None)
-            if latest:
+            uploaded = max((r for r in roles if r in seen), key=seen.get, default=None)
+            if uploaded is not None:
                 value["uploaded_game"] = True
             if value["local_notify"] and self._status_notices_enabled(value):
-                streams = self.session.get("streams", {})
-                if latest:
-                    at, label, role = latest
-                    if label and time.monotonic() - at < 12:
-                        value["tap"] = {"text": label, "at": time.time() - (time.monotonic() - at), "role": role}
-                    value["stream"] = streams.get((token, role))
-                elif roles:
-                    value["stream"] = streams.get((token, roles[0]))
+                tap = self.session.get("taps", {}).get(token)
+                role = uploaded or (roles[0] if roles else None)
+                if tap and tap[1] in roles:
+                    at, role, label, stamp, place = tap
+                    age = time.monotonic() - at
+                    value["received_tap"] = True
+                    if age < 12:
+                        value["tap"] = {"text": label, "at": time.time() - age, "role": role,
+                                        "stamp": stamp, "place": place}
+                if role is not None:
+                    value["stream"] = self.session.get("streams", {}).get((token, role))
         return value
 
     @staticmethod
@@ -405,6 +408,8 @@ class App:
                 muted.discard(token_tag)
             else:
                 muted.add(token_tag)
+                if self.session:
+                    self.session.get("taps", {}).pop(token, None)
             if muted:
                 self.settings["local_notify_off"] = sorted(muted)
             else:
@@ -770,20 +775,42 @@ class App:
             done[0] |= bit
             self.poke.set()
 
-    def on_activity(self, session, activity):
+    def on_activity(self, session, activity, stream_token=None):
         role, label = activity.get("role"), activity.get("tap")
+        stamp = activity.get("tap_at", 0)  # Older upload replies have no timestamp.
         if type(role) is not int or role <= 0:
             return
         with self.lock:
             if session is not self.session or session["stop"].is_set():
                 return
-            seen = session.setdefault("activity", {})
-            if role not in seen and len(seen) >= 128:
-                del seen[min(seen, key=lambda r: seen[r][0])]
-            seen[role] = (time.monotonic(), self._redact_server(label[:96]) if isinstance(label, str) else "", role)
+            now = time.monotonic()
+            if stream_token is None:
+                # Receiving a tap through another device is not proof this computer uploaded.
+                seen = session.setdefault("activity", {})
+                if role not in seen and len(seen) >= 128:
+                    del seen[min(seen, key=seen.get)]
+                seen[role] = now
+            elif stream_token not in self.tokens or type(stamp) is not int or stamp <= 0:
+                return
             for token, account in self.accounts.items():
-                if account.get("state") == "ok" and role in self._role_ids(account):
+                if stream_token is not None and stream_token != token:
+                    continue
+                if account.get("state") != "ok" or role not in self._role_ids(account):
+                    continue
+                if stream_token is None:
                     self._milestone(token, 1)
+                if (not isinstance(label, str) or not label.strip() or type(stamp) is not int
+                        or not self.local_notify_enabled(token) or not self._status_notices_enabled(account)):
+                    continue
+                # One slot per account. Merge the local reply and its stream echo in either order.
+                taps = session.setdefault("taps", {})
+                previous = taps.get(token)
+                if previous and stamp and stamp <= previous[3]:
+                    continue
+                place = activity.get("tapped")
+                if not isinstance(place, str) or not place.isascii() or not place.isdigit() or len(place) > 20:
+                    place = None
+                taps[token] = (now, role, self._redact_server(label[:96]), stamp, place)
         self.touch()
 
     def on_stream(self, session, token, role, ready):
@@ -1645,6 +1672,7 @@ class App:
                      ready_for=self.notify_ready, roles_for=self.notify_roles, show_for=self.notice_for,
                      on_relogin=lambda states: self.on_relogin(session, states),
                      on_stream=lambda t, r, ready: self.on_stream(session, t, r, ready),
+                     on_tap=lambda t, data: self.on_activity(session, data, t),
                      on_disabled=self.poke.set,
                      on_refresh=self._on_sse_refresh,
                      prompt_wake=self._prompt_wake,

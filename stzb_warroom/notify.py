@@ -108,12 +108,13 @@ class Follower:
     """
 
     def __init__(self, server, token, path, color=False, show=None, warn=say, ready=None, role=None,
-                 seed=None, on_disabled=None, on_refresh=None, on_stream=None):
+                 seed=None, on_disabled=None, on_refresh=None, on_stream=None, on_tap=None):
         self.server, self.token, self.path, self.color = server, token, Path(path), color
         self.show, self.warn, self.ready, self.role = show or self.print, warn, ready, role
         self.on_disabled = on_disabled
         self.on_refresh = on_refresh
         self.on_stream = on_stream
+        self.on_tap = on_tap
         self.problem = None  # the last problem reported, until the stream opens again
         self.rejected = False  # the token was refused (401)
         value = {}
@@ -166,6 +167,10 @@ class Follower:
                     if self.problem:  # the problem's line would otherwise stay the last word
                         self.warn("notifications resumed")
                         self.problem = None
+                elif kind == "tap":  # Live status only: do not advance the cursor or create a notice.
+                    if (self.on_tap and not stop.is_set() and event_id is None
+                            and (self.role is None or data.get("role") == self.role)):
+                        self.on_tap(self.token, data)
                 elif kind == "notify":
                     cursor = int(event_id)
                     self.show(data)

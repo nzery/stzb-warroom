@@ -867,6 +867,8 @@ function setupGuide(d, notices = false) {
     const active = tokens.filter(showLocal);
     if (active.every(a => a.stream === false)) return guideCard({ icon: 'refresh', title: '通知连接中断',
       desc: '正在重新连接。若持续收不到通知，请检查网络和账号状态。', actions: goButton('diagnostics', '查看诊断') });
+    if (active.some(a => a.received_tap && !a.uploaded_game && a.stream === true)) return guideCard({ icon: 'bell',
+      title: '通知已连接', desc: '已收到点地，新的敌情会显示在这里。' }, noticeHelp(d));
     if (active.some(a => a.uploaded_game && a.stream === true)) return guideCard({ icon: 'bell',
       title: '游戏数据已上传，通知已连接', desc: '在游戏里点开有敌军的地块或要塞试试，结果会显示在这里。' }, noticeHelp(d));
     if (active.some(a => a.uploaded_game && a.stream == null)) return guideCard({ icon: 'clock',
@@ -910,16 +912,26 @@ function noticesEmpty() {
   return setupGuide(S.data, true);
 }
 
+function latestTap(active) {
+  const now = Date.now() / 1000;
+  let latest;
+  for (const a of active) {
+    if (!a.tap || now - a.tap.at >= 12) continue;
+    if (!latest || (a.tap.stamp && latest.tap.stamp ? a.tap.stamp > latest.tap.stamp : a.tap.at > latest.tap.at)) latest = a;
+  }
+  return latest;
+}
+
 function renderTapFeedback(d) {
   const active = (d.tokens || []).filter(showLocal);
-  let text = '', warning = '';
+  const current = latestTap(active);
+  const tap = !MINI && current;
+  const text = tap ? tap.tap.text : '';
+  let warning = '';
   if (d.capture?.state === 'running' && active.length && !d.relogin?.messages?.length) {
     if (d.capture.retrying || d.capture.lost || d.phone?.blind) {
       if (MINI) warning = captureView(d).title;
     } else {
-      const tap = !MINI && active.filter(a => a.tap && Date.now() / 1000 - a.tap.at < 12)
-        .sort((a, b) => b.tap.at - a.tap.at)[0];
-      if (tap) text = tap.tap.text;
       const offline = tap?.stream === false ? tap : active.find(a => a.stream === false);
       if (offline && (tap || MINI || active.length > 1 || visibleNotices().length)) {
         const who = active.length > 1 ? `${accountDisplay(offline)} ` : '';
@@ -931,6 +943,7 @@ function renderTapFeedback(d) {
     if (box.textContent !== value) box.textContent = value;
     box.hidden = !value;
   }
+  return current?.tap;
 }
 
 // A sequence identifies an immutable notice. Rebuild its rows only for new
@@ -938,7 +951,9 @@ function renderTapFeedback(d) {
 let noticeDrawn = null;
 function renderNotices(visible, gone = withdrawnArmies()) {
   visible ??= visibleNotices(gone);
-  if (S.data) renderTapFeedback(S.data);
+  const recent = S.data && renderTapFeedback(S.data);
+  // A new tap without a card must not leave the old place marked as current.
+  if (recent?.place) S.tapped = { role: recent.role, place: recent.place };
   const list = [...visible].reverse();
   const showTools = visible.length || S.data?.tokens?.some(showLocal);
   $('notice-tools').classList.toggle('hidden', !showTools);
@@ -953,20 +968,20 @@ function renderNotices(visible, gone = withdrawnArmies()) {
   const coming = others.map((n) => [n, nextArrival(n, gone)]).filter(([, at]) => at).sort((a, b) => a[1] - b[1]);
   const rest = others.filter((n) => !nextArrival(n, gone));
   S.nextFlip = Math.min(Infinity, ...list.map((n) => Math.min(nextArrival(n, gone) || Infinity, nextRowLanding(n))));
-  const card = (n, at) => {
+  const card = (n, at, latest = false) => {
+    const current = latest && (n.category === 'garrison' || n.tag === '查看');
+    const tag = current ? '刚点开' : n.tag || '通知';
     // A notice whose table counts down in its rows says when it came; else when its raid lands.
     const when = at && !countsDown(n) ? `<span class="when countdown" data-at="${at}" title="${clock(at)} 到"></span>`
       : `<span class="when" title="${clock(n.time, true)}">${clock(n.time)}</span>`;
-    return `<article class="notice ${esc(n.level)}${at ? ' coming' : ''}"><span class="tag ${esc(n.level)}">${esc(n.tag || '通知')}</span>
+    return `<article class="notice ${esc(n.level)}${at ? ' coming' : ''}"><span class="tag ${esc(n.level)}${current ? ' current' : ''}">${esc(tag)}</span>
       <div class="title">${esc(n.title)}</div>
       ${when}
       ${noticeBody(n, gone)}</article>`;
   };
-  const group = (label, cards) => (cards.length ? `<div class="notice-group">${label}</div>${cards.join('')}` : '');
   const html = list.length
-    ? group('刚点开的地点 · 点别处才换', pinned.map((n) => card(n, nextArrival(n, gone))))
-      + group('还没打到 · 先到的在上', coming.map(([n, at]) => card(n, at)))
-      + ((pinned.length || coming.length) && rest.length ? '<div class="notice-group">其他通知</div>' : '')
+    ? pinned.map((n) => card(n, nextArrival(n, gone), true)).join('')
+      + coming.map(([n, at]) => card(n, at)).join('')
       + rest.map((n) => card(n)).join('')
     : noticesEmpty();
   const root = $('notice-list');
@@ -1978,7 +1993,7 @@ function renderChat(d) {
   const renameBtn = canRename
     ? ' <button class="link chat-rename-btn" id="chat-rename-open" type="button" data-chat-rename="1" title="每个网易账号仅可修改一次昵称">修改昵称</button>'
     : '';
-  const me = c.name ? `我在群里叫 <strong>${esc(c.name)}</strong>${renameBtn}` : '';
+  const me = c.name ? `群昵称 <strong>${esc(c.name)}</strong>${renameBtn}` : '';
   if ($('chat-me').innerHTML !== me) $('chat-me').innerHTML = me;
   if (!canRename && $('chat-rename-modal') && !$('chat-rename-modal').hidden) closeChatRename();
   // The note the server pins above the room's messages (2026-11-15: how to give feedback).
@@ -1990,7 +2005,7 @@ function renderChat(d) {
   const whoKey = JSON.stringify([choices, c.using, choices.map((index) => d.tokens[index].role?.label || d.tokens[index].name || '')]);
   if (whoKey !== S.chat.whoKey) {
     S.chat.whoKey = whoKey;
-    $('chat-who').innerHTML = choices.length > 1 ? `<span>用哪个账号聊</span><div class="chips">${choices.map((index) => {
+    $('chat-who').innerHTML = choices.length > 1 ? `<span>发言账号</span><div class="chips">${choices.map((index) => {
       const a = d.tokens[index];
       return `<button class="chip${index === c.using ? ' active' : ''}" data-chat-use="${index}">${esc(a.role ? roleName(a.role.label) : a.name || a.token)}</button>`;
     }).join('')}</div>` : '';

@@ -1,6 +1,18 @@
 /* Shared layout for both themes. Keep the window usable at its minimum size. */
 .sidebar { overflow-y: auto; overflow-x: hidden; }
-.topbar > :first-child { min-width: 90px; }
+/* Keep the heading, optional caption and upload status on one line whenever they fit. */
+.main .topbar { min-height: 0; flex: none; gap: 12px; padding: 6px 16px; }
+.topbar > :first-child { display: flex; align-items: baseline; min-width: 0; gap: 10px; }
+.main .topbar h1 { font-size: 16px; flex: none; }
+.topbar .sub { margin: 0; min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.top-stats { flex: 0 1 auto; gap: 3px 12px; }
+.main .page { padding: 10px 16px 16px; }
+.main .banners { padding-inline: 16px; }
+.main .banners:not(:empty) { padding-top: 8px; }
+.main .banners .banner { padding-block: 7px; margin-bottom: 4px; }
+.vtoolbar { margin-bottom: 9px; gap: 8px; }
+#page-phone.active { padding-block: 10px; }
+.phone-bar { margin-bottom: 8px; }
 .topbar .sub:empty, .account-list:empty, .account-actions:empty { display: none; }
 .top-stats, .topbar .sub, .ov-stat small, .empty { color: var(--muted); }
 .ov-battle { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; padding: 9px 14px;
@@ -18,8 +30,20 @@
 .account-head .who b { flex-wrap: wrap; }
 .notice-list, .mini-list, .account-list { grid-template-columns: minmax(0, 1fr); }
 .notice .title { overflow-wrap: anywhere; }
-#tap-feedback { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; color: var(--gold);
-  font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+/* Keep the notification controls and the current tap visible while the cards scroll. */
+body:not(.mini) .main:has(#page-notices.active) .topbar {
+  position: static; padding-bottom: 2px; border-bottom: 0; background: var(--panel); }
+body:not(.mini) #page-notices { padding: 0 14px 12px; }
+#notice-tools { position: sticky; top: 0; z-index: 3; margin: 0 -14px 7px; padding: 6px 16px 8px;
+  gap: 5px 10px; background: var(--panel); border-bottom: 2px solid color-mix(in srgb, var(--gold) 32%, var(--line)); }
+#notice-tools .btn { padding: 4px 9px; }
+#tap-feedback { flex: 1 1 265px; min-width: 0; overflow-wrap: anywhere; color: var(--gold);
+  font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+body:not(.mini) #notice-list { gap: 6px; }
+body:not(.mini) #notice-list .notice { padding: 9px 12px; gap: 3px 10px; grid-template-columns: 68px minmax(0, 1fr) auto; }
+body:not(.mini) #notice-list .notice .body.view .vtable { margin: 4px 0 1px; }
+#notice-list .notice > .tag.current { background: var(--gold); color: var(--panel); border-color: var(--gold); font-weight: 600; }
+body:not(.mini) #notice-list .setup { margin-top: clamp(16px, 6vh, 56px); }
 .toolbar-right { margin-left: auto; gap: 10px; }
 .toast { max-width: min(420px, 85vw); max-height: 30vh; overflow: auto; }
 .guide-card { max-width: 620px; margin: 12px auto; }
@@ -41,7 +65,7 @@
   border: 1px solid var(--line); background: var(--panel); }
 .notice-help p + p { margin-top: 6px; }
 .notice-help .row-actions { margin-top: 10px; }
-.notice-group, .notice .when, .chat-head small, .chat-time, .chat-who { color: var(--muted); }
+.notice .when, .chat-head small, .chat-time, .chat-who { color: var(--muted); }
 .account-problem .row-actions { margin-top: 8px; }
 .notice .body.view .vtable { overflow-x: auto; }
 .notice .body.view .vtable td.cd { padding-inline: 5px; }
@@ -51,7 +75,10 @@
 /* Keep guidance, pinned messages and actions reachable even with several warnings. */
 .main:has(#page-chat.active) .banners { max-height: 25%; flex: none; overflow-y: auto; }
 .chat-head, .chat-pinned { flex: none; max-height: max(88px, 18vh); overflow: auto; }
-.chat-head { justify-content: flex-start; padding-block: 8px; }
+#page-chat .chat-head { justify-content: flex-start; gap: 4px 10px; padding: 5px 16px; }
+#page-chat .chat-pinned { padding: 5px 16px; }
+#page-chat .chat-list { padding: 6px 16px 10px; }
+.chat-opts { gap: 4px 10px; }
 .chat-who { min-width: 0; flex-wrap: wrap; display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .chat-who .chip { padding: 2px 10px; }
 .chat-who .chips { flex-wrap: wrap; }
@@ -78,7 +105,7 @@
 .spin.dark { display: inline-block; vertical-align: middle; border-style: solid; border-width: 2px; border-radius: 50%;
   animation: spin .8s linear infinite; }
 .vsearch input { flex: 1; min-width: 0; max-width: 22em; }
-#page-recommend.active { padding: 14px 20px; }
+#page-recommend.active { padding: 10px 16px; }
 #page-recommend .vtoolbar { flex-direction: row; align-items: center; margin-bottom: 10px; }
 #page-recommend .vfilters { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; }
 #page-recommend .vfilter { flex-wrap: nowrap; gap: 6px; }
@@ -141,13 +168,11 @@
   .nav-item span { display: inline; }
   .nav-item, .nav-item.nav-main { gap: 8px; padding: 8px 4px; font-size: 13px; }
   .nav-item .badge, .nav-item.nav-main .badge { right: -4px; top: -4px; padding: 0 4px; min-width: 16px; font: 11px/16px sans-serif; }
-  .topbar { gap: 12px; padding-block: 10px; }
   .topbar .sub { display: none; }
   .top-stats { gap: 4px 10px; }
   .hero-text { min-width: 220px; }
   .vtoolbar { flex-direction: column; }
   .vfilters { width: 100%; }
-  .chat-head { padding-inline: 16px; }
   .chat-input { margin-inline: 10px; }
   .phone-step { padding: 14px; }
   .phone-step-body { gap: 16px; }
@@ -156,7 +181,8 @@
   .phone-guide-bar { gap: 6px; }
   .phone-guide-bar .btn { padding: 4px 8px; }
   .phone-guide-bar .muted { font-size: 11px; }
-  .chat-head { gap: 6px 8px; }
+  #page-chat .chat-head { padding-inline: 12px; gap: 4px 8px; }
+  #page-chat .chat-who .chip { padding-inline: 6px; }
 }
 @media (max-height: 650px) {
   .sidebar { padding-block: 10px; }
@@ -169,15 +195,12 @@
   .chat-pinned { max-height: 12vh; }
 }
 @media (max-height: 554px) {
-  .main:has(#page-recommend.active) .topbar { min-height: 44px; padding-block: 8px; }
   .main:has(#page-recommend.active) .topbar .sub { display: none; }
   .sidebar .brand, .side-status small { display: none; }
   .setup { margin-top: 32px; }
   .phone-step { min-height: 262px; }
   .phone-step-nav { margin-top: 6px; padding-top: 6px; }
   .phone-step-nav .btn { padding-block: 6px; }
-  .phone-bar { margin-bottom: 8px; }
-  #page-phone.active { padding-block: 10px; }
 }
 @media (max-height: 515px) {
   .roster table { line-height: 16px; }
