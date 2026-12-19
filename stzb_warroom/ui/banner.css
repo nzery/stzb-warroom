@@ -1,12 +1,12 @@
 /* The top-of-screen banners, laid out and moving like an iPhone's. */
 :root {
-  --card: rgba(255, 255, 255, .97); --title: #151922; --text: #475266; --when: #848e9f;
-  --shadow: 0 8px 24px rgba(15, 23, 42, .16), 0 1px 3px rgba(15, 23, 42, .08), inset 0 0 0 1px rgba(15, 23, 42, .08);
+  --card: rgba(255, 255, 255, .97); --title: #0f172a; --text: #475569; --when: #8190a5;
+  --shadow: 0 10px 28px rgba(15, 23, 42, .16), 0 2px 6px rgba(15, 23, 42, .08), inset 0 0 0 1px rgba(15, 23, 42, .08);
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --card: rgba(23, 33, 34, .97); --title: #edf2f1; --text: #b8c8c8; --when: #7e9292;
-    --shadow: 0 10px 28px rgba(0, 0, 0, .44), inset 0 0 0 1px rgba(237, 242, 241, .1);
+    --card: rgba(21, 26, 36, .97); --title: #eef2f8; --text: #9fb0c8; --when: #64738c;
+    --shadow: 0 12px 32px rgba(0, 0, 0, .54), inset 0 1px 0 rgba(255, 255, 255, .08), inset 0 0 0 1px rgba(255, 255, 255, .09);
   }
 }
 html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
