@@ -39,7 +39,7 @@ const ready = {
     { ...sample(1001, '角色甲'), bark: { bound: true, kind: 'ntfy', android: { topic: 'example' } } },
     sample(1002, '角色乙'),
   ], notice_prefs: prefs,
-  chat: { state: 'online', account: 'sample', name: '群友甲', choices: [0, 1], using: 0, online: 53,
+  chat: { state: 'online', account: 'sample', name: '群友甲', choices: [0, 1], using: 0, online: 53, mention_names: ['群友乙', '群友丙'],
     phone: true, mention_push: false, can_rename: true, pinned: '请勿在群聊里发送个人链接和账号信息。',
     messages: [{ text: '如何设置提醒？', seq: 1, id: 1, time: now - 180, name: '群友乙' },
       { text: '左侧点“提醒”。', seq: 2, id: 2, time: now - 160, name: '群友甲', mine: true }] },
@@ -63,7 +63,7 @@ const personal = { cards: [{ title: '示例队伍', subtitle: '最近记录', ta
   table: { columns: ['武将', '兵种', '战法'], rows: [['武将甲', '示例', '战法甲、战法乙']] } }] };
 
 async function open(browser, width, height, theme, mode = '') {
-  const page = await browser.newPage({ viewport: { width, height }, reducedMotion: 'reduce', locale: 'zh-CN' });
+  const page = await browser.newPage({ viewport: { width, height }, colorScheme: theme === 'classic' ? 'dark' : 'light', reducedMotion: 'reduce', locale: 'zh-CN' });
   page.setDefaultTimeout(5000);
   const errors = [], actions = [];
   page.on('pageerror', error => errors.push(error.message));
@@ -117,7 +117,7 @@ async function open(browser, width, height, theme, mode = '') {
   const shot = async name => {
     await page.evaluate(() => document.fonts.ready);
     await page.evaluate(() => Promise.all([...document.images].map(img => img.decode().catch(() => {}))));
-    const overflow = await page.evaluate(() => [...document.querySelectorAll('html,body,.main,.page.active,.toolbar,.setup,.chat,.phone-step-body')]
+    const overflow = await page.evaluate(() => [...document.querySelectorAll('html,body,.sidebar,.main,.page.active,.toolbar,.setup,.chat,.phone-step-body,.vtoolbar,.modal-card,.roster')]
       .filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 1).map(el => [el.className, el.scrollWidth, el.clientWidth]));
     assert.deepEqual(overflow, [], name);
     assert.equal(await page.locator('td.cd').evaluateAll(cells => cells.every(el => !el.clientWidth || el.scrollWidth <= el.clientWidth)), true, name + ' countdown clipped');
@@ -213,12 +213,39 @@ async function check(browser, width, height, theme) {
       const chat = await page.locator('.chat-list').boundingBox();
       assert.ok(chat && chat.y <= 133, `chat starts at ${chat?.y}`);
     }
+    assert.equal(await page.locator('#nav [aria-current=page]').getAttribute('data-page'), key);
+    assert.equal(await page.locator('.sidebar').evaluate(el => el.scrollHeight <= el.clientHeight + 1), true, 'navigation fits');
     await shot(key);
+    if (key === 'chat') {
+      await page.click('#chat-rename-open');
+      await page.locator('#chat-rename-input').waitFor();
+      await shot('nickname');
+      await page.click('#chat-rename-cancel');
+      await page.click('#chat-emoji-button i');
+      await page.locator('#chat-emoji').waitFor();
+      await shot('emoji');
+      await page.click('#chat-at-button');
+      await page.locator('#chat-at').waitFor();
+      await shot('mention');
+      await page.click('[data-at="0"]');
+      assert.equal(await page.inputValue('#chat-text'), '@群友乙 ');
+    }
+    if (key === 'settings') {
+      const other = theme === 'classic' ? 'light' : 'classic';
+      for (const value of [other, theme]) {
+        await page.click(`#set-theme .option:has([value="${value}"]) .swatch`);
+        await page.waitForFunction(v => getComputedStyle(document.documentElement).colorScheme === v,
+          value === 'classic' ? 'dark' : 'light');
+      }
+      await page.locator('#dumpcap-path').scrollIntoViewIfNeeded();
+      await shot('network');
+    }
     if (key === 'phone') {
       for (const os of ['iphone', 'android']) {
         await page.click('[data-phone-os="' + os + '"]');
         for (let i = 0; i < 5; i++) {
           await page.click('.phone-dot[data-phone-step="' + i + '"]');
+          assert.equal(await page.locator('.phone-dot[aria-current=step]').getAttribute('data-phone-step'), String(i));
           if (['node', 'sub', 'rules'].includes(guide[os][i].show)) await page.waitForSelector('.qr');
           if (os === 'iphone' && !i) assert.doesNotMatch(await text('#phone-box'), /ntfy/);
           if (i === 4) await page.getByText(/最近一次连通性测试通过/).waitFor();
@@ -244,6 +271,7 @@ async function check(browser, width, height, theme) {
   await page.focus('tr.has-detail');
   await page.keyboard.press('Enter');
   assert.equal(await page.locator('tr.detail').count(), 1);
+  await shot('detail');
   await page.keyboard.press('Space');
   assert.equal(await page.locator('tr.detail').count(), 0);
   assert.equal(await page.locator('#filters').count(), 0);
@@ -262,11 +290,44 @@ async function check(browser, width, height, theme) {
   assert.match(await text('#notice-list'), /示例甲/);
   await sync({ ...ready, notices: [{ seq: 12, hidden: true, withdrawn: [6] }] });
   assert.doesNotMatch(await text('#notice-list'), /示例乙/);
+  const history = Array.from({ length: 7 }, (_, i) => ({ ...notice, seq: 13 + i, tapped: undefined,
+    title: '示例要塞附近有 2 支队伍', level: i === 6 ? 'alarm' : i === 5 ? 'warn' : 'info', tag: i === 6 ? '敌袭' : '查看' }));
+  await sync({ ...ready, notices: history });
+  await shot('history');
+  await page.locator('.main').evaluate(el => el.scrollTop = el.scrollHeight);
+  assert.ok((await page.locator('#notice-tools').boundingBox()).y >= 0, 'toolbar stays visible');
   await page.click('#clear-notices');
   await page.waitForSelector('.notice-help');
   assert.deepEqual(fixture.errors, []);
   await page.close();
   console.log(theme, width, 'all pages passed');
+}
+
+async function checkResponsive(browser) {
+  const { page, fixture, sync, nav, shot } = await open(browser, 704, 480, 'classic');
+  const longName = '示例玩家昵称很长';
+  const tokens = [sample(1001, longName), sample(1002, longName + '乙')];
+  await sync({ ...ready, tokens, chat: { ...ready.chat, name: '示例群聊昵称较长' } });
+  for (const key of ['chat', 'accounts', 'phone']) {
+    await nav(key);
+    if (key === 'phone') await page.click('[data-phone-os="android"]');
+    await shot('long-' + key);
+  }
+  await nav('notices');
+  const tap = { text: '再次查看 示例要塞 (301,402)，暂无新敌情', at: Date.now() / 1000 };
+  await sync({ ...ready, tokens: tokens.map(t => ({ ...t, tap })), notices: [notice] });
+  for (const [width, height] of [[900, 596], [901, 597], [951, 699], [1280, 700], [1440, 900]]) {
+    await page.setViewportSize({ width, height });
+    const layout = await page.evaluate(() => {
+      const rail = document.querySelector('.sidebar');
+      const tap = document.querySelector('#tap-feedback').getBoundingClientRect();
+      const tools = document.querySelector('.toolbar-right').getBoundingClientRect();
+      return { fits: rail.scrollHeight <= rail.clientHeight + 1, clear: tap.right <= tools.left || tap.bottom <= tools.top };
+    });
+    assert.deepEqual(layout, { fits: true, clear: true }, `window ${width} × ${height}`);
+  }
+  assert.deepEqual(fixture.errors, []);
+  await page.close();
 }
 
 async function checkBattleTime(browser) {
@@ -474,16 +535,19 @@ async function checkRecovery(browser) {
       assert.deepEqual(mini.fixture.errors, []);
       await mini.page.close();
     }
+    await checkResponsive(browser);
     await checkBattleTime(browser);
     await checkRecovery(browser);
-    const popup = await open(browser, 640, 120, 'light', 'banner');
-    await popup.page.waitForSelector('.banner.in');
-    await popup.shot('popup');
-    await popup.page.locator('.banner').dispatchEvent('pointercancel');
-    assert.equal(await popup.page.locator('.banner.dragging').count(), 0);
-    await popup.page.click('.banner');
-    await popup.page.locator('.banner').waitFor({ state: 'detached' });
-    assert.deepEqual(popup.fixture.errors, []);
-    await popup.page.close();
+    for (const theme of ['light', 'classic']) {
+      const popup = await open(browser, 640, 120, theme, 'banner');
+      await popup.page.waitForSelector('.banner.in');
+      await popup.shot('popup');
+      await popup.page.locator('.banner').dispatchEvent('pointercancel');
+      assert.equal(await popup.page.locator('.banner.dragging').count(), 0);
+      await popup.page.click('.banner');
+      await popup.page.locator('.banner').waitFor({ state: 'detached' });
+      assert.deepEqual(popup.fixture.errors, []);
+      await popup.page.close();
+    }
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

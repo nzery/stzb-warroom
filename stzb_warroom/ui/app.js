@@ -2,10 +2,23 @@
 // The window's page: shows /api/state, does everything through /api/action.
 
 const ICONS = {
+  layers: '<path d="m2 8 10-5 10 5-10 5z" fill="currentColor" stroke="none"/><path d="m3 12 9 4.5 9-4.5M3 16l9 4.5 9-4.5"/>',
+  upload: '<path d="M12 16V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/>',
+  network: '<path d="M2 8a16 16 0 0 1 20 0M5.5 12a10.5 10.5 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 20h.01"/>',
+  mini: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M11 11h7v6h-7z"/>',
+  power: '<path d="M12 3v9M6.5 5.5a9 9 0 1 0 11 0"/>',
+  palette: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/>',
+  logs: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.2M3 12h.2M3 18h.2"/>',
+  plus: '<path d="M12 4v16M4 12h16"/>',
+  smile: '<circle cx="12" cy="12" r="9"/><path d="M9 9h.1M15 9h.1M8.5 14a4 4 0 0 0 7 0"/>',
+  send: '<path d="m3 3 18 9-18 9 3-9-3-9ZM6 12h15"/>',
+  next: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
+  iphone: '<rect x="5" y="2" width="14" height="20" rx="3"/><path d="M10 5h4m-4 14h4"/>',
+  android: '<path d="M3 16a9 9 0 0 1 18 0ZM7.5 8 5 4M16.5 8 19 4M8 12h.1M16 12h.1M5 20h14"/>',
   home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h5v-6h4v6h5V9.5"/>',
   bell: '<path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-7 8-7s8 3 8 7"/>',
-  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
+  gear: '<path d="m10 3 .6-1h2.8l.9 2.7 2 .9 2.7-1.1 2 2-1.1 2.7.9 2 2.2.8v2.4l-2.6.9-.9 2 1 2.3-2 2-2.6-1.2-2 .9L13 24h-2.6l-1-2.7-2-.9-2.5 1.1-2-2L4 17l-.9-2-2.5-1v-2.5l2.6-1 .9-2L3 6l2-2 2.6 1.2 1.9-.8z" transform="translate(1.3 .3) scale(.89)"/><circle cx="12" cy="12" r="3.4"/>',
   pulse: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
   play: '<path d="M8 5v14l11-7z"/>',
@@ -59,7 +72,7 @@ const store = {
   },
 };
 
-// 设置 › 外观: the light colours (app.css) or the dark ones the window had before (classic.css); only the colours change.
+// Both palettes use the same layout and controls in window.css.
 function setTheme(theme) {
   const sheet = theme === 'classic' ? '/ui/classic.css' : '/ui/app.css';
   if ($('style').getAttribute('href') !== sheet) $('style').setAttribute('href', sheet);
@@ -71,16 +84,16 @@ function setTheme(theme) {
 setTheme(store.get('theme', 'light'));
 
 const PAGES = {
-  overview: ['概览', '运行状态与快捷入口'],
-  notices: ['通知', ''],
-  chat: ['群聊', '大家都在这里交流，有问题随时问'],
-  players: ['查询', '按名字查本赛季的玩家和队伍'],
-  recommend: ['推荐', '根据所选角色的武将和战法查看配队建议'],
+  overview: ['运行概览', '运行状态与快捷入口'],
+  notices: ['实时通知', ''],
+  chat: ['玩家群聊', '大家都在这里交流，有问题随时问'],
+  players: ['玩家查询', '按名字查本赛季的玩家和队伍'],
+  recommend: ['配队推荐', '根据所选角色的武将和战法查看配队建议'],
   prefs: ['提醒设置', '自定义要收哪些通知和手机推送'],
-  phone: ['手机', '配置推送软件与连接软件，用手机玩游戏并收通知'],
-  accounts: ['账号', '查看已绑定角色，管理电脑和本机通知'],
-  settings: ['设置', '外观、运行方式与网络组件'],
-  diagnostics: ['诊断', '检查运行环境，查看运行日志'],
+  phone: ['手机连接', '配置推送软件与连接软件，用手机玩游戏并收通知'],
+  accounts: ['账号管理', '查看已绑定角色，管理电脑和本机通知'],
+  settings: ['常规设置', '外观、运行方式与网络组件'],
+  diagnostics: ['运行诊断', '检查运行环境，查看运行日志'],
   about: ['关于', ''],
 };
 const ACCOUNT_STATES = {
@@ -133,7 +146,7 @@ const PERSONAL = new Set(['players', 'recommend']);
 // the export buttons as the server last gave them, these until it has. 推荐 has neither and is read when opened.
 const PERSONAL_SEARCH = { key: 'name', placeholder: '输入玩家名字，可以只输一部分' };
 const PERSONAL_EXPORTS = [{ kind: 'players', label: '导出玩家信息' }, { kind: 'attendance', label: '导出考勤表' }];
-const PERSONAL_EMPTY = '输入玩家名字查他的信息和队伍（我方、敌方都能查）。';
+const PERSONAL_EMPTY = '输入玩家名字，查看本赛季的玩家信息和队伍。我方、敌方都能查。';
 // Whether the page has something asked (a name typed): only then is the server read.
 const personalAsked = (view) => view === S.personal.recommend || Boolean(String(view.query?.name ?? '').trim());
 // The game's time, epoch seconds: the server's times (an army's landing, a notice's expiry) go by
@@ -626,13 +639,13 @@ function renderOverview(d, visible = visibleNotices()) {
   if ($('hero-actions').dataset.html !== actions) { $('hero-actions').innerHTML = actions; $('hero-actions').dataset.html = actions; }
   // What the top bar's figures are, said in words (2026-11-07 user: nobody finds the hover tips).
   const st = d.stats, running = d.capture.state === 'running';
-  const tile = (label, value, note, cls = '') => `<div class="ov-stat${cls}"><span>${label}</span><b>${esc(value)}</b><small>${esc(note)}</small></div>`;
+  const tile = (symbol, label, value, note, cls = '') => `<div class="ov-stat${cls}"><span>${icon(symbol)}${label}</span><b>${esc(value)}</b><small>${esc(note)}</small></div>`;
   const stats = [
     // Battle reports, not rows (2026-11-13 user); 已上传 counts every launch on this computer.
-    tile('已上传战报', st.uploaded.toLocaleString(), '这台电脑累计上传的战报'),
-    tile('待上传战报', st.pending == null ? '-' : st.pending.toLocaleString(), st.pending == null ? '开始上报后显示' : st.pending ? '网络恢复后会自动补传' : '暂无待上传的战报', st.pending ? ' warn' : ''),
-    tile('最近上传战报', st.uploaded_at ? ago(st.uploaded_at) : '-', st.uploaded_at ? clock(st.uploaded_at, true) : running ? '有新战报上传才显示时间' : '还没有上传战报'),
-    tile('游戏连接', String(st.connections), st.connections ? '最近 5 分钟看到的游戏连接' : '最近 5 分钟没看到：没在玩时正常'),
+    tile('upload', '已上传战报', st.uploaded.toLocaleString(), '这台电脑累计上传的战报'),
+    tile('clock', '待上传战报', st.pending == null ? '-' : st.pending.toLocaleString(), st.pending == null ? '开始上报后显示' : st.pending ? '网络恢复后会自动补传' : '暂无待上传的战报', st.pending ? ' warn' : ''),
+    tile('refresh', '最近上传战报', st.uploaded_at ? ago(st.uploaded_at) : '-', st.uploaded_at ? clock(st.uploaded_at, true) : running ? '有新战报上传才显示时间' : '还没有上传战报'),
+    tile('network', '游戏连接', String(st.connections), st.connections ? '最近 5 分钟看到的游戏连接' : '最近 5 分钟没看到：没在玩时正常'),
   ].join('');
   if ($('ov-stats').dataset.html !== stats) { $('ov-stats').innerHTML = stats; $('ov-stats').dataset.html = stats; }
   renderBattleTime();
@@ -1282,7 +1295,7 @@ function renderPersonal(page) {
   let body;
   if (view.error) body = banner('warn', 'info', esc(view.error), '<button type="button" class="btn" data-prefresh="1">重试</button>');
   else if (view.loading) body = `<div class="card empty" role="status">${page === 'players' ? '正在查询玩家…' : '正在读取配队建议…'}</div>`;
-  else if (!d && !asked) body = `<div class="card empty">${PERSONAL_EMPTY}</div>`;
+  else if (!d && !asked) body = `<div class="empty search-empty">${icon('search')}${PERSONAL_EMPTY}</div>`;
   else if (!d) body = '<div class="card empty">正在读取…</div>';
   else body = (d.roster?.summary
     ? `<details class="muted prefs-note roster-note"><summary>${esc(d.roster.summary)}</summary>${esc(d.note)}</details>`
@@ -1645,7 +1658,7 @@ function renderPhone(d) {
     `<button class="chip${a.role.id === account.a.role.id ? ' active' : ''}" data-phone-role="${esc(a.role.id)}">${esc(roleName(a.role.label))}</button>`).join('')) : '';
   const phones = chips('手机', [['iphone', 'iPhone'], ['android', '安卓']].map(([id, label]) =>
     `<button class="chip${os === id ? ' active' : ''}" data-phone-os="${id}">${label}</button>`).join(''));
-  const dots = steps.length ? `<div class="phone-dots">${steps.map((st, i) => `<button class="phone-dot${i === at ? ' active' : ''}${i < at ? ' done' : ''}" data-phone-step="${i}" title="${esc(st.title)}">${i + 1}</button>`).join('')}</div>` : '';
+  const dots = steps.length ? `<div class="phone-dots">${steps.map((st, i) => `<button class="phone-dot${i === at ? ' active' : ''}${i < at ? ' done' : ''}" data-phone-step="${i}" aria-label="第 ${i + 1} 步：${esc(st.title)}"${i === at ? ' aria-current="step"' : ''} title="${esc(st.title)}">${i + 1}</button>`).join('')}</div>` : '';
   const multiNote = accounts.length > 1
     ? '<p class="phone-multi-note muted">同一台电脑的多个账号共用一个手机节点即可，无需每个号都重复扫码；只需在第 1 步给每个账号绑定推送。</p>' : '';
   const guideUrl = os === 'iphone' ? iphoneGuideUrl(account.a.site) : '';
@@ -1659,12 +1672,12 @@ function renderPhone(d) {
   if (view.error) body = banner('warn', 'info', `${esc(view.error)}`, '<button class="btn" data-phone-retry="1">重试</button>');
   else if (view.problem) body = banner('warn', 'info', esc(view.problem), '<button class="btn" data-phone-retry="1">重试</button>');
   else if (!view.guide) body = '<div class="card empty">正在读取…</div>';
-  else if (!os) body = `<div class="card guide-card">
+  else if (!os) body = `<div class="card guide-card phone-chooser">
     <h3>选择你的手机</h3>
     <p>只在电脑上玩，想用手机收通知，可以只设置推送。<br>要在手机上玩并收通知，请完成全部步骤，保持电脑开机、助手运行。</p>
     <div class="row-actions">
-      <button class="btn primary" type="button" data-phone-os="iphone">我是 iPhone</button>
-      <button class="btn primary" type="button" data-phone-os="android">我是安卓手机</button>
+      <button class="device" type="button" data-phone-os="iphone">${icon('iphone')}我是 iPhone${icon('next')}</button>
+      <button class="device" type="button" data-phone-os="android">${icon('android')}我是安卓手机${icon('next')}</button>
     </div></div>`;
   else if (!step) body = banner('warn', 'info', '服务器还没有这种手机的步骤，请稍后再试。');
   else {
@@ -1997,7 +2010,7 @@ function renderChat(d) {
   if ($('chat-me').innerHTML !== me) $('chat-me').innerHTML = me;
   if (!canRename && $('chat-rename-modal') && !$('chat-rename-modal').hidden) closeChatRename();
   // The note the server pins above the room's messages (2026-11-15: how to give feedback).
-  const pinned = c.pinned ? `📌 ${c.pinned}` : '';
+  const pinned = c.pinned || '';
   if ($('chat-pinned').textContent !== pinned) $('chat-pinned').textContent = pinned;
   $('chat-pinned').hidden = !pinned;
   // Which account speaks (2026-10-31 user: testing with another account without removing one).
@@ -2094,7 +2107,7 @@ function chatImageSize(w, h, side = 240) {
 }
 function chatBody(m) {
   if (!m.image) return `<div class="bubble">${esc(m.text)}</div>`;
-  if (S.chat.gone.has(m.image.name)) return '<div class="bubble gone">[图片已过期]</div>';
+  if (S.chat.gone.has(m.image.name)) return '<div class="bubble expired">[图片已过期]</div>';
   const [width, height] = chatImageSize(m.image.w, m.image.h);
   const src = `/api/chat-image/${encodeURIComponent(m.image.name)}`;
   return `<div class="bubble pic"><img class="chat-img" src="${esc(src)}" width="${width}" height="${height}" alt="图片" title="点击查看大图" data-chat-view="${esc(src)}" data-image="${esc(m.image.name)}"></div>`;
@@ -2510,12 +2523,12 @@ function show(page) {
   }
   document.querySelectorAll('.nav-item').forEach((b) => {
     b.classList.toggle('active', b.dataset.page === page);
+    b.title = PAGES[b.dataset.page][1] || PAGES[b.dataset.page][0];
     if (b.dataset.page === page) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   });
   document.querySelectorAll('.page').forEach((p) => p.classList.toggle('active', p.id === 'page-' + page));
   $('page-title').textContent = PAGES[page][0];
-  $('page-sub').textContent = PAGES[page][1];
   if (!MINI) history.replaceState(null, '', '#' + page);
   chatReportPresence(true);
   render();

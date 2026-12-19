@@ -14,21 +14,23 @@
 <div class="app">
   <aside class="sidebar">
     <div class="brand">
-      <span class="mark"><i data-icon="chat"></i></span>
+      <span class="mark"><i data-icon="layers"></i></span>
       <div><strong>工作台</strong></div>
     </div>
     <nav id="nav" aria-label="主要功能">
-      <button class="nav-item nav-main active" id="nav-notices" data-page="notices"><i data-icon="bell"></i><span>通知</span><b class="badge" id="badge-notices"></b></button>
-      <button class="nav-item" data-page="chat"><i data-icon="chat"></i><span>群聊</span><b class="badge" id="badge-chat"></b></button>
-      <div class="nav-sep"></div>
-      <button class="nav-item" data-page="overview"><i data-icon="home"></i><span>概览</span></button>
-      <button class="nav-item" data-page="players"><i data-icon="search"></i><span>查询</span></button>
-      <button class="nav-item" data-page="recommend"><i data-icon="target"></i><span>推荐</span></button>
-      <button class="nav-item" id="nav-prefs" data-page="prefs"><i data-icon="sliders"></i><span>提醒</span></button>
-      <button class="nav-item" id="nav-phone" data-page="phone"><i data-icon="phone"></i><span>手机</span></button>
-      <button class="nav-item" data-page="accounts"><i data-icon="user"></i><span>账号</span><b class="badge alert" id="badge-accounts"></b></button>
-      <button class="nav-item" data-page="settings"><i data-icon="gear"></i><span>设置</span></button>
-      <button class="nav-item" data-page="diagnostics"><i data-icon="pulse"></i><span>诊断</span></button>
+      <button class="nav-item nav-main active" id="nav-notices" data-page="notices"><i data-icon="bell"></i><span><span class="wide-label">实时</span>通知</span><b class="badge" id="badge-notices"></b></button>
+      <button class="nav-item" data-page="chat"><i data-icon="chat"></i><span><span class="wide-label">玩家</span>群聊</span><b class="badge" id="badge-chat"></b></button>
+      <div class="nav-section">常用工具</div>
+      <button class="nav-item" data-page="overview"><i data-icon="home"></i><span><span class="wide-label">运行</span>概览</span></button>
+      <button class="nav-item" data-page="players"><i data-icon="search"></i><span><span class="wide-label">玩家</span>查询</span></button>
+      <button class="nav-item" data-page="recommend"><i data-icon="target"></i><span><span class="wide-label">配队</span>推荐</span></button>
+      <div class="nav-section">个人管理</div>
+      <button class="nav-item" id="nav-prefs" data-page="prefs"><i data-icon="sliders"></i><span>提醒<span class="wide-label">设置</span></span></button>
+      <button class="nav-item" id="nav-phone" data-page="phone"><i data-icon="phone"></i><span>手机<span class="wide-label">连接</span></span></button>
+      <button class="nav-item" data-page="accounts"><i data-icon="user"></i><span>账号<span class="wide-label">管理</span></span><b class="badge alert" id="badge-accounts"></b></button>
+      <div class="nav-section">系统</div>
+      <button class="nav-item" data-page="settings"><i data-icon="gear"></i><span><span class="wide-label">常规</span>设置</span></button>
+      <button class="nav-item" data-page="diagnostics"><i data-icon="pulse"></i><span><span class="wide-label">运行</span>诊断</span></button>
       <button class="nav-item" data-page="about"><i data-icon="info"></i><span>关于</span></button>
     </nav>
     <div class="side-status">
@@ -40,13 +42,12 @@
   <main class="main">
     <header class="topbar">
       <div>
-        <h1 id="page-title">通知</h1>
-        <p id="page-sub" class="sub"></p>
+        <h1 id="page-title">实时通知</h1>
       </div>
       <div class="top-stats hidden" id="top-stats">
         <span title="这台电脑累计上传的战报">已上传战报 <b id="m-uploaded">0</b></span>
-        <span title="还没传上去的战报：网络断开时先存在本机，连上后补传">待上传战报 <b id="m-pending">-</b></span>
-        <span id="m-last-at" title="还没有上传战报">最近上传战报 <b id="m-last">-</b></span>
+        <span title="还没传上去的战报：网络断开时先存在本机，连上后补传">待上传 <b id="m-pending">-</b></span>
+        <span id="m-last-at" title="还没有上传战报">最近上传 <b id="m-last">-</b></span>
         <span title="最近 5 分钟看到的游戏连接，没在玩时为 0 很正常">游戏连接 <b id="m-conn">0</b><small id="m-relogin" hidden></small></span>
       </div>
     </header>
@@ -54,45 +55,49 @@
     <div id="banners" class="banners"></div>
 
     <section class="page" id="page-overview">
-      <div class="hero" id="hero">
-        <div class="hero-icon" id="hero-icon"></div>
-        <div class="hero-text">
-          <h2 id="hero-title">正在连接…</h2>
-          <p id="hero-desc"></p>
+      <div class="overview-summary">
+        <div class="hero" id="hero">
+          <div class="hero-icon" id="hero-icon"></div>
+          <div class="hero-text">
+            <h2 id="hero-title">正在连接…</h2>
+            <p id="hero-desc"></p>
+          </div>
+          <div class="hero-actions" id="hero-actions"></div>
         </div>
-        <div class="hero-actions" id="hero-actions"></div>
-      </div>
-      <div class="ov-stats" id="ov-stats"></div>
-      <div class="ov-battle hidden" id="ov-battle">
-        <span title="所选角色的同盟已收录的最新战斗时间（北京时间）">同盟最新战报</span>
-        <strong id="ov-battle-time" aria-live="polite"></strong>
-        <select id="ov-battle-role" aria-label="查看最新战报的角色"></select>
-        <button class="link" type="button" id="ov-battle-refresh">刷新</button>
+        <div class="ov-stats" id="ov-stats"></div>
+        <div class="ov-battle hidden" id="ov-battle">
+          <span title="所选角色的同盟已收录的最新战斗时间（北京时间）">同盟最新战报</span>
+          <strong id="ov-battle-time" aria-live="polite"></strong>
+          <select id="ov-battle-role" aria-label="查看最新战报的角色"></select>
+          <button class="link" type="button" id="ov-battle-refresh">刷新</button>
+        </div>
       </div>
       <div class="columns">
         <div class="card">
-          <div class="card-head"><h3>账号与手机</h3><button class="link" data-goto="accounts">管理账号</button></div>
+          <div class="card-head"><h3><i data-icon="user"></i>账号与手机</h3><button class="link" data-goto="accounts">管理账号</button></div>
           <div id="ov-accounts" class="mini-list"></div>
         </div>
         <div class="card" id="ov-notices-card">
-          <div class="card-head"><h3>最新通知</h3><button class="link" data-goto="notices">全部</button></div>
+          <div class="card-head"><h3><i data-icon="bell"></i>最新通知</h3><button class="link" data-goto="notices">全部</button></div>
           <div id="ov-notices" class="mini-list"></div>
         </div>
       </div>
     </section>
 
     <section class="page active" id="page-notices">
-      <div class="toolbar hidden" id="notice-tools">
-        <span id="tap-feedback" role="status" hidden></span>
-        <div class="toolbar-right">
-          <label class="check"><input type="checkbox" id="opt-sound"><span>紧急通知响铃</span></label>
-          <label class="check" id="desktop-toggle"><input type="checkbox" id="opt-desktop"><span>桌面弹窗</span></label>
-          <button class="btn ghost small hidden" id="test-desktop">测试弹窗</button>
-          <button class="btn ghost small" id="clear-notices" title="清空已有的通知，不影响接收新通知">清空列表</button>
-          <button class="btn primary small hidden" id="open-mini" title="只放通知的小窗口，一直在游戏上面；拖动、拉大小和普通窗口一样">置顶小窗</button>
+      <div class="notice-header">
+        <div class="toolbar hidden" id="notice-tools">
+          <span id="tap-feedback" role="status" hidden></span>
+          <div class="toolbar-right">
+            <label class="check"><input type="checkbox" aria-label="紧急通知响铃" id="opt-sound"><span>紧急<span class="tool-extra">通知</span>响铃</span></label>
+            <label class="check" id="desktop-toggle"><input type="checkbox" id="opt-desktop"><span>桌面弹窗</span></label>
+            <button class="btn ghost small hidden" id="test-desktop" aria-label="测试弹窗" title="测试桌面弹窗">测试<span class="tool-extra">弹窗</span></button>
+            <button class="btn ghost small" id="clear-notices" title="清空已有的通知，不影响接收新通知" aria-label="清空列表">清空<span class="tool-extra">列表</span></button>
+            <button class="btn primary small hidden" id="open-mini" title="只放通知的小窗口，一直在游戏上面；拖动、拉大小和普通窗口一样"><i data-icon="mini"></i>置顶小窗</button>
+          </div>
         </div>
+        <div id="notice-connection" class="banner warn" role="status" hidden></div>
       </div>
-      <div id="notice-connection" class="banner warn" role="status" hidden></div>
       <div id="notice-list" class="notice-list"><div class="empty">正在读取通知…</div></div>
     </section>
 
@@ -103,7 +108,7 @@
         <div id="chat-list" class="chat-list"></div>
         <form id="chat-form" class="chat-input">
           <div class="chat-tools">
-            <button type="button" class="chat-tool" id="chat-emoji-button" title="表情" aria-label="表情">😊</button>
+            <button type="button" class="chat-tool" id="chat-emoji-button" title="表情" aria-label="表情"><i data-icon="smile"></i></button>
             <button type="button" class="chat-tool" id="chat-image-button" title="图片（也可以直接粘贴或拖进来）" aria-label="发送图片"><i data-icon="image"></i></button>
             <button type="button" class="chat-tool" id="chat-at-button" title="提及群友" aria-label="提及群友" aria-controls="chat-at">@</button>
             <input type="file" id="chat-file" accept="image/png,image/jpeg,image/gif,image/webp,image/bmp" multiple hidden>
@@ -112,7 +117,7 @@
           <div id="chat-emoji" class="chat-emoji" hidden></div>
           <div id="chat-pending" class="chat-pending" hidden></div>
           <textarea id="chat-text" rows="3" maxlength="500" spellcheck="false" placeholder="说点什么…（Enter 发送，Shift+Enter 换行）"></textarea>
-          <div class="chat-send"><small id="chat-count"></small><button class="btn primary small" type="submit" id="chat-submit">发送</button></div>
+          <div class="chat-send"><small id="chat-count"></small><button class="btn primary small" type="submit" id="chat-submit"><i data-icon="send"></i>发送</button></div>
         </form>
       </div>
     </section>
@@ -130,7 +135,7 @@
     <section class="page" id="page-accounts">
       <div id="account-list" class="account-list"></div>
       <div class="card add-card">
-        <div class="add-head"><h3>添加账号</h3><span class="muted">每个网易账号只需加入一次。切区或切换角色，直接登录游戏即可。</span></div>
+        <div class="add-head"><h3><i data-icon="plus"></i>添加账号</h3><span class="muted">每个网易账号只需加入一次。切区或切换角色，直接登录游戏即可。</span></div>
         <div class="add-public" id="add-public">
           <button class="btn primary add-public-btn" type="button" data-action="join_public">一键加入</button>
           <span class="muted" id="add-help">加入后在这台电脑上登录游戏。同赛季的成员能看到战报，敌情通知仅自己可见。</span>
@@ -147,17 +152,16 @@
 
     <section class="page" id="page-settings">
       <div class="card settings">
-        <h3>外观</h3>
+        <h3><i data-icon="palette"></i>外观</h3>
         <div class="setting column">
-          <div><b>配色</b><p>只换颜色，内容和位置不变。</p></div>
           <div class="options" id="set-theme">
-            <label class="option"><input type="radio" name="theme" value="light"><div><b>浅色</b><small>白底蓝色，像办公软件</small></div></label>
-            <label class="option"><input type="radio" name="theme" value="classic"><div><b>深色</b><small>原来的墨绿底金色</small></div></label>
+            <label class="option"><input type="radio" name="theme" value="light"><span class="swatch day" aria-hidden="true"></span><div><b>浅色</b><small>雾白与靛蓝</small></div></label>
+            <label class="option"><input type="radio" name="theme" value="classic"><span class="swatch night" aria-hidden="true"></span><div><b>深色</b><small>墨绿与暖金</small></div></label>
           </div>
         </div>
       </div>
       <div class="card settings">
-        <h3>运行</h3>
+        <h3><i data-icon="power"></i>运行</h3>
         <div class="setting">
           <div><b>开机自动启动</b><p id="autostart-desc">登录 Windows 后自动在后台开始上报，不弹窗口；这样启动时，关掉窗口也不会停。</p></div>
           <label class="switch"><input type="checkbox" id="set-autostart" aria-label="开机自动启动"><span></span></label>
@@ -168,7 +172,7 @@
         </div>
       </div>
       <div class="card settings">
-        <h3>网络组件</h3>
+        <h3><i data-icon="network"></i>网络组件</h3>
         <div class="setting column">
           <div><b>当前抓包方式</b><p id="capture-mode">-</p></div>
           <div class="options" id="set-capture-backend">
@@ -193,7 +197,7 @@
 
     <section class="page" id="page-diagnostics">
       <div class="card">
-        <div class="card-head"><h3>检查</h3>
+        <div class="card-head"><h3><i data-icon="pulse"></i>检查</h3>
           <div class="row-actions">
             <button class="btn primary small" id="send-diag">发送给管理员</button>
             <button class="btn ghost small" id="copy-diag">复制诊断信息</button>
@@ -203,7 +207,7 @@
         <p class="muted small-note" id="diag-help">诊断包含角色、运行环境和近期日志。请只发给管理员，勿发到群里。</p>
       </div>
       <div class="card log-card">
-        <div class="card-head"><h3>运行日志</h3>
+        <div class="card-head"><h3><i data-icon="logs"></i>运行日志</h3>
           <label class="check"><input type="checkbox" id="log-follow" checked><span>自动滚动</span></label>
         </div>
         <div id="log" class="log"></div>
@@ -212,13 +216,12 @@
 
     <section class="page" id="page-about">
       <div class="card about">
-        <span class="mark big"><i data-icon="chat"></i></span>
+        <span class="mark big"><i data-icon="layers"></i></span>
         <h2>率土战局</h2>
-        <p class="muted">电脑客户端</p>
-        <p class="version">版本 <b id="about-version">-</b></p>
+        <p class="version muted">电脑客户端　版本 <b id="about-version">-</b></p>
         <p id="update-state" class="muted" role="status"></p>
         <div class="row-actions center">
-          <button class="btn ghost" id="check-update">检查更新</button>
+          <button class="btn primary" id="check-update"><i data-icon="refresh"></i>检查更新</button>
           <a class="btn ghost hidden" id="site-link" href="#" target="_blank" rel="noopener">打开网站</a>
           <a class="btn ghost" href="https://github.com/nzery/stzb-warroom" target="_blank" rel="noopener">开源项目</a>
         </div>
@@ -248,7 +251,7 @@
   </div>
 </div>
 <div id="gone" class="gone hidden">
-  <div role="status"><span class="mark big"><i data-icon="chat"></i></span><h2>暂时连不上本机程序</h2><p>窗口会自动重连。如果程序已退出，请双击 stzb-warroom.exe 重新打开。</p></div>
+  <div role="status"><span class="mark big"><i data-icon="layers"></i></span><h2>暂时连不上本机程序</h2><p>窗口会自动重连。如果程序已退出，请双击 stzb-warroom.exe 重新打开。</p></div>
 </div>
 </body>
 </html>

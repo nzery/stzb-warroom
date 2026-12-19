@@ -462,8 +462,11 @@ async function main() {
     assert.equal(fireMini('keydown', { ctrlKey: true, key: 'a', code: 'KeyA' }), true);
     assert.equal(fireMini('keydown', { ctrlKey: true, key: 'Insert', code: 'Insert' }), true);
   }
-  for (const sheet of ['app.css', 'classic.css']) {
-    const css = fs.readFileSync(path.join(ui, sheet), 'utf8');
+  // Both palettes load with the same protected notification layout.
+  assert.match(html, /<link rel="stylesheet" href="\/ui\/window.css">/);
+  for (const palette of ['app.css', 'classic.css']) {
+    const sheet = `window.css + ${palette}`;
+    const css = ['window.css', palette].map(name => fs.readFileSync(path.join(ui, name), 'utf8')).join('\n');
     assert.equal(css.includes('.row-copy'), false, `${sheet} must remove .row-copy`);
     assert.match(css, /#page-notices\s*\{[^}]*user-select:\s*none/, sheet);
     assert.match(css, /#ov-notices\s*\{[^}]*user-select:\s*none/, sheet);

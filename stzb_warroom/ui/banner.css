@@ -1,16 +1,16 @@
 /* The top-of-screen banners, laid out and moving like an iPhone's. */
 :root {
-  --card: rgba(246, 246, 248, .97); --title: #111114; --text: #2b2b30; --when: #77777f;
-  --shadow: 0 6px 20px rgba(0, 0, 0, .28);
+  --card: rgba(252, 253, 255, .98); --title: #18253d; --text: #394961; --when: #63738b;
+  --shadow: 0 5px 16px rgba(12, 23, 42, .22), inset 0 0 0 1px #8093ae33;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --card: rgba(44, 44, 48, .97); --title: #fff; --text: #e8e8ec; --when: #a2a2aa; }
+  :root { --card: rgba(28, 41, 43, .98); --title: #f1f5f4; --text: #d5e0df; --when: #b4c6c6; }
 }
 html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
 body { font: 14px/1.32 -apple-system, "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; user-select: none; -webkit-user-select: none; }
 .banners { display: flex; flex-direction: column; gap: 8px; padding: 8px 16px 24px; }
 .banner {
-  display: flex; gap: 11px; padding: 11px 14px; border-radius: 22px; background: var(--card); box-shadow: var(--shadow);
+  display: flex; gap: 11px; padding: 11px 14px; border-radius: 15px; background: var(--card); box-shadow: var(--shadow);
   cursor: pointer; touch-action: none; transform: translateY(-140%); opacity: 0;
   transition: transform .42s cubic-bezier(.32, .72, 0, 1), opacity .18s ease-out;
 }
@@ -22,7 +22,7 @@ body { font: 14px/1.32 -apple-system, "PingFang SC", "Segoe UI", "Microsoft YaHe
 .banner .head { display: flex; align-items: baseline; gap: 8px; }
 .banner b { flex: 1; min-width: 0; color: var(--title); font-weight: 600; overflow-wrap: anywhere; }
 .banner time { flex: none; color: var(--when); font-size: 12px; }
-.banner p { margin: 1px 0 0; color: var(--text); white-space: pre-line; overflow-wrap: anywhere; }  /* all of it: the server keeps it short */
+.banner p { margin: 3px 0 0; color: var(--text); white-space: pre-line; overflow-wrap: anywhere; }  /* all of it: the server keeps it short */
 .banner p:empty { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .banner, .banner.out { transition: none; }
