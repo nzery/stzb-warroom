@@ -1,27 +1,30 @@
 /* The top-of-screen banners, laid out and moving like an iPhone's. */
 :root {
-  --card: rgba(252, 253, 255, .98); --title: #18253d; --text: #394961; --when: #63738b;
-  --shadow: 0 5px 16px rgba(12, 23, 42, .22), inset 0 0 0 1px #8093ae33;
+  --card: rgba(255, 255, 255, .97); --title: #151922; --text: #475266; --when: #848e9f;
+  --shadow: 0 8px 24px rgba(15, 23, 42, .16), 0 1px 3px rgba(15, 23, 42, .08), inset 0 0 0 1px rgba(15, 23, 42, .08);
 }
 @media (prefers-color-scheme: dark) {
-  :root { --card: rgba(28, 41, 43, .98); --title: #f1f5f4; --text: #d5e0df; --when: #b4c6c6; }
+  :root {
+    --card: rgba(23, 33, 34, .97); --title: #edf2f1; --text: #b8c8c8; --when: #7e9292;
+    --shadow: 0 10px 28px rgba(0, 0, 0, .44), inset 0 0 0 1px rgba(237, 242, 241, .1);
+  }
 }
 html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
-body { font: 14px/1.32 -apple-system, "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; user-select: none; -webkit-user-select: none; }
+body { font: 13.5px/1.38 -apple-system, "PingFang SC", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; user-select: none; -webkit-user-select: none; }
 .banners { display: flex; flex-direction: column; gap: 8px; padding: 8px 16px 24px; }
 .banner {
-  display: flex; gap: 11px; padding: 11px 14px; border-radius: 15px; background: var(--card); box-shadow: var(--shadow);
+  display: flex; align-items: flex-start; gap: 11px; padding: 11px 14px; border-radius: 14px; background: var(--card); box-shadow: var(--shadow);
   cursor: pointer; touch-action: none; transform: translateY(-140%); opacity: 0;
   transition: transform .42s cubic-bezier(.32, .72, 0, 1), opacity .18s ease-out;
 }
 .banner.in { transform: translateY(var(--drag, 0)); opacity: 1; }
 .banner.dragging { transition: none; }
 .banner.out { transform: translateY(-140%); opacity: 0; transition-duration: .28s, .28s; transition-timing-function: ease-in; }
-.banner img { flex: none; width: 38px; height: 38px; border-radius: 9px; margin-top: 1px; }
+.banner img { flex: none; width: 36px; height: 36px; border-radius: 9px; margin-top: 1px; }
 .banner .text { flex: 1; min-width: 0; }
 .banner .head { display: flex; align-items: baseline; gap: 8px; }
-.banner b { flex: 1; min-width: 0; color: var(--title); font-weight: 600; overflow-wrap: anywhere; }
-.banner time { flex: none; color: var(--when); font-size: 12px; }
+.banner b { flex: 1; min-width: 0; color: var(--title); font-weight: 650; overflow-wrap: anywhere; }
+.banner time { flex: none; color: var(--when); font-size: 11.5px; }
 .banner p { margin: 3px 0 0; color: var(--text); white-space: pre-line; overflow-wrap: anywhere; }  /* all of it: the server keeps it short */
 .banner p:empty { display: none; }
 @media (prefers-reduced-motion: reduce) {
