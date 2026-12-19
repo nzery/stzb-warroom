@@ -101,7 +101,7 @@ function expireCountdownText(expiresAt) {
   const dur = h > 0 ? `${h} 小时${m ? ` ${m} 分钟` : ''}` : m > 0 ? `${m} 分钟` : '不到 1 分钟';
   return `未登录游戏将在 ${dur} 后自动失效，倒计时结束后即可删除`;
 }
-const LOGIN_STEPS = '保持助手开启，在这台电脑上登录《率土之滨》。已在游戏里，请退出游戏再登录一次。';
+const LOGIN_STEPS = '保持助手开启，首次绑定请登录 S2 及以上正式赛季角色。已在游戏里，请彻底退出再登录一次。';
 const SHARING = '同赛季的成员能看到你上传的战报，敌情通知仅自己可见。';
 const hasRole = (a) => a.state === 'ok' && Boolean(a.role);
 const canNotify = (a) => hasRole(a) && a.features?.notices !== false;
@@ -811,6 +811,7 @@ function tickCountdowns() {
     if (el.textContent !== label) el.textContent = label;
     el.classList.toggle('soon', Number(el.dataset.at) - gameNow() < 60);
   }
+  if (S.data && (MINI || S.page === 'notices')) renderTapFeedback(S.data);
   if (S.page === 'notices' && gameNow() >= S.nextFlip) renderNotices();  // a raid landed: the order changes
 }
 setInterval(tickCountdowns, 1000);
@@ -864,13 +865,22 @@ function setupGuide(d, notices = false) {
     if (d.notice_prefs?.values?.garrison === false && !d.notice_prefs.error) {
       return guideCard({ icon: 'bell', title: '暂无通知', desc: '“点开地块时提醒”已关闭。', actions: goButton('prefs', '查看提醒设置') });
     }
+    const active = tokens.filter(showLocal);
+    if (active.every(a => a.stream === false)) return guideCard({ icon: 'refresh', title: '通知连接中断',
+      desc: '正在重新连接。若持续收不到通知，请检查网络和账号状态。', actions: goButton('diagnostics', '查看诊断') });
+    if (active.some(a => a.uploaded_game && a.stream === true)) return guideCard({ icon: 'bell',
+      title: '游戏数据已上传，通知已连接', desc: '在游戏里点开有敌军的地块或要塞试试，结果会显示在这里。' }, noticeHelp(d));
+    if (active.some(a => a.uploaded_game && a.stream == null)) return guideCard({ icon: 'clock',
+      title: '游戏数据已上传，正在连接通知', desc: '连接后，在游戏里点开有敌军的地块或要塞。' });
+    if (active.some(a => a.role?.id && !a.uploaded_game)) return guideCard({ icon: 'play',
+      title: '角色已绑定，等待游戏数据', desc: d.stats?.connections ? '请在游戏里点开地块试试。仍没反应时，请退出游戏再登录。' : '请在这台电脑上进入游戏，已在游戏里请退出再登录。' }, noticeHelp(d));
     const desc = d.stats?.connections === 0 ? '进入游戏后，符合提醒设置的敌情会显示在这里。'
       : '在游戏里点开有敌军的地块或要塞，符合提醒设置的敌情会显示在这里。';
     return guideCard({ icon: 'bell', title: '暂无通知', desc }, noticeHelp(d));
   }
   const issue = tokens.find((a) => a.state === 'problem' || a.state === 'pending' && !isNeedLogin(a));
   if (issue) return guideCard({ icon: 'user', title: issue.problem?.title || accountState(issue)[0],
-    desc: '请到“账号”页查看详情，无需重复加入。', actions: accountButton() });
+    desc: issue.pending?.text || '请到“账号”页查看详情，无需重复加入。', actions: accountButton() });
   if (tokens.some(isNeedLogin)) {
     return guideCard({ icon: 'play', title: '登录游戏，绑定角色', desc: LOGIN_STEPS, actions: accountButton() },
       notices ? noticeHelp(d) : '');
@@ -914,9 +924,34 @@ function filterNotices(filter) {
 
 // A sequence identifies an immutable notice. Rebuild its rows only for new
 // content or a change in the view, including recalls and timed arrivals.
+function renderTapFeedback(d) {
+  const box = $('tap-feedback');
+  const active = (d.tokens || []).filter(showLocal);
+  const tap = active.filter(a => a.tap && Date.now() / 1000 - a.tap.at < 12)
+    .sort((a, b) => b.tap.at - a.tap.at)[0];
+  let text = '', warn = false;
+  if (d.capture?.state === 'running' && active.length && !d.relogin?.messages?.length) {
+    if (d.capture.retrying || d.capture.lost || d.phone?.blind) {
+      if (MINI) { text = captureView(d).title; warn = true; }
+    } else {
+      if (tap) text = (active.length > 1 ? `${accountDisplay(tap)} · ` : '') + tap.tap.text;
+      const offline = tap?.stream === false ? tap : active.find(a => a.stream === false);
+      if (offline && (tap || MINI || visibleNotices().length || active.length > 1)) {
+        const who = active.length > 1 ? `${accountDisplay(offline)} ` : '';
+        text += `${text ? '；' : ''}${who}通知连接中断，正在重连`;
+        warn = true;
+      }
+    }
+  }
+  if (box.textContent !== text) box.textContent = text;
+  box.className = warn ? 'banner warn' : 'banner info';
+  box.hidden = !text;
+}
+
 let noticeDrawn = null;
 function renderNotices(visible, gone = withdrawnArmies()) {
   visible ??= visibleNotices(gone);
+  if (S.data) renderTapFeedback(S.data);
   if (!visible.length && S.filter !== 'all') filterNotices('all');
   const list = visible.filter((n) => S.filter === 'all' || n.level === S.filter).reverse();
   const showTools = visible.length || S.data?.tokens?.some(showLocal);

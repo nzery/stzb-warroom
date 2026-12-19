@@ -369,6 +369,8 @@ class Uploader:
         # approved and joined again).
         self.on_relogin = None
         self.on_role = None
+        self.on_activity = None
+        self.approved = threading.Event()
         # Called with how far the game's clock is ahead of this computer's (seconds) at each of the
         # game's time syncs, on the capture thread.
         self.on_clock = None
@@ -627,6 +629,12 @@ class Uploader:
         # After a stalled or broken try the next batch is half as large, down to SMALLEST_BATCH
         # halvings: what did not get through on a poor line is not sent again whole.
         shrink = min(self.failures, SMALLEST_BATCH)
+        if self.approved.is_set():
+            self.approved.clear()
+            # Only this thread owns waiting. Try held streams once; the server
+            # still decides for each stream and can defer it again.
+            for entry in self.waiting.values():
+                entry[0] = 0
         skip = self._waiting_streams(now)
         if respect_batch:
             urgent_snap, held_snap, unready = self._batch_state(now, skip)
@@ -716,6 +724,8 @@ class Uploader:
                 wait = min(WAIT_MAX, self.waiting[stream_id][1] * 2) if stream_id in self.waiting else WAIT_FIRST
                 if stream_id not in self.waiting:
                     self.log(event="stream_waiting", reason=_error(exc))
+                    if self.on_role:
+                        self.on_role()
                 self.waiting[stream_id] = [time.monotonic() + wait, wait]
                 return True
             if exc.code not in (400, 409):
@@ -749,6 +759,8 @@ class Uploader:
         self.told = bool(self.failures or self.unanswered)  # the one going on too
         self.waiting.pop(stream_id, None)
         self.uploaded, self.uploaded_at = self.queue.totals()
+        if self.on_activity and isinstance(result.get("activity"), dict):
+            self.on_activity(result["activity"])
         if type(result.get("role")) is int:
             new = self.roles.get(stream_id) != result["role"]
             self.roles[stream_id] = result["role"]

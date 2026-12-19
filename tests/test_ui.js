@@ -779,6 +779,15 @@ async function main() {
   assert.ok(!emptyReadyHtml.includes('guide-faq') && !emptyReadyHtml.includes('已经就绪'));
   assert.equal(emptyReadyHtml.includes('data-goto="phone"'), false, 'empty notice card must not show phone setup button');
   assert.equal(emptyReadyHtml.includes('data-goto="prefs"'), false, 'empty notice card must not show prefs button');
+  vm.runInContext(`S.data.capture = {state:'running'}; S.data.tokens = [{state:'ok', role:{id:7},
+    uploaded_game:true, stream:true, tap:{text:'已收到点地，暂无新结果', at:Date.now()/1000}}]; renderNotices()`, context);
+  const tapBox = nodes.get('tap-feedback');
+  assert.ok(!tapBox.hidden && tapBox.textContent.includes('暂无新结果'));
+  assert.ok(nodes.get('notice-list').innerHTML.includes('游戏数据已上传，通知已连接'));
+  vm.runInContext(`S.data.tokens[0].stream = false; renderNotices()`, context);
+  assert.ok(tapBox.textContent.includes('通知连接中断'));
+  vm.runInContext(`S.data.tokens[0].tap.at -= 30; S.data.tokens[0].stream = true; renderNotices()`, context);
+  assert.ok(tapBox.hidden);
   // 群聊: 复制群聊地址 generates a link and copies it without requiring phone push.
   assert.ok(html.includes('id="chat-web-logout"') && html.includes('>复制群聊地址</button>'));
   const chatLinkCopied = [];

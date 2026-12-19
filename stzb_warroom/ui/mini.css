@@ -28,3 +28,7 @@ body.mini .notice .body.view .vtable tr.detail td { max-width: none; padding: 3p
   white-space: pre-line; overflow-wrap: anywhere; max-height: 22vh; overflow-y: auto; }
 body.mini .relogin-detail { margin: 4px 8px; padding: 5px 8px; max-height: 30vh; font-size: 12px; }
 #m-relogin[hidden], .relogin-detail[hidden] { display: none; }
+
+#tap-feedback[hidden] { display: none; }
+#tap-feedback { position: sticky; top: 0; z-index: 1; overflow-wrap: anywhere; }
+body.mini #tap-feedback { padding: 4px 8px; font-size: 12px; }

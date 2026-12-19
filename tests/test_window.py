@@ -342,6 +342,50 @@ class AppTests(unittest.TestCase):
             self.assertEqual([c.args[1] for c in asked.call_args_list if c.args[0] == "/v1/client/status"].count(BAD), 3)
         self.assertEqual(app.accounts[BAD]["state"], "invalid")
 
+    def test_approved_device_wakes_held_uploads(self):
+        app = self.app(saved=GOOD)
+        app.accounts[GOOD] = {"state":"pending", "pending":{"refresh_seconds":15}}
+        self.assertEqual(app._account_interval(GOOD), 15)
+        u = unittest.mock.Mock()
+        app.session = {"stop": threading.Event(), "uploader": u}
+        app.check_accounts()
+        u.approved.set.assert_called_once()
+        u.queued.set.assert_called_once()
+        self.assertGreater(app._account_interval(GOOD), 15)
+
+    def test_activity_is_scoped_and_receipts_exclude_muted_expired_and_hidden(self):
+        app = self.app(saved=GOOD)
+        app.check_accounts()
+        session = app.session = {"stop": threading.Event(), "uploader": None}
+        app.on_activity(session, {"role": 99, "tap": "别的账号"})
+        self.assertNotIn("tap", app._account(GOOD))
+        app.on_activity(session, {"role": 7, "tap": "暂无新结果"})
+        app.on_stream(session, GOOD, 7, False)
+        self.assertFalse(app._account(GOOD)["stream"])
+        self.assertEqual(app._account(GOOD)["tap"]["text"], "暂无新结果")
+        self.assertFalse(app.notices or app.banners)
+        app.on_stream(session, GOOD, 7, True)
+        app.on_notice({"category":"incoming", "expires": time.time()-5}, token=GOOD)
+        app.on_notice({"category":"garrison", "hidden":True}, token=GOOD)
+        app.on_notice({"category":"sync"}, token=GOOD)
+        with unittest.mock.patch.object(app, "local_notify_enabled", return_value=False):
+            app.on_notice({"category":"garrison"}, token=GOOD)
+            self.assertNotIn("tap", app._account(GOOD))
+        self.assertEqual(app.progress[GOOD], [1,0])
+        app.on_notice({"category":"garrison"}, token=GOOD)
+        paths = []
+        original = self.server.json
+        def reply(path, *args, **kwargs):
+            paths.append(path)
+            return dict(original(path,*args,**kwargs), progress_ok=True)
+        with unittest.mock.patch.object(self.server, "json", side_effect=reply):
+            app.check_accounts()
+            app.check_accounts()
+        self.assertEqual([p for p in paths if "progress" in p], ["/v1/client/status?progress=both"])
+        self.assertTrue(app._account(GOOD)["stream"])
+        app.session = None
+        self.assertNotIn("tap", app._account(GOOD))
+
     def test_accounts_show_what_the_server_says_and_never_a_whole_token(self):
         app = self.app(saved=f"{GOOD},{BAD},{NEW},{TAKEN}")
         app.check_accounts()

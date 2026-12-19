@@ -108,11 +108,12 @@ class Follower:
     """
 
     def __init__(self, server, token, path, color=False, show=None, warn=say, ready=None, role=None,
-                 seed=None, on_disabled=None, on_refresh=None):
+                 seed=None, on_disabled=None, on_refresh=None, on_stream=None):
         self.server, self.token, self.path, self.color = server, token, Path(path), color
         self.show, self.warn, self.ready, self.role = show or self.print, warn, ready, role
         self.on_disabled = on_disabled
         self.on_refresh = on_refresh
+        self.on_stream = on_stream
         self.problem = None  # the last problem reported, until the stream opens again
         self.rejected = False  # the token was refused (401)
         value = {}
@@ -127,6 +128,7 @@ class Follower:
         if not isinstance(value, dict):
             value = {}
         self.epoch, self.after = value.get("epoch"), value.get("after")
+        self.first = not value and not self.path.exists()
 
     def print(self, notice):
         if notice.get("hidden"):  # a recall: only the window uses what it names
@@ -145,6 +147,10 @@ class Follower:
         if self.after is None:
             latest = self.server.json("/v1/state/events?" + urlencode({"after": "latest", **role}), self.token)
             self.epoch, self.after = latest.get("event_epoch"), int(latest.get("next_id") or 0)
+            recent = latest.get("recent_after")
+            if self.first and type(recent) is int and 0 <= recent < self.after:
+                self.after = recent
+            self.first = False
             self.save()
         query = urlencode({"after": self.after, "notify": 1, **({"epoch": self.epoch} if self.epoch else {}), **role})
         with self.server.open("/v1/state/stream?" + query, self.token, timeout=STREAM_TIMEOUT) as stream:
@@ -155,6 +161,8 @@ class Follower:
                     raise ValueError("missing notification cursor")
                 if kind == "ready":
                     self.epoch = data.get("event_epoch")
+                    if self.on_stream and not stop.is_set():
+                        self.on_stream(self.token, self.role, True)
                     if self.problem:  # the problem's line would otherwise stay the last word
                         self.warn("notifications resumed")
                         self.problem = None
@@ -238,6 +246,9 @@ class Follower:
                 if summary != self.problem:
                     self.warn(f"notifications interrupted: {summary}")
                     self.problem = summary
+            finally:
+                if self.on_stream and not stop.is_set():
+                    self.on_stream(self.token, self.role, False)
             stop.wait(jittered(delay))
 
 

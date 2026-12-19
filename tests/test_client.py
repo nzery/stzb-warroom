@@ -212,6 +212,19 @@ class UploadTests(unittest.TestCase):
             self.assertTrue(uploader.upload_once())
         self.assertEqual(named, [1])
 
+    def test_upload_activity_requires_a_valid_ack(self):
+        data = {"role": 7, "tap": "已收到点地"}
+        u = self.uploader(lambda body: dict(accept()(body), cursor=0, activity=data),
+                          lambda body: dict(accept()(body), activity=data))
+        heard = []
+        u.on_activity = heard.append
+        self.feed(u, (server_frame(9, [1]), False))
+        with self.assertRaises(ValueError):
+            u.upload_once()
+        self.assertEqual(heard, [])
+        self.assertTrue(u.upload_once())
+        self.assertEqual(heard, [data])
+
     def test_upload_ack_passes_login_warnings_without_an_extra_request(self):
         states = [{"owner": "a", "revision": 1, "short": "需重登", "messages": ["请重新登录游戏"]}]
         uploader = self.uploader(lambda body: dict(accept(role=7)(body), relogin=states))
@@ -635,7 +648,7 @@ class UploadTests(unittest.TestCase):
         self.assertTrue(uploader.upload_once())
         self.assertEqual(uploader.server.requests[1][2]["stream_id"], other)
         self.assertFalse(uploader.upload_once())  # only the held-back stream is left, not yet due
-        uploader.waiting[waiting][0] = 0
+        uploader.approved.set()
         self.assertTrue(uploader.upload_once())
         self.assertEqual(uploader.server.requests[2][2]["stream_id"], waiting)
         self.assertIsNone(self.queue.batch())
@@ -1164,6 +1177,26 @@ class NotifyTests(unittest.TestCase):
         stop.wait = lambda delay: waits.append(delay) or stop.is_set()
         follow_prompts(server, "t", stop, show=lambda text, ask: "1234" if ask else None)
         self.assertEqual(waits, [2, PROMPT_EVERY, PROMPT_EVERY])
+
+    def test_first_subscription_can_catch_up_but_reset_cannot_replay(self):
+        with tempfile.TemporaryDirectory() as folder:
+            paths, shown, states = [], [], []
+            class Server:
+                def json(self, path, token):
+                    return {"event_epoch": "epoch", "next_id": 8, "recent_after": 7}
+                def open(self, path, token, timeout):
+                    paths.append(path)
+                    return io.BytesIO(b'event: ready\ndata: {"event_epoch":"epoch"}\n\n'
+                                      b'event: notify\nid: 8\ndata: {"title":"test"}\n\n')
+            f = Follower(Server(), "t", Path(folder)/"cursor", role=7, show=shown.append,
+                         on_stream=lambda _, role, ready: states.append((role, ready)))
+            f.follow_once(threading.Event())
+            self.assertEqual(states, [(7, True)])
+            self.assertEqual(shown, [{"title":"test"}])
+            self.assertIn("after=7", paths[0])
+            f.after = f.epoch = None
+            f.follow_once(threading.Event())
+            self.assertIn("after=8", paths[1])
 
     def test_sse_refresh_event_invokes_callback(self):
         with tempfile.TemporaryDirectory() as tmp:

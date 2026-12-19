@@ -149,6 +149,7 @@ class App:
         # How far the game's clock is ahead of this computer's, from the game's time sync
         # (upload.SYNC_SERVER_TIME), and when it last came; 0 and None before one.
         self.clock_offset, self.clock_synced = 0.0, None
+        self.progress = {}  # token -> observed and reported milestones, this launch only
         self.accounts = {}  # token -> what /v1/client/status said, or why it could not
         self.capture = {"state": "stopped", "error": None, "hint": None, "since": None, "dumpcap": None, "backend": None}
         # Battle reports uploaded from this computer, all launches together (2026-11-13 user), and when
@@ -309,6 +310,21 @@ class App:
         value["token"] = mask(token)
         value["removable"] = self.removable(token)
         value["local_notify"] = self.local_notify_enabled(token)
+        if self.session and value.get("state") == "ok":
+            roles = self._role_ids(value)
+            seen = self.session.get("activity", {})
+            latest = max((seen[r] for r in roles if r in seen), default=None)
+            if latest:
+                value["uploaded_game"] = True
+            if value["local_notify"] and self._status_notices_enabled(value):
+                streams = self.session.get("streams", {})
+                if latest:
+                    at, label, role = latest
+                    if label and time.monotonic() - at < 12:
+                        value["tap"] = {"text": label, "at": time.time() - (time.monotonic() - at), "role": role}
+                    value["stream"] = streams.get((token, role))
+                elif roles:
+                    value["stream"] = streams.get((token, roles[0]))
         return value
 
     @staticmethod
@@ -645,6 +661,7 @@ class App:
                 return
             self.tokens.remove(token)
             self.accounts.pop(token, None)
+            self.progress.pop(token, None)
             self._phone_rejected.discard(token)
             self._phone_links.pop(token, None)
             self.hints.pop(token, None)
@@ -740,17 +757,70 @@ class App:
             raise ValueError("账号已变化，请重新选择")
         return {"time": stamp}
 
-    def check_accounts(self, asked=False):
+    @staticmethod
+    def _role_ids(account):
+        roles = account.get("roles")
+        return [r["id"] for r in [account.get("role"), *(roles if isinstance(roles, list) else [])]
+                if isinstance(r, dict) and type(r.get("id")) is int]
+
+    def _milestone(self, token, bit):
+        # Under self.lock. No coordinates, notice contents or role IDs in the receipt.
+        done = self.progress.setdefault(token, [0, 0])
+        if not done[0] & bit:
+            done[0] |= bit
+            self.poke.set()
+
+    def on_activity(self, session, activity):
+        role, label = activity.get("role"), activity.get("tap")
+        if type(role) is not int or role <= 0:
+            return
+        with self.lock:
+            if session is not self.session or session["stop"].is_set():
+                return
+            seen = session.setdefault("activity", {})
+            if role not in seen and len(seen) >= 128:
+                del seen[min(seen, key=lambda r: seen[r][0])]
+            seen[role] = (time.monotonic(), self._redact_server(label[:96]) if isinstance(label, str) else "", role)
+            for token, account in self.accounts.items():
+                if account.get("state") == "ok" and role in self._role_ids(account):
+                    self._milestone(token, 1)
+        self.touch()
+
+    def on_stream(self, session, token, role, ready):
+        with self.lock:
+            if session is not self.session or session["stop"].is_set() or token not in self.tokens:
+                return
+            streams = session.setdefault("streams", {})
+            if len(streams) >= 128 and (token, role) not in streams:
+                streams.pop(next(iter(streams)))
+            streams[token, role] = ready
+        self.touch()
+
+    def check_accounts(self, asked=False, *, due=None):
         newly_ok = phone_changed = False
         restored_tokens = []
         for token in list(self.tokens):
+            if due is not None and token not in due:
+                continue
             known = self.accounts.get(token) or {}
             # A rejected token stays rejected until the player acts (asked) or a long while passed.
             if (not asked and known.get("state") == "invalid"
                     and time.monotonic() - known.get("checked", 0) < INVALID_EVERY):
                 continue
             try:
-                value = self.server.json("/v1/client/status", token, timeout=20)
+                with self.lock:
+                    observed, sent = self.progress.get(token, (0, 0))
+                pending = observed & ~sent
+                path = "/v1/client/status"
+                if pending:
+                    path += "?progress=" + {1: "upload", 2: "notice", 3: "both"}[pending]
+                try:
+                    value = self.server.json(path, token, timeout=20)
+                except HTTPError as exc:
+                    if not pending or exc.code != 404:
+                        raise
+                    exc.close()
+                    value = self.server.json("/v1/client/status", token, timeout=20)
                 if not isinstance(value, dict) or not isinstance(value.get("approved"), bool):
                     raise ValueError("invalid account status")
                 # A problem the server names comes first (a role another token holds, another
@@ -783,6 +853,16 @@ class App:
                     elif value["state"] != "offline":
                         self._phone_rejected.discard(token)
                     phone_changed |= was_rejected != (token in self._phone_rejected)
+                    if value.get("state") == "ok":
+                        if pending and value.pop("progress_ok", False) and token in self.progress:
+                            self.progress[token][1] |= pending
+                        if self.session:
+                            if any(r in self.session.get("activity", {}) for r in self._role_ids(value)):
+                                self._milestone(token, 1)
+                            uploader = self.session.get("uploader")
+                            if known.get("state") == "pending" and uploader and hasattr(uploader, "approved"):
+                                uploader.approved.set()
+                                uploader.queued.set()
                     self.accounts[token] = value
         if restored_tokens:
             for token in restored_tokens:
@@ -1341,6 +1421,9 @@ class App:
         with self.lock:
             self.seq += 1
             self.notices.append(dict(notice, seq=self.seq, time=notice.get("time") or self.now()))
+            if (token in self.tokens and not notice.get("hidden") and
+                    notice.get("category") in ("incoming", "garrison")):
+                self._milestone(token, 2)
             if isinstance(notice.get("banner"), dict):
                 self._add_banner(notice["banner"], notice.get("expires"))
         self.touch()
@@ -1561,6 +1644,7 @@ class App:
         notify.start(self.server, session["tokens"], self.state_dir, stop, prompt_for=self.prompt_for,
                      ready_for=self.notify_ready, roles_for=self.notify_roles, show_for=self.notice_for,
                      on_relogin=lambda states: self.on_relogin(session, states),
+                     on_stream=lambda t, r, ready: self.on_stream(session, t, r, ready),
                      on_disabled=self.poke.set,
                      on_refresh=self._on_sse_refresh,
                      prompt_wake=self._prompt_wake,
@@ -1573,6 +1657,7 @@ class App:
         def started(uploader):
             uploader.on_role = self.poke.set  # check_accounts now, not at the next minute
             uploader.on_clock = self.on_clock
+            uploader.on_activity = lambda value: self.on_activity(session, value)
             uploader.on_relogin = lambda states: self.on_relogin(session, states)
             with self.lock:
                 session["uploader"] = uploader
@@ -2021,26 +2106,32 @@ class App:
         if kind in ("phone", "all"):
             self._wake_exits()
 
-    def _accounts_need_fast_check(self):
-        with self.lock:
-            for token in self.tokens:
-                state = (self.accounts.get(token) or {}).get("state")
-                if state in (None, "pending", "no_role", "offline"):
-                    return True
-        return False
+    def _account_interval(self, token):
+        account = self.accounts.get(token) or {}
+        if account.get("state") == "pending":
+            pending = account.get("pending")
+            delay = pending.get("refresh_seconds") if isinstance(pending, dict) else None
+            if type(delay) is int:
+                return max(15, min(ACCOUNT_RETRY_EVERY, delay))
+        if account.get("state") in (None, "pending", "no_role", "offline"):
+            return ACCOUNT_RETRY_EVERY
+        return ACCOUNT_EVERY
 
     def run_background(self):
-        """Look at the accounts and the release now and then, until quit."""
-        last_accounts = 0
+        """A pending computer should not speed up polling of all the other accounts."""
+        checked = {}
         next_update = 0
         while not self.quit.is_set():
             now = time.monotonic()
-            interval = ACCOUNT_RETRY_EVERY if self._accounts_need_fast_check() else ACCOUNT_EVERY
-            if self.poke.is_set() or now - last_accounts >= interval:
-                asked = self.poke.is_set()
+            asked = self.poke.is_set()
+            if asked:
                 self.poke.clear()
-                last_accounts = now
-                self.check_accounts(asked)
+            with self.lock:
+                due = {t for t in self.tokens if asked or t not in checked
+                       or now - checked[t] >= self._account_interval(t)}
+                checked = {t: now if t in due else checked[t] for t in self.tokens}
+            if due:
+                self.check_accounts(asked, due=due)
             if self.outdated_at is not None and self._update_outdated():
                 return
             if now >= next_update:
