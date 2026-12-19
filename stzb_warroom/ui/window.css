@@ -18,6 +18,8 @@
 .account-head .who b { flex-wrap: wrap; }
 .notice-list, .mini-list, .account-list { grid-template-columns: minmax(0, 1fr); }
 .notice .title { overflow-wrap: anywhere; }
+#tap-feedback { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; color: var(--gold);
+  font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .toolbar-right { margin-left: auto; gap: 10px; }
 .toast { max-width: min(420px, 85vw); max-height: 30vh; overflow: auto; }
 .guide-card { max-width: 620px; margin: 12px auto; }
@@ -151,7 +153,6 @@
   .phone-step-body { gap: 16px; }
   .notice .body.view .vtable :is(th, td) { padding-inline: 5px; }
   .toolbar { gap: 8px; }
-  #filters .chip { padding-inline: 9px; }
   .phone-guide-bar { gap: 6px; }
   .phone-guide-bar .btn { padding: 4px 8px; }
   .phone-guide-bar .muted { font-size: 11px; }

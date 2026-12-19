@@ -21,6 +21,8 @@ const nodes = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map((match) => {
   }];
 }));
 assert.equal(nodes.has('quit'), false);
+assert.equal(nodes.has('filters'), false);
+assert.match(html, /id="notice-tools">\s*<span id="tap-feedback"[^>]*><\/span>\s*<div class="toolbar-right">/);
 let resolveFetch;
 let requests = 0;
 const docListeners = new Map();
@@ -251,7 +253,7 @@ async function main() {
   vm.runInContext(`S.page = 'phone'; S.phoneOs = 'iphone'; S.phoneStep = { iphone: 4 }; S.phone.key = null; renderPhone(S.data);`, context);
   assert.ok(nodes.get('phone-box').innerHTML.includes('还没有扫码开通手机线路'));
   // onboarding cards on notices page when empty: no tokens -> starting/UAC -> UAC error -> need login -> ready
-  vm.runInContext(`const savedTokens = S.data.tokens; S.page = 'notices'; S.notices = []; S.filter = 'all'; S.data.tokens = []; S.data.hints = [];
+  vm.runInContext(`const savedTokens = S.data.tokens; S.page = 'notices'; S.notices = []; S.data.tokens = []; S.data.hints = [];
     S.data.settings = { capture_mode: 'pktmon' }; S.data.capture = { state: 'stopped' };
     renderBanners(S.data); renderNotices(); renderPrefs(S.data); renderPersonal('players');`, context);
   assert.ok(nodes.get('notice-list').innerHTML.includes('一键加入'));
@@ -440,6 +442,11 @@ async function main() {
       fetch: () => new Promise(() => {}),
     });
     vm.runInContext(fs.readFileSync(path.join(ui, 'app.js'), 'utf8'), miniCtx);
+    vm.runInContext(`renderTapFeedback({capture:{state:'running'}, tokens:[{state:'ok', role:'示例', stream:false,
+      tap:{text:'已收到点地', at:Date.now()/1000}}]})`, miniCtx);
+    assert.ok(nodes.get('tap-feedback').hidden);
+    assert.equal(nodes.get('tap-feedback').textContent, '');
+    assert.match(nodes.get('notice-connection').textContent, /正在重连/);
     const fireMini = (type, init = {}) => {
       let prevented = false;
       const event = { target: null, preventDefault() { prevented = true; }, ...init };
@@ -502,7 +509,7 @@ async function main() {
   assert.deepEqual([...kept], [2, 3, 4]);
   // the place tapped last stays above all, whichever account tapped it (2026-10-17 user)
   nodes.get('notice-list').dataset = {};
-  vm.runInContext(`colWidths = () => {}; S.hiddenBefore = 0; S.filter = 'all'`, context);
+  vm.runInContext(`colWidths = () => {}; S.hiddenBefore = 0`, context);
   vm.runInContext(`S.data = { tokens: [
     { state: 'ok', role: { id: 7, label: '角色甲 · 盟 · 1区' }, roles: [{ id: 7, name: '角色甲（1区）' }, { id: 9, name: '角色丙（2区）' }] },
     { state: 'ok', role: { id: 8, label: '角色乙 · 盟 · 1区' }, roles: [{ id: 8, name: '角色乙（1区）' }] },
@@ -769,7 +776,6 @@ async function main() {
   // The ready state keeps help collapsed, with no phone setup or settings wall.
   vm.runInContext(`
     S.notices = [];
-    S.filter = 'all';
     S.data.tokens = [{ key: 'k1', state: 'ok', role: '角色A', bark: { bound: false } }];
     renderNotices();
   `, context);
@@ -780,14 +786,23 @@ async function main() {
   assert.equal(emptyReadyHtml.includes('data-goto="phone"'), false, 'empty notice card must not show phone setup button');
   assert.equal(emptyReadyHtml.includes('data-goto="prefs"'), false, 'empty notice card must not show prefs button');
   vm.runInContext(`S.data.capture = {state:'running'}; S.data.tokens = [{state:'ok', role:{id:7},
-    uploaded_game:true, stream:true, tap:{text:'已收到点地，暂无新结果', at:Date.now()/1000}}]; renderNotices()`, context);
+    uploaded_game:true, stream:true, tap:{text:'已收到点地 土地 L7 (301,402)，暂无敌军信息', at:Date.now()/1000}}]; renderNotices()`, context);
   const tapBox = nodes.get('tap-feedback');
-  assert.ok(!tapBox.hidden && tapBox.textContent.includes('暂无新结果'));
+  assert.equal(tapBox.hidden, false);
+  assert.equal(tapBox.textContent, '已收到点地 土地 L7 (301,402)，暂无敌军信息');
   assert.ok(nodes.get('notice-list').innerHTML.includes('游戏数据已上传，通知已连接'));
+  vm.runInContext(`S.data.tokens[0].tap.text = '再次查看 土地 L7 (301,402)，暂无新敌情'; renderNotices()`, context);
+  assert.equal(tapBox.textContent, '再次查看 土地 L7 (301,402)，暂无新敌情');
   vm.runInContext(`S.data.tokens[0].stream = false; renderNotices()`, context);
-  assert.ok(tapBox.textContent.includes('通知连接中断'));
+  assert.match(nodes.get('notice-connection').textContent, /通知连接中断/);
+  assert.doesNotMatch(tapBox.textContent, /通知连接/);
+  vm.runInContext(`S.data.tokens.push({state:'ok', role:'示例乙', stream:true,
+    tap:{text:'已收到点地 北门要塞 (302,403)', at:Date.now()/1000 + 1}}); renderNotices()`, context);
+  assert.equal(tapBox.textContent, '已收到点地 北门要塞 (302,403)');
+  vm.runInContext(`S.data.tokens.pop()`, context);
   vm.runInContext(`S.data.tokens[0].tap.at -= 30; S.data.tokens[0].stream = true; renderNotices()`, context);
   assert.ok(tapBox.hidden);
+  assert.ok(nodes.get('notice-connection').hidden);
   // 群聊: 复制群聊地址 generates a link and copies it without requiring phone push.
   assert.ok(html.includes('id="chat-web-logout"') && html.includes('>复制群聊地址</button>'));
   const chatLinkCopied = [];

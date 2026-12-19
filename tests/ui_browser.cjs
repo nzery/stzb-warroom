@@ -222,15 +222,16 @@ async function check(browser, width, height, theme) {
     }
   }
   await nav('notices');
-  await sync({ ...ready, notices: [notice] });
+  const label = '再次查看 土地 L7 (301,402)，暂无新敌情';
+  await sync({ ...ready, notices: [notice], tokens: ready.tokens.map(a => ({ ...a, tap: { text: label, at: Date.now()/1000 } })) });
+  assert.equal(await text('#notice-tools #tap-feedback'), label);
   await shot('notice');
   await page.focus('tr.has-detail');
   await page.keyboard.press('Enter');
   assert.equal(await page.locator('tr.detail').count(), 1);
   await page.keyboard.press('Space');
   assert.equal(await page.locator('tr.detail').count(), 0);
-  await page.click('[data-filter="alarm"]');
-  await page.click('[data-filter-all]');
+  assert.equal(await page.locator('#filters').count(), 0);
   await page.waitForSelector('.notice');
   const card = await page.locator('.notice').elementHandle();
   await sync({ ...ready, notices: [notice] });
@@ -451,7 +452,9 @@ async function checkRecovery(browser) {
       await mini.sync(ready);
       await mini.shot('mini-empty');
       assert.equal(await mini.page.locator('.main').evaluate(el => el.clientWidth), 360);
-      await mini.sync({ ...ready, notices: [notice] });
+      await mini.sync({ ...ready, notices: [notice], tokens: ready.tokens.map(a => ({ ...a,
+        tap: { text: '已收到点地', at: Date.now()/1000 } })) });
+      assert.equal(await mini.page.locator('#tap-feedback').isVisible(), false);
       await mini.shot('mini');
       assert.deepEqual(mini.fixture.errors, []);
       await mini.page.close();

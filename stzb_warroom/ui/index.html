@@ -83,21 +83,16 @@
 
     <section class="page active" id="page-notices">
       <div class="toolbar hidden" id="notice-tools">
-        <div class="chips" id="filters" role="group" aria-label="按通知类型筛选">
-          <button class="chip active" data-filter="all">全部</button>
-          <button class="chip" data-filter="alarm">紧急</button>
-          <button class="chip" data-filter="warn">提醒</button>
-          <button class="chip" data-filter="info">消息</button>
-        </div>
+        <span id="tap-feedback" role="status" hidden></span>
         <div class="toolbar-right">
           <label class="check"><input type="checkbox" id="opt-sound"><span>紧急通知响铃</span></label>
           <label class="check" id="desktop-toggle"><input type="checkbox" id="opt-desktop"><span>桌面弹窗</span></label>
           <button class="btn ghost small hidden" id="test-desktop">测试弹窗</button>
-          <button class="btn ghost small" id="clear-notices" title="清空所有分类中已有的通知，不影响接收新通知">清空列表</button>
+          <button class="btn ghost small" id="clear-notices" title="清空已有的通知，不影响接收新通知">清空列表</button>
           <button class="btn primary small hidden" id="open-mini" title="只放通知的小窗口，一直在游戏上面；拖动、拉大小和普通窗口一样">置顶小窗</button>
         </div>
       </div>
-      <div id="tap-feedback" class="banner info" role="status" hidden></div>
+      <div id="notice-connection" class="banner warn" role="status" hidden></div>
       <div id="notice-list" class="notice-list"><div class="empty">正在读取通知…</div></div>
     </section>
 

@@ -108,7 +108,7 @@ const canNotify = (a) => hasRole(a) && a.features?.notices !== false;
 const showLocal = (a) => canNotify(a) && a.local_notify !== false;
 
 const S = {
-  data: null, tapped: null, nextFlip: Infinity, page: 'notices', filter: 'all', notices: [], logs: [], n: 0, l: 0,
+  data: null, tapped: null, nextFlip: Infinity, page: 'notices', notices: [], logs: [], n: 0, l: 0,
   hiddenBefore: store.get('hiddenBefore', 0), dismissed: new Set(store.get('dismissed', [])),
   closeAt: {},  // banners closing by themselves: when (banner)
   seenNotices: store.get('seenNotices', 0), loaded: false, accountsKey: '', prefsKey: '', busy: new Set(),
@@ -826,8 +826,7 @@ function latestOfPlaces(notices) {
   return notices.filter((n) => !n.tapped || latest.get(`${n.role}:${n.tapped}`) === n.seq);
 }
 
-// Use the same visible set for the badge, the overview and the list. A filtered
-// view must not bring back an older report for a place or clear unseen types.
+// Use the same visible set for the badge, the overview and the list.
 function visibleNotices(gone = withdrawnArmies()) {
   return latestOfPlaces(S.notices.filter((n) => n.seq > S.hiddenBefore && !n.hidden && live(n) && !withdrawnAll(n, gone)))
     .filter((n) => !landedAll(n, gone));
@@ -897,7 +896,7 @@ function setupGuide(d, notices = false) {
   return guideCard({ icon: 'user', title: '暂无可用角色', desc: '请在“账号”页查看角色状态。', actions: accountButton() });
 }
 
-function noticesEmpty(visible = visibleNotices()) {
+function noticesEmpty() {
   if (!S.data) return '<div class="empty">正在读取通知…</div>';
   if (MINI) {
     const d = S.data;
@@ -908,58 +907,43 @@ function noticesEmpty(visible = visibleNotices()) {
       : d.tokens.some(canNotify) && !d.tokens.some(showLocal) ? '本机通知已关闭' : '暂无通知';
     return `<div class="empty">${esc(text)}</div>`;
   }
-  if (S.filter !== 'all' && visible.length) return guideCard({ icon: 'bell', title: '暂无这类通知',
-    actions: `<button class="link" type="button" data-filter-all="1">查看全部（${visible.length}）</button>` });
   return setupGuide(S.data, true);
 }
 
-function filterNotices(filter) {
-  S.filter = filter;
-  document.querySelectorAll('#filters [data-filter]').forEach((chip) => {
-    const active = chip.dataset.filter === filter;
-    chip.classList.toggle('active', active);
-    chip.setAttribute('aria-pressed', String(active));
-  });
+function renderTapFeedback(d) {
+  const active = (d.tokens || []).filter(showLocal);
+  let text = '', warning = '';
+  if (d.capture?.state === 'running' && active.length && !d.relogin?.messages?.length) {
+    if (d.capture.retrying || d.capture.lost || d.phone?.blind) {
+      if (MINI) warning = captureView(d).title;
+    } else {
+      const tap = !MINI && active.filter(a => a.tap && Date.now() / 1000 - a.tap.at < 12)
+        .sort((a, b) => b.tap.at - a.tap.at)[0];
+      if (tap) text = tap.tap.text;
+      const offline = tap?.stream === false ? tap : active.find(a => a.stream === false);
+      if (offline && (tap || MINI || active.length > 1 || visibleNotices().length)) {
+        const who = active.length > 1 ? `${accountDisplay(offline)} ` : '';
+        warning = `${who}通知连接中断，正在重连`;
+      }
+    }
+  }
+  for (const [box, value] of [[$('tap-feedback'), text], [$('notice-connection'), warning]]) {
+    if (box.textContent !== value) box.textContent = value;
+    box.hidden = !value;
+  }
 }
 
 // A sequence identifies an immutable notice. Rebuild its rows only for new
 // content or a change in the view, including recalls and timed arrivals.
-function renderTapFeedback(d) {
-  const box = $('tap-feedback');
-  const active = (d.tokens || []).filter(showLocal);
-  const tap = active.filter(a => a.tap && Date.now() / 1000 - a.tap.at < 12)
-    .sort((a, b) => b.tap.at - a.tap.at)[0];
-  let text = '', warn = false;
-  if (d.capture?.state === 'running' && active.length && !d.relogin?.messages?.length) {
-    if (d.capture.retrying || d.capture.lost || d.phone?.blind) {
-      if (MINI) { text = captureView(d).title; warn = true; }
-    } else {
-      if (tap) text = (active.length > 1 ? `${accountDisplay(tap)} · ` : '') + tap.tap.text;
-      const offline = tap?.stream === false ? tap : active.find(a => a.stream === false);
-      if (offline && (tap || MINI || visibleNotices().length || active.length > 1)) {
-        const who = active.length > 1 ? `${accountDisplay(offline)} ` : '';
-        text += `${text ? '；' : ''}${who}通知连接中断，正在重连`;
-        warn = true;
-      }
-    }
-  }
-  if (box.textContent !== text) box.textContent = text;
-  box.className = warn ? 'banner warn' : 'banner info';
-  box.hidden = !text;
-}
-
 let noticeDrawn = null;
 function renderNotices(visible, gone = withdrawnArmies()) {
   visible ??= visibleNotices(gone);
   if (S.data) renderTapFeedback(S.data);
-  if (!visible.length && S.filter !== 'all') filterNotices('all');
-  const list = visible.filter((n) => S.filter === 'all' || n.level === S.filter).reverse();
+  const list = [...visible].reverse();
   const showTools = visible.length || S.data?.tokens?.some(showLocal);
   $('notice-tools').classList.toggle('hidden', !showTools);
-  $('filters').classList.toggle('hidden', !visible.length);
   $('clear-notices').classList.toggle('hidden', !visible.length);
-  $('clear-notices').textContent = S.filter === 'all' ? '清空列表' : '清空全部分类';
-  const key = list.length ? JSON.stringify([list.map((n) => n.seq), [...gone], S.tapped, [...S.openRows], S.filter, S.clock]) : null;
+  const key = list.length ? JSON.stringify([list.map((n) => n.seq), [...gone], S.tapped, [...S.openRows], S.clock]) : null;
   if (key && key === noticeDrawn && gameNow() < S.nextFlip) {
     tickCountdowns();
     return;
@@ -984,7 +968,7 @@ function renderNotices(visible, gone = withdrawnArmies()) {
       + group('还没打到 · 先到的在上', coming.map(([n, at]) => card(n, at)))
       + ((pinned.length || coming.length) && rest.length ? '<div class="notice-group">其他通知</div>' : '')
       + rest.map((n) => card(n)).join('')
-    : noticesEmpty(visible);
+    : noticesEmpty();
   const root = $('notice-list');
   if (key || noticeDrawn || root.dataset.html !== html) {
     const helpOpen = root.querySelector?.('.notice-help')?.open;
@@ -995,7 +979,7 @@ function renderNotices(visible, gone = withdrawnArmies()) {
   }
   noticeDrawn = key;
   tickCountdowns();
-  if (S.notices.length && !MINI && S.filter === 'all') {
+  if (S.notices.length && !MINI) {
     S.seenNotices = S.notices[S.notices.length - 1].seq;
     store.set('seenNotices', S.seenNotices);
   }
@@ -2550,10 +2534,6 @@ document.addEventListener('click', async (event) => {
     input.focus();
     return;
   }
-  if (event.target.closest('[data-filter-all]')) {
-    filterNotices('all');
-    return renderNotices();
-  }
   const goto = event.target.closest('[data-goto]');
   if (goto) {
     if (goto.dataset.goto === 'phone' && goto.dataset.gotoRole) {
@@ -2718,14 +2698,7 @@ document.addEventListener('submit', async (event) => {
 });
 
 
-$('filters').addEventListener('click', (event) => {
-  const chip = event.target.closest('[data-filter]');
-  if (!chip) return;
-  filterNotices(chip.dataset.filter);
-  renderNotices();
-});
 $('clear-notices').addEventListener('click', () => {
-  if (S.filter !== 'all' && !confirm('要清空全部分类的通知吗？其他分类的通知也会从本机列表中移除。')) return;
   S.hiddenBefore = S.n;
   store.set('hiddenBefore', S.hiddenBefore);
   render();
