@@ -815,6 +815,59 @@ async function main() {
   vm.runInContext(`S.data.tokens[0].tap.at -= 30; S.data.tokens[0].stream = true; renderNotices()`, context);
   assert.ok(tapBox.hidden);
   assert.ok(nodes.get('notice-connection').hidden);
+  // Pinning regression: A pinned -> new tap without coordinates clears old pin; ordinary redraws,
+  // cross-device notices, and 12s tap expiry must not mis-clear or revive stale pins.
+  vm.runInContext(`{
+    const nowSec = Date.now() / 1000;
+    S.notices = [
+      { seq: 501, time: nowSec - 20, expires: nowSec + 600, role: 7, category: 'garrison', level: 'info', tag: '查看', title: '地块A', body: 'A队', tapped: '100' },
+      { seq: 502, time: nowSec - 10, expires: nowSec + 600, role: 7, category: 'garrison', level: 'info', tag: '查看', title: '地块C', body: 'C队', tapped: '300' },
+    ];
+    S.tapped = { role: 7, place: '100' };
+    S.tapSeen = null;
+    S.noticeTapped = false;
+    S.data.tokens = [{ state: 'ok', role: { id: 7 }, stream: true,
+      tap: { text: '已收到点地 地块A', at: nowSec, role: 7, stamp: 1001, place: '100' } }];
+    renderNotices();
+  }`, context);
+  const noticeTitles = () => [...nodes.get('notice-list').innerHTML.matchAll(/<div class="title">([^<]+)<\/div>/g)].map((m) => m[1]);
+  assert.deepEqual(noticeTitles(), ['地块A', '地块C'], 'place A should be pinned first');
+  assert.ok(nodes.get('notice-list').innerHTML.includes('刚点开'));
+  // Ordinary redraw without a new tap preserves A pinned.
+  vm.runInContext(`renderNotices()`, context);
+  assert.deepEqual(noticeTitles(), ['地块A', '地块C']);
+  // New tap B without coordinates clears old pin A so latest order resumes and A is no longer 刚点开.
+  vm.runInContext(`{
+    const nowSec = Date.now() / 1000;
+    S.data.tokens[0].tap = { text: '已收到点地 无坐标回执', at: nowSec, role: 7, stamp: 1002, place: null };
+    renderNotices();
+  }`, context);
+  assert.equal(vm.runInContext('S.tapped', context), null);
+  assert.deepEqual(noticeTitles(), ['地块C', '地块A']);
+  assert.ok(!nodes.get('notice-list').innerHTML.includes('刚点开'));
+  // Cross-device notice arrives for C while old no-place tap B is still within 12s: ordinary redraw must not clear C.
+  vm.runInContext(`
+    S.tapped = { role: 7, place: '300' };
+    renderNotices();
+  `, context);
+  assert.deepEqual({ ...vm.runInContext('S.tapped', context) }, { role: 7, place: '300' });
+  assert.ok(nodes.get('notice-list').innerHTML.includes('刚点开'));
+  // 12s tap banner expiry must not clear C's pin.
+  vm.runInContext(`
+    S.data.tokens[0].tap.at -= 30;
+    renderNotices();
+  `, context);
+  assert.deepEqual({ ...vm.runInContext('S.tapped', context) }, { role: 7, place: '300' });
+  assert.ok(nodes.get('notice-list').innerHTML.includes('刚点开'));
+  // Another cross-device tap without coordinates (different seq, no stamp) clears C's pin.
+  vm.runInContext(`{
+    const nowSec = Date.now() / 1000;
+    S.data.tokens[0].tap = { text: '再次查看 空地', at: nowSec, role: 7, stamp: 0, seq: 9, place: null };
+    renderNotices();
+  }`, context);
+  assert.equal(vm.runInContext('S.tapped', context), null);
+  assert.ok(!nodes.get('notice-list').innerHTML.includes('刚点开'));
+  vm.runInContext(`S.notices = [];`, context);
   // 群聊: 复制群聊地址 generates a link and copies it without requiring phone push.
   assert.ok(html.includes('id="chat-web-logout"') && html.includes('>复制群聊地址</button>'));
   const chatLinkCopied = [];

@@ -320,12 +320,14 @@ class App:
                 tap = self.session.get("taps", {}).get(token)
                 role = uploaded or (roles[0] if roles else None)
                 if tap and tap[1] in roles:
-                    at, role, label, stamp, place = tap
+                    at, role, label, stamp, place = tap[:5]
+                    wall = tap[5] if len(tap) > 5 else time.time() - (time.monotonic() - at)
+                    seq = tap[6] if len(tap) > 6 else 0
                     age = time.monotonic() - at
                     value["received_tap"] = True
                     if age < 12:
-                        value["tap"] = {"text": label, "at": time.time() - age, "role": role,
-                                        "stamp": stamp, "place": place}
+                        value["tap"] = {"text": label, "at": wall, "role": role,
+                                        "stamp": stamp, "place": place, **({"seq": seq} if seq else {})}
                 if role is not None:
                     value["stream"] = self.session.get("streams", {}).get((token, role))
         return value
@@ -810,7 +812,9 @@ class App:
                 place = activity.get("tapped")
                 if not isinstance(place, str) or not place.isascii() or not place.isdigit() or len(place) > 20:
                     place = None
-                taps[token] = (now, role, self._redact_server(label[:96]), stamp, place)
+                seq = session.get("tap_seq", 0) + 1
+                session["tap_seq"] = seq
+                taps[token] = (now, role, self._redact_server(label[:96]), stamp, place, time.time(), seq)
         self.touch()
 
     def on_stream(self, session, token, role, ready):

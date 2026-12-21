@@ -197,12 +197,17 @@ async function refresh() {
     missedStates = 0;
     $('gone').classList.add('hidden');
     S.clock = data.clock?.offset || 0;
+    let noticeTapped = false;
     for (const notice of data.notices) {
       if (!live(notice)) continue;
       S.notices.push(notice);
-      if (notice.tapped) S.tapped = { role: notice.role, place: notice.tapped };
+      if (notice.tapped) {
+        S.tapped = { role: notice.role, place: notice.tapped };
+        noticeTapped = true;
+      }
       if (S.loaded) announce(notice);
     }
+    S.noticeTapped = noticeTapped;
     S.notices = S.notices.filter(live);
     if (S.notices.length > 500) S.notices.splice(0, S.notices.length - 500);
     if (data.notices.length) S.n = data.notices[data.notices.length - 1].seq;
@@ -959,14 +964,28 @@ function renderTapFeedback(d) {
   return current?.tap;
 }
 
+function tapKey(tap) {
+  if (!tap) return null;
+  if (tap.stamp) return `${tap.role ?? ''}|s:${tap.stamp}`;
+  if (tap.seq) return `${tap.role ?? ''}|q:${tap.seq}`;
+  return `${tap.role ?? ''}|a:${tap.at ?? ''}|p:${tap.place ?? ''}|t:${tap.text ?? ''}`;
+}
+
 // A sequence identifies an immutable notice. Rebuild its rows only for new
 // content or a change in the view, including recalls and timed arrivals.
 let noticeDrawn = null;
 function renderNotices(visible, gone = withdrawnArmies()) {
   visible ??= visibleNotices(gone);
   const recent = S.data && renderTapFeedback(S.data);
-  // A new tap without a card must not leave the old place marked as current.
-  if (recent?.place) S.tapped = { role: recent.role, place: recent.place };
+  const noticeTapped = S.noticeTapped;
+  S.noticeTapped = false;
+  const recentKey = tapKey(recent);
+  if (recentKey && recentKey !== S.tapSeen) {
+    S.tapSeen = recentKey;
+    // A new tap without a card (or without coordinates) must not leave the old place marked as current.
+    if (recent.place) S.tapped = { role: recent.role, place: recent.place };
+    else if (!noticeTapped) S.tapped = null;
+  }
   const list = [...visible].reverse();
   const showTools = visible.length || S.data?.tokens?.some(showLocal);
   $('notice-tools').classList.toggle('hidden', !showTools);
