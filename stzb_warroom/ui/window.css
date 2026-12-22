@@ -548,6 +548,8 @@ body:not(.mini) #notice-list .notice .body.view .vtable { margin: 3px 0 0; borde
 #page-recommend .vtoolbar { flex-direction: row; align-items: center; margin-bottom: 8px; }
 #page-recommend .vfilters { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; }
 #page-recommend .vfilter { flex-wrap: nowrap; gap: 6px; }
+#page-recommend .vfilter > span { width: auto; white-space: nowrap; }
+#page-recommend .vfilter .chip { white-space: nowrap; }
 #page-recommend .vfilter:has(.check) > span { display: none; }
 #page-recommend .prefs-note { font-size: 12.5px; line-height: 1.45; margin-bottom: 8px; }
 .roster-note summary { cursor: pointer; color: var(--accent); font-weight: 550; }
