@@ -879,8 +879,8 @@ function setupGuide(d, notices = false) {
   }
   if (notices && tokens.some(showLocal)) {
     if (d.relogin?.messages?.length) return guideCard({ icon: 'bell', title: '暂无通知' });
-    if (d.notice_prefs?.values?.garrison === false && !d.notice_prefs.error) {
-      return guideCard({ icon: 'bell', title: '暂无通知', desc: '“点开地块时提醒”已关闭。', actions: goButton('prefs', '查看提醒设置') });
+    if ((d.notice_prefs?.values?.mode === 'incoming' || d.notice_prefs?.values?.garrison === false) && !d.notice_prefs.error) {
+      return guideCard({ icon: 'bell', title: '暂无通知', desc: '当前提醒方式为“仅敌袭”，点开地块不会提醒。', actions: goButton('prefs', '查看提醒设置') });
     }
     const active = tokens.filter(showLocal);
     if (active.every(a => a.stream === false)) return guideCard({ icon: 'refresh', title: '通知连接中断',
