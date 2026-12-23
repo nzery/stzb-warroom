@@ -670,7 +670,9 @@ function renderOverview(d, visible = visibleNotices()) {
     const muted = acctNoticesOn && a.state !== 'invalid' && a.local_notify === false ? '<span class="push">本机已静默</span>' : '';
     const sub = [push, muted].filter(Boolean).join('');
     const labelName = isNeedLogin(a) && !a.role ? '新账号（待登录游戏）' : accountDisplay(a);
-    return `<div class="mini ov-account"><div class="main-text"><b>${esc(labelName)}</b>${sub ? `<div class="sub-line">${sub}</div>` : ''}</div><span class="state ${cls}">${esc(label)}</span></div>`;
+    const onlineBadge = a.state === 'ok' && Array.isArray(a.bound_roles) && a.bound_roles.some((r) => r.online)
+      ? '<i class="bound-now">在线</i>' : '';
+    return `<div class="mini ov-account"><div class="main-text"><b>${esc(labelName)}</b>${onlineBadge}${sub ? `<div class="sub-line">${sub}</div>` : ''}</div><span class="state ${cls}">${esc(label)}</span></div>`;
   });
   if (noticesOn && d.tokens.length && phone.running && !phone.waiting && !phone.enroll) {
     const [text, cls] = pipes ? [`手机正在经这台电脑玩：${pipes} 条游戏连接`, 'ok'] : problems.length ? [problems[0], 'warn'] : ['没有手机经这台电脑玩', ''];
@@ -1074,7 +1076,7 @@ function renderAccounts(d) {
     // The account's computers (the server's words, 2026-11-17): shown once it has more than one.
     const computers = Array.isArray(a.computers) && a.computers.length > 1
       ? `<div class="computers"><div class="computers-head">这个账号的电脑</div>${a.computers.map((c) => `<div class="computer">
-          <span><b>${esc(c.label)}${c.this ? '<span class="state ok">这台</span>' : ''}</b><small>${esc(c.text)}</small></span>
+          <span><b>${esc(c.label)}${c.this ? '<span class="state ok">这台</span>' : ''}</b><small title="${esc(c.text)}">${esc(c.text)}</small></span>
           ${c.stop && !c.this ? `<button class="btn ghost small danger-text" data-action="stop_computer" data-index="${index}" data-device="${esc(c.id)}"
             data-confirm="停用这台电脑？那台电脑上的本程序马上不能再用这个账号。">停用</button>` : ''}</div>`).join('')}</div>` : '';
     const temporary = a.computer && a.computer.kind === 'temp'
@@ -1109,9 +1111,10 @@ function renderAccounts(d) {
     const localNotify = a.state !== 'invalid' && accountNoticesOn
       ? `<div class="account-notify" title="只控制这台电脑的通知，上报和手机推送不受影响"><span>本机通知</span><label class="switch"><input type="checkbox" aria-label="${esc(title)}的本机通知" data-local-notify="${index}"${a.local_notify !== false ? ' checked' : ''}><span></span></label></div>`
       : '';
+    const singleOnline = a.state === 'ok' && bound.length === 1 && onlineCount > 0 ? '<i class="bound-now">在线</i>' : '';
     return `<div class="card account ${a.state === 'invalid' ? 'invalid' : ''}">
       <div class="account-head"><span class="avatar">${esc(title.slice(0, 1))}</span>
-        <div class="who"><b>${esc(title)}<span class="state ${cls}">${esc(label)}</span></b><small>${facts}</small></div>${localNotify}</div>
+        <div class="who"><b>${esc(title)}<span class="state ${cls}">${esc(label)}</span>${singleOnline}</b><small>${facts}</small></div>${localNotify}</div>
       ${boundRolesHtml}${problem}${temporary}${computers}
       <div class="account-actions">${site}${a.removable ? `<button class="btn ghost small danger-text" data-action="remove_token" data-index="${index}" data-confirm="${
         a.computer && a.computer.kind !== 'own' ? '从这台电脑移除账号并停用这台电脑？其他电脑仍可使用。' : '从这台电脑移除这个账号？不会删除游戏角色。'}">删除账号</button>` : ''}</div></div>`;

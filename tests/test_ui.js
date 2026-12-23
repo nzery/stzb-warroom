@@ -887,6 +887,57 @@ async function main() {
   context.navigator = { clipboard: { writeText: async () => { throw new Error('denied'); } } };
   await clickListener({ target: { closest: (sel) => (sel === '#chat-web-logout' ? webLinkBtn : null) } });
   assert.equal(chatLinkToasts.at(-1)[1], true);
+  // Single active role shows inline 在线 badge without adding an extra bound-roles section;
+  // multi-role keeps 在线 on its role pill without duplicating it in the card header;
+  // computer rows keep full text in title attribute for single-line compact truncation.
+  vm.runInContext(`
+    S.accountsKey = '';
+    S.data = {
+      capture: { state: 'running', since: 1 },
+      stats: { uploaded: 10, pending: 0, uploaded_at: 1, connections: 1 },
+      phone: { running: false, waiting: false, exits: [] },
+      settings: { capture_mode: 'dumpcap', dumpcap: 'dumpcap' },
+      hints: [],
+      tokens: [
+        {
+          token: 'sta_…1111', state: 'ok', role: { id: 101, label: '甲 · 某盟 · S1' },
+          bound_roles: [{ id: 101, name: '甲', server: 'S1', union: '某盟', current: true, online: true }],
+          retired_roles: 2,
+          computers: [
+            { id: 'own', label: '第一台电脑', text: '最近使用 12-24 01:40 · 示例地A', this: true, stop: false },
+            { id: 12, label: '服务器托管', text: '最近使用 12-24 01:41 · 示例地B', this: false, stop: true },
+          ],
+          bark: { bound: false },
+        },
+        {
+          token: 'sta_…2222', state: 'ok', role: { id: 201, label: '乙 · 某盟 · S2' },
+          bound_roles: [
+            { id: 201, name: '乙', server: 'S2', union: '某盟', current: true, online: true },
+            { id: 202, name: '乙小号', server: '备战区', union: '', current: false, online: false },
+          ],
+          bark: { bound: false },
+        },
+        {
+          token: 'sta_…3333', state: 'ok', role: { id: 301, label: '丙 · 某盟 · S3' },
+          bound_roles: [{ id: 301, name: '丙', server: 'S3', union: '某盟', current: true, online: false }],
+          bark: { bound: false },
+        },
+      ],
+    };
+    renderAccounts(S.data);
+    renderOverview(S.data);
+  `, context);
+  const onlineAccHtml = nodes.get('account-list').innerHTML;
+  assert.ok(onlineAccHtml.includes('<b>甲<span class="state ok">正常</span><i class="bound-now">在线</i></b>'), onlineAccHtml);
+  assert.ok(onlineAccHtml.includes('<b>乙<span class="state ok">正常</span></b>'), onlineAccHtml);
+  assert.ok(!onlineAccHtml.includes('<b>乙<span class="state ok">正常</span><i class="bound-now">在线</i></b>'), onlineAccHtml);
+  assert.ok(onlineAccHtml.includes('<b>丙<span class="state ok">正常</span></b>'), onlineAccHtml);
+  assert.ok(!onlineAccHtml.includes('<b>丙<span class="state ok">正常</span><i class="bound-now">在线</i></b>'), onlineAccHtml);
+  assert.ok(onlineAccHtml.includes('<small title="最近使用 12-24 01:41 · 示例地B">最近使用 12-24 01:41 · 示例地B</small>'), onlineAccHtml);
+  const onlineOvHtml = nodes.get('ov-accounts').innerHTML;
+  assert.ok(onlineOvHtml.includes('<b>甲</b><i class="bound-now">在线</i>'), onlineOvHtml);
+  assert.ok(onlineOvHtml.includes('<b>乙</b><i class="bound-now">在线</i>'), onlineOvHtml);
+  assert.ok(onlineOvHtml.includes('<b>丙</b>') && !onlineOvHtml.includes('<b>丙</b><i class="bound-now">在线</i>'), onlineOvHtml);
   console.log('UI startup and refresh regression checks passed');
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });
