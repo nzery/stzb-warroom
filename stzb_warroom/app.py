@@ -150,6 +150,7 @@ class App:
         # (upload.SYNC_SERVER_TIME), and when it last came; 0 and None before one.
         self.clock_offset, self.clock_synced = 0.0, None
         self.progress = {}  # token -> observed and reported milestones, this launch only
+        self.recommend_progress = {}  # str(role_id) -> {"reports": int, "unlocked": int, "seq": int}
         self.accounts = {}  # token -> what /v1/client/status said, or why it could not
         self.capture = {"state": "stopped", "error": None, "hint": None, "since": None, "dumpcap": None, "backend": None}
         # Battle reports uploaded from this computer, all launches together (2026-11-13 user), and when
@@ -299,6 +300,7 @@ class App:
                 "notice_prefs": dict(self.notice_prefs),
                 "chat": {**self.chat.view(chat_after), **self.chat_accounts()},
                 "clock": {"offset": self.clock_offset, "synced": self.clock_synced},
+                "recommend_progress": {k: dict(v) for k, v in self.recommend_progress.items()},
             }
 
     def _account(self, token):
@@ -1679,6 +1681,7 @@ class App:
                      on_tap=lambda t, data: self.on_activity(session, data, t),
                      on_disabled=self.poke.set,
                      on_refresh=self._on_sse_refresh,
+                     on_recommend=self._on_sse_recommend,
                      prompt_wake=self._prompt_wake,
                      warn=lambda text: self.log(text, "warn"))
         if self.settings["phone_exit"]:
@@ -2137,6 +2140,27 @@ class App:
             self.poke.set()
         if kind in ("phone", "all"):
             self._wake_exits()
+
+    def _on_sse_recommend(self, data):
+        """Record live unlock progress pushed over SSE so the recommend page updates automatically."""
+        if not isinstance(data, dict):
+            return
+        try:
+            role = int(data.get("role") or 0)
+            reports = int(data.get("reports"))
+            unlocked = int(data.get("unlocked"))
+        except (TypeError, ValueError):
+            return
+        if role <= 0 or reports < 0 or unlocked < 1:
+            return
+        with self.lock:
+            self.seq += 1
+            self.recommend_progress[str(role)] = {
+                "reports": reports,
+                "unlocked": unlocked,
+                "seq": self.seq,
+            }
+        self.touch()
 
     def _account_interval(self, token):
         account = self.accounts.get(token) or {}

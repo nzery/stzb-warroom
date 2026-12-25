@@ -127,6 +127,8 @@ const S = {
   seenNotices: store.get('seenNotices', 0), loaded: false, accountsKey: '', prefsKey: '', busy: new Set(),
   // The server's pages (玩家信息), as it gave them: {query, data, error, loading, key} each.
   personal: { players: { query: {} }, recommend: { query: {} } },
+  recommendCache: new Map(),
+  recommendProgSeq: {},
   personalRole: store.get('personalRole', null),
   battleRole: null, battleRead: null,
   // The server's phone page for the chosen account: {data, error, loading, role, key}.
@@ -353,8 +355,11 @@ function render() {
   if (PERSONAL.has(S.page)) {
     // Opened before the accounts were known, or its selected role changed: read it now.
     const view = S.personal[S.page], choice = personalRoleChoice();
+    if (S.page === 'recommend') syncRecommendProgress(d);
     if (choice && personalAsked(view) && !view.loading && view.role !== choice.roleId) loadPersonal(S.page);
     else renderPersonal(S.page);
+  } else if (d.recommend_progress) {
+    syncRecommendProgress(d);
   }
   if (S.page === 'phone') renderPhone(d);
   if (S.page === 'chat') renderChat(d);
@@ -1191,27 +1196,104 @@ function personalRoleChoice() {
   return list.find((c) => c.roleId === S.personalRole) || list[0] || null;
 }
 
-async function loadPersonal(page) {
+const RECOMMEND_CACHE_TTL = 30000;
+
+function recommendCacheKey(role, query) {
+  const entries = Object.entries(query || {})
+    .filter(([, v]) => v !== undefined && v !== null && v !== '')
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `${role}|${JSON.stringify(entries)}`;
+}
+
+function clearRecommendCache(roleId) {
+  const prefix = `${roleId}|`;
+  for (const key of Array.from(S.recommendCache.keys())) {
+    if (roleId == null || key.startsWith(prefix)) S.recommendCache.delete(key);
+  }
+}
+
+function syncRecommendProgress(d) {
+  const map = d && d.recommend_progress;
+  if (!map || typeof map !== 'object') return;
+  for (const [roleKey, prog] of Object.entries(map)) {
+    const seq = Number(prog && prog.seq) || 0;
+    if (!seq || seq <= (S.recommendProgSeq[roleKey] || 0)) continue;
+    S.recommendProgSeq[roleKey] = seq;
+    clearRecommendCache(Number(roleKey));
+    const choice = personalRoleChoice();
+    const view = S.personal.recommend;
+    if (S.page !== 'recommend' || !choice || String(choice.roleId) !== roleKey || !view.data) continue;
+    const sc = view.data.showcase;
+    const cur = sc && sc.unlock;
+    const newReports = Number(prog.reports);
+    const newUnlocked = Number(prog.unlocked);
+    const prevUnlocked = cur ? Number(cur.unlocked || 0) : 0;
+    const prevReports = cur && cur.reports != null ? Number(cur.reports) : -1;
+    if (cur && Number.isFinite(newUnlocked) && newUnlocked > prevUnlocked) {
+      const maxRep = Number(cur.max_reports || 2000);
+      loadPersonal('recommend', { force: true, silent: true }).then((ok) => {
+        if (ok) toast(newReports >= maxRep ? '同盟战报已达标，配队推荐已全部解锁' : '同盟战报已达标，配队推荐已自动解锁新队伍');
+      });
+    } else if (cur && cur.mode === 'alliance' && Number.isFinite(newReports) && newReports > prevReports) {
+      cur.reports = newReports;
+      if (cur.next_threshold != null) cur.remaining = Math.max(0, Number(cur.next_threshold) - newReports);
+      if (typeof view.data.note === 'string') {
+        view.data.note = view.data.note.replace(/(\d+)(\/\d+\s*场)/g, `${newReports}$2`);
+      }
+      if (sc.mode === 'locked' && typeof sc.lock_message === 'string') {
+        sc.lock_message = sc.lock_message.replace(/(\d+)(\/\d+\s*场)/g, `${newReports}$2`);
+      }
+      view.key = '';
+      renderPersonal('recommend');
+    }
+  }
+}
+
+async function loadPersonal(page, opts = {}) {
   const view = S.personal[page];
   const choice = personalRoleChoice();
-  if (!choice) { view.data = null; view.error = null; renderPersonal(page); return; }
+  if (!choice) { view.data = null; view.error = null; renderPersonal(page); return false; }
   const role = choice.roleId;
+  const force = Boolean(opts && opts.force);
+  const silent = Boolean(opts && opts.silent);
+  if (page === 'recommend' && !force) {
+    const hit = S.recommendCache.get(recommendCacheKey(role, view.query));
+    if (hit && Date.now() - hit.at < RECOMMEND_CACHE_TTL) {
+      view.role = role;
+      view.data = hit.data;
+      view.error = null;
+      view.loading = false;
+      renderPersonal(page);
+      return true;
+    }
+  }
   if (role !== view.role) view.data = null;
   view.role = role;
   view.error = null;
-  view.loading = true;
-  renderPersonal(page);
+  if (!silent || !view.data) {
+    view.loading = true;
+    renderPersonal(page);
+  }
   // Only the newest request of the page counts: an older one answering late (another player,
   // filter or account chosen meanwhile) must not put back what was chosen before.
   const seq = view.seq = (view.seq || 0) + 1;
   const newest = () => S.personal[page] === view && view.seq === seq;
   const current = () => newest() && personalRoleChoice()?.roleId === role;  // not another role meanwhile
+  let ok = false;
   try {
     const data = await act('personal', { index: choice.index, role, page, query: view.query }, { quiet: true });
     if (!Array.isArray(data?.cards)) throw new Error('暂时读不到内容，请点“重试”。');
-    if (current()) view.data = data;
+    if (current()) {
+      view.data = data;
+      ok = true;
+      if (page === 'recommend') {
+        const ckey = recommendCacheKey(role, view.query);
+        S.recommendCache.set(ckey, { at: Date.now(), data });
+        if (S.recommendCache.size > 24) S.recommendCache.delete(S.recommendCache.keys().next().value);
+      }
+    }
   } catch (error) {
-    if (current()) view.error = error.message || String(error);
+    if (current() && (!silent || !view.data)) view.error = error.message || String(error);
   } finally {
     if (newest()) {
       view.loading = false;
@@ -1219,6 +1301,250 @@ async function loadPersonal(page) {
       renderPersonal(page);
     }
   }
+  return ok;
+}
+
+const safeHttpsUrl = (u) => (typeof u === 'string' && u.startsWith('https://') ? u : '');
+
+function scSplitNum(val) {
+  if (val === null || val === undefined || Number.isNaN(Number(val))) return '<span class="sc-num-int">—</span>';
+  const [i, d] = Number(val).toFixed(2).split('.');
+  return `<span class="sc-num-split"><span class="sc-num-int">${esc(i)}</span><span class="sc-num-dec">.${esc(d)}</span></span>`;
+}
+
+function scWdlBar(rates) {
+  if (!rates) return '';
+  const w = Math.max(0, Math.min(100, Number(rates.win) || 0));
+  const d = Math.max(0, Math.min(100 - w, Number(rates.draw) || 0));
+  const l = Math.max(0, 100 - w - d);
+  const segs = [['w', w], ['d', d], ['l', l]].filter(([, v]) => v > 0);
+  let x = 0;
+  const rects = segs.map(([cls, v], idx) => {
+    const shrink = idx < segs.length - 1 ? Math.min(1.2, v * 0.4) : 0;
+    const rw = Math.max(0.6, v - shrink);
+    const out = `<rect class="sc-wdl-${cls}" x="${x.toFixed(2)}" y="0" width="${rw.toFixed(2)}" height="5" rx="2"></rect>`;
+    x += v;
+    return out;
+  }).join('');
+  return `<div class="sc-wdl"><div class="sc-wdl-nums"><span class="sc-w">胜${w}%</span><span class="sc-d">平${d}%</span><span class="sc-l">败${l}%</span></div>`
+    + `<svg class="sc-wdl-svg" viewBox="0 0 100 5" preserveAspectRatio="none" aria-hidden="true"><rect class="sc-wdl-bg" x="0" y="0" width="100" height="5" rx="2.5"></rect>${rects}</svg></div>`;
+}
+
+function scStars(red) {
+  const r = Math.max(0, Math.min(5, Number(red) || 0));
+  const full = r >= 5;
+  const cls = full ? 'is-full' : (r > 0 ? 'is-red' : 'is-zero');
+  let gems = '';
+  for (let i = 0; i < 5; i++) {
+    gems += `<span class="${i < r ? (full ? 's-full' : 's-on') : 's-off'}">★</span>`;
+  }
+  const lbl = full ? '满红' : (r > 0 ? `${r}红` : '白板');
+  return `<div class="sc-stars ${cls}"><span class="sc-stars-gems">${gems}</span><span class="sc-stars-lbl">${lbl}</span></div>`;
+}
+
+function scHeroCard(hero) {
+  const c = hero.country || '群';
+  const img = safeHttpsUrl(hero.img);
+  const fallbackName = (hero.name || '?').slice(0, 2);
+  const tactics = (hero.tactics || []).map((t) => {
+    if (t.locked) {
+      return '<div class="sc-tactic is-locked"><span class="sc-lock-dot" aria-hidden="true"></span><span class="sc-tactic-name">待解锁</span></div>';
+    }
+    const tImg = safeHttpsUrl(t.img);
+    const title = t.type_label ? `${t.name}（${t.type_label}）` : (t.name || '');
+    const prog = t.progress ? `<span class="sc-tactic-prog">${esc(t.progress)}%</span>` : '';
+    const badge = t.is_new ? '<span class="sc-tactic-new">补</span>' : '';
+    return `<div class="sc-tactic st-${Number(t.type) || 0}${t.is_new ? ' is-new' : ''}" title="${esc(title)}">`
+      + (tImg ? `<img class="sc-tactic-img" src="${esc(tImg)}" alt="" referrerpolicy="no-referrer" decoding="async"><span class="sc-tactic-dot sc-fallback-hidden" aria-hidden="true"></span>`
+        : '<span class="sc-tactic-dot" aria-hidden="true"></span>')
+      + `<span class="sc-tactic-name">${esc(t.name)}</span>${prog}${badge}</div>`;
+  }).join('');
+  return `<div class="sc-hero country-${esc(c)}${hero.is_new ? ' is-new-hero' : ''}">`
+    + `<div class="sc-hero-art">`
+    + `<div class="sc-hero-fallback${img ? ' sc-fallback-hidden' : ''}">${esc(fallbackName)}</div>`
+    + (img ? `<img class="sc-hero-img" src="${esc(img)}" alt="${esc(hero.name || '')}" referrerpolicy="no-referrer" decoding="async">` : '')
+    + `<div class="sc-hero-vignette" aria-hidden="true"></div>`
+    + (hero.country ? `<span class="sc-faction">${esc(hero.country)}</span>` : '')
+    + (hero.unit ? `<span class="sc-unit">${esc(hero.pos || '')}${hero.unit ? '·' + esc(hero.unit) : ''}</span>` : (hero.pos ? `<span class="sc-unit">${esc(hero.pos)}</span>` : ''))
+    + (hero.is_new ? '<span class="sc-new-seal">待补</span>' : '')
+    + `<div class="sc-hero-ov"><div class="sc-hero-name">${esc(hero.name)}</div>${scStars(hero.red)}</div>`
+    + `</div><div class="sc-tactics">${tactics}</div></div>`;
+}
+
+function scTeamCard(team, featured, wander) {
+  const rank = String(team.index || 1).padStart(2, '0');
+  const ratioCls = team.ratio_level === 'bad' ? 'is-hot' : (team.ratio_level === 'good' ? 'is-cool' : '');
+  const showWin = Boolean(wander && team.rates);
+  const badgeHtml = team.badge ? `<span class="sc-badge${level(team.badge_level)}">${esc(team.badge)}</span>` : '';
+  const lockTag = team.lock_hint ? `<span class="sc-badge warn">${esc(team.lock_hint)}</span>` : '';
+  const metaHtml = `<span class="sc-tier">${esc(team.red)}红 · ${esc(team.tier_label)}</span>`
+    + (team.fights_text ? `<span class="sc-fights">${esc(team.fights_text)}</span>` : '');
+  const metricHtml = showWin
+    ? `<div class="sc-score"><div class="sc-score-cap">胜率</div><div class="sc-score-val is-hot"><span class="sc-num-int">${team.rates.win}</span><span class="sc-num-dec">%</span></div></div>`
+    : `<div class="sc-score"><div class="sc-score-cap">交换比</div><div class="sc-score-val ${ratioCls}">${scSplitNum(team.ratio)}</div></div>`;
+  const countersHtml = (team.counters && team.counters.length)
+    ? `<div class="sc-foot"><span class="sc-foot-cap">克制</span>${team.counters.slice(0, 3).map((c) => `<span class="sc-foot-chip">${esc(c)}</span>`).join('')}</div>`
+    : '';
+  if (team.lock_mode === 'hidden') {
+    return `<article class="vcard sc-team is-hidden-team${featured ? ' is-featured' : ''}">`
+      + `<div class="sc-team-head"><div class="sc-head-l"><span class="sc-rank">${rank}</span><div class="sc-head-title"><h3>${esc(team.name)}</h3><div class="sc-head-meta">${badgeHtml}${metaHtml}${lockTag}</div></div></div>`
+      + `<div class="sc-head-r">${scWdlBar(team.rates)}${metricHtml}</div></div>`
+      + `<div class="sc-locked-body"><div class="sc-locked-title">同盟战报达标后将自动解锁并展开完整阵容</div>`
+      + (team.lock_hint ? `<div class="sc-locked-sub">${esc(team.lock_hint)}</div>` : '')
+      + `</div>${countersHtml}</article>`;
+  }
+  const trioHtml = `<div class="sc-trio">${(team.heroes || []).map(scHeroCard).join('')}</div>`;
+  const cls = `vcard sc-team rank-${Math.min(Number(team.index) || 1, 5)}${featured ? ' is-featured' : ''}${team.highlight ? ' is-highlight' : ''}${team.lock_mode === 'tactics' ? ' is-tactics-locked' : ''}`;
+  return `<article class="${cls}">`
+    + `<div class="sc-team-head"><div class="sc-head-l"><span class="sc-rank">${rank}</span><div class="sc-head-title"><div class="sc-title-row"><h3>${esc(team.name)}</h3>${badgeHtml}${lockTag}</div><div class="sc-head-meta">${metaHtml}</div></div></div>`
+    + `<div class="sc-head-r">${scWdlBar(team.rates)}${metricHtml}</div></div>`
+    + `${trioHtml}${countersHtml}</article>`;
+}
+
+function scUnlockBar(unlock, noteText, totalTeams) {
+  if (!unlock) return '';
+  if (unlock.mode === 'open') return '';
+  const top = totalTeams || unlock.top || 5;
+  if (unlock.unlocked >= top) return '';
+  if (unlock.mode === 'alliance') {
+    const reports = Math.max(0, Number(unlock.reports || 0));
+    const maxRep = Math.max(1, Number(unlock.max_reports || 2000));
+    const pct = Math.min(100, Math.round((reports / maxRep) * 1000) / 10);
+    const nextNeed = Number(unlock.next_threshold || maxRep);
+    const rem = Math.max(0, nextNeed - reports);
+    const sub = rem > 0
+      ? `再同步 <b>${rem}</b> 场自动解锁第 ${unlock.unlocked + 1} 队（达标自动展开，无需手动刷新）`
+      : '战报已达标，正在自动解锁…';
+    return `<div class="sc-unlock-bar"><div class="sc-unlock-top"><div class="sc-unlock-left"><span class="sc-unlock-dot" aria-hidden="true"></span><strong>同盟战报解锁进度</strong><span class="sc-unlock-nums">${reports} / ${maxRep} 场</span></div>`
+      + `<div class="sc-unlock-sub">${sub}</div></div>`
+      + `<svg class="sc-unlock-svg" viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden="true"><rect class="sc-unlock-bg" x="0" y="0" width="100" height="6" rx="3"></rect><rect class="sc-unlock-fill" x="0" y="0" width="${pct}" height="6" rx="3"></rect></svg>`
+      + (noteText ? `<details class="sc-unlock-help"><summary>查看同步方法</summary><p>${esc(noteText)}</p></details>` : '')
+      + `</div>`;
+  }
+  const msg = unlock.mode === 'prep'
+    ? `当前位于备战区，已解锁前 ${unlock.unlocked} 队完整战法；进入正式赛季并同步同盟战报后将自动解锁全部队伍。`
+    : '当前尚未加入同盟，已解锁第 1 队完整战法；加入同盟并同步战报后将自动解锁全部队伍。';
+  return `<div class="sc-unlock-bar is-notice"><div class="sc-unlock-top"><div class="sc-unlock-left"><span class="sc-unlock-dot" aria-hidden="true"></span><strong>解锁提示</strong></div><div class="sc-unlock-sub">${esc(msg)}</div></div></div>`;
+}
+
+function scKpiBar(summary, wander) {
+  if (!summary || !summary.team_count) return '';
+  const avgCls = summary.avg_ratio > 1 ? 'is-hot' : (summary.avg_ratio > 0 && summary.avg_ratio < 1 ? 'is-cool' : '');
+  const g = summary.grade || null;
+  const gradeHtml = g
+    ? `<div class="sc-grade lv-${esc(g.level || 'a')}"><span class="sc-grade-code">${esc(g.code)}</span><span class="sc-grade-title">${esc(g.title)}</span></div>`
+    : '';
+  return `<div class="sc-kpi-bar">`
+    + `<div class="sc-kpis">`
+    + `<div class="sc-kpi"><span>主${summary.team_count}总交换比</span><b class="${avgCls}">${Number(summary.sum_ratio || 0).toFixed(2)}</b></div>`
+    + `<div class="sc-kpi"><span>队均交换比</span><b class="${avgCls}">${Number(summary.avg_ratio || 0).toFixed(2)}</b></div>`
+    + `<div class="sc-kpi"><span>队均胜率</span><b class="${wander ? 'is-hot' : ''}">${Number(summary.avg_win || 0).toFixed(1)}%</b></div>`
+    + `<div class="sc-kpi"><span>上阵红度</span><b class="is-gold">${Number(summary.total_red || 0)}红</b></div>`
+    + `</div>${gradeHtml}</div>`;
+}
+
+function scGapPanel(kind, item, gap, wander, top) {
+  const isHero = kind === 'hero';
+  const simRed = isHero && item ? Number(item.sim_red || 0) : 0;
+  const isNearest = Boolean(item && item.nearest);
+  const kicker = isNearest
+    ? (isHero ? '最刚需武将 · 破局优先' : '最刚需战法 · 破局优先')
+    : (isHero ? (simRed > 0 ? `最刚需武将 · ${simRed}红潜力测算` : '最刚需武将 · 白板测算') : '最刚需战法 · 单补测算');
+  if (!item) {
+    const baseCount = Number(gap.base_count || 0);
+    const cov = gap.coverage || {};
+    let desc;
+    if (baseCount === 0) {
+      desc = isHero ? '当前暂未凑齐完整主队，单补白板武将暂不足以直接成型，建议先积累核心武将与战法。'
+        : '当前暂未凑齐完整主队，单补 1 个战法暂不足以直接成型，建议先积累核心武将与战法。';
+    } else if (baseCount < top) {
+      desc = isHero ? `当前仅配出 ${baseCount} 队，单补白板武将暂未带来明显提升，建议继续积累核心将池。`
+        : `当前仅配出 ${baseCount} 队，单补 1 个战法暂未带来明显提升，建议继续拆解核心战法。`;
+    } else if (isHero) {
+      const cTxt = cov.total_heroes ? `（已拥有常用主力武将 ${cov.owned_heroes}/${cov.total_heroes}）` : '';
+      desc = `当前主 ${top} 队武将已较完整${cTxt}，单补白板或 3 红武将暂无明显提升。`;
+    } else {
+      const cTxt = cov.total_skills ? `（已集齐常用学习战法 ${cov.owned_skills}/${cov.total_skills}）` : '';
+      desc = `当前主 ${top} 队战法已较完整${cTxt}，单补 1 个战法暂无明显提升。`;
+    }
+    return `<section class="vcard sc-gap-panel"><div class="sc-gap-head"><span class="sc-gap-kicker">${kicker}</span><span class="sc-badge muted">暂无明显刚需</span></div>`
+      + `<div class="sc-gap-empty">${esc(desc)}</div></section>`;
+  }
+  const target = item.target || {};
+  const img = safeHttpsUrl(target.img);
+  let visual;
+  if (isHero) {
+    const seal = isNearest ? '破局首选' : (simRed > 0 ? `${simRed}红潜力` : '最刚需');
+    visual = `<div class="sc-gap-art country-${esc(target.country || '群')}">`
+      + `<div class="sc-hero-fallback${img ? ' sc-fallback-hidden' : ''}">${esc((target.short_name || target.name || '?').slice(0, 2))}</div>`
+      + (img ? `<img class="sc-hero-img" src="${esc(img)}" alt="${esc(target.name || '')}" referrerpolicy="no-referrer" decoding="async">` : '')
+      + `<span class="sc-new-seal">${esc(seal)}</span></div>`;
+  } else {
+    visual = `<div class="sc-gap-orb st-${Number(target.type) || 0}">`
+      + (img ? `<img class="sc-tactic-img sc-gap-orb-img" src="${esc(img)}" alt="" referrerpolicy="no-referrer" decoding="async"><span class="sc-tactic-dot sc-fallback-hidden" aria-hidden="true"></span>`
+        : '<span class="sc-tactic-dot" aria-hidden="true"></span>')
+      + `</div>`;
+  }
+  const stats = isNearest
+    ? [
+        ['目标队交换比', item.focus && item.focus.ratio != null ? Number(item.focus.ratio).toFixed(2) : '—', 'is-hot'],
+        ['目标队胜率', item.focus && item.focus.rates ? `${item.focus.rates.win}%` : '—', 'is-gold'],
+        ['实战样本', item.focus ? (item.focus.fights_text || `${item.focus.fights} 场`) : '—', ''],
+      ]
+    : (wander
+        ? [
+            ['当前队均胜率', `${Number(item.base_win || 0).toFixed(1)}%`, ''],
+            ['补齐后胜率', `${Number(item.new_win || 0).toFixed(1)}%`, 'is-hot'],
+            ['核心队胜率', item.focus && item.focus.rates ? `${item.focus.rates.win}%` : '—', 'is-gold'],
+          ]
+        : [
+            ['当前总交换比', Number(item.base_sum || 0).toFixed(2), ''],
+            ['补齐后总交换比', Number(item.new_sum || 0).toFixed(2), 'is-hot'],
+            ['核心队交换比', item.focus && item.focus.ratio != null ? Number(item.focus.ratio).toFixed(2) : '—', 'is-gold'],
+          ]);
+  const sub = isNearest
+    ? (item.missing_labels && item.missing_labels.length ? `需协同补齐：${item.missing_labels.join('、')}` : '距成型最近，补齐关键拼图即可出队')
+    : (isHero
+        ? `${target.country || ''}${target.base_type || ''} · ${simRed > 0 ? `按 ${simRed} 红潜力测算显著跃升` : '补齐白板即可激活/跃升核心主力'}`
+        : `${target.type_label || '学习'}战法 · 补齐即可激活/跃升核心主力`);
+  const simBtn = !isNearest && item.try_val
+    ? `<button type="button" class="btn small sc-sim-btn" data-ptry="${esc(item.try_val)}">模拟全套方案 →</button>`
+    : '';
+  const focusHtml = item.focus ? `<div class="sc-gap-focus">${scTeamCard(item.focus, false, wander)}</div>` : '';
+  return `<section class="vcard sc-gap-panel">`
+    + `<div class="sc-gap-head"><span class="sc-gap-kicker">${kicker}</span><span class="sc-gap-lift">${esc(item.lift || '')}</span></div>`
+    + `<div class="sc-gap-show">${visual}<div class="sc-gap-detail">`
+    + `<div class="sc-gap-name-row"><h3>${esc(target.name || '')}</h3>${simBtn}</div>`
+    + `<div class="sc-gap-sub">${esc(sub)}</div>`
+    + `<div class="sc-gap-kpis">${stats.map(([l, v, c]) => `<div class="sc-gap-kpi"><span>${l}</span><b class="${c}">${esc(v)}</b></div>`).join('')}</div>`
+    + `</div></div>${focusHtml}</section>`;
+}
+
+function showcaseView(d) {
+  const sc = d && d.showcase;
+  if (!sc || typeof sc !== 'object') return '';
+  const wander = Boolean(sc.wander);
+  if (sc.mode === 'locked') {
+    const bar = scUnlockBar(sc.unlock, '', sc.top);
+    return `<div class="sc-wrap">${bar}<div class="vcard sc-locked-card"><div class="sc-locked-title">刚需补强待解锁</div><p>${esc(sc.lock_message || d.empty || '')}</p></div></div>`;
+  }
+  if (sc.mode === 'gap' && sc.gap) {
+    const noteHtml = d.note ? `<p class="muted prefs-note">${esc(d.note)}</p>` : '';
+    return `<div class="sc-wrap">${noteHtml}<div class="sc-gap-grid">`
+      + scGapPanel('hero', sc.gap.hero, sc.gap, wander, sc.top || 5)
+      + scGapPanel('skill', sc.gap.skill, sc.gap, wander, sc.top || 5)
+      + `</div></div>`;
+  }
+  const teams = sc.teams || [];
+  if (!teams.length) return '';
+  const kpiHtml = scKpiBar(sc.summary, wander);
+  const unlockHtml = scUnlockBar(sc.unlock, d.note, teams.length);
+  const showPlainNote = !unlockHtml && d.note;
+  const noteHtml = showPlainNote ? `<p class="muted prefs-note">${esc(d.note)}</p>` : '';
+  const oddFeatured = teams.length === 1 || teams.length === 3 || teams.length === 5;
+  const boardCls = `sc-board${teams.length === 1 ? ' is-single' : ''}`;
+  const cardsHtml = teams.map((t, idx) => scTeamCard(t, oddFeatured && idx === 0, wander)).join('');
+  return `<div class="sc-wrap">${kpiHtml}${unlockHtml}${noteHtml}<div class="${boardCls}">${cardsHtml}</div></div>`;
 }
 
 const level = (value) => (['good', 'bad', 'warn', 'muted'].includes(value) ? ` ${value}` : '');
@@ -1319,16 +1645,19 @@ function renderPersonal(page) {
   else if (view.loading) body = `<div class="card empty" role="status">${page === 'players' ? '正在查询玩家…' : '正在读取配队建议…'}</div>`;
   else if (!d && !asked) body = `<div class="empty search-empty">${icon('search')}${PERSONAL_EMPTY}</div>`;
   else if (!d) body = '<div class="card empty">正在读取…</div>';
-  else body = (d.roster?.summary
-    ? `<details class="muted prefs-note roster-note"><summary>${esc(d.roster.summary)}</summary>${esc(d.note)}</details>`
-    : d.note ? `<p class="muted prefs-note">${esc(d.note)}</p>` : '')
-    // layout 'grid': the cards side by side as the width allows (玩家信息: five armies at a glance);
-    // a `wide` card takes a whole row (the player's own, above their armies).
-    + (rosterTable(d) || (d.cards.length ? `<div class="vcards${d.layout === 'grid' ? ' grid' : ''}">${d.cards.map(viewCard).join('')}</div>`
-      : `<div class="card empty">${esc(d.empty || '没有内容')}</div>`))
-    + (d.page && d.page.pages > 1 ? `<div class="pager"><button class="btn ghost small" data-ppage="${d.page.page - 1}"${d.page.page <= 1 ? ' disabled' : ''}>上一页</button>
-      <span>第 ${d.page.page} / ${d.page.pages} 页，共 ${d.page.total} 条</span>
-      <button class="btn ghost small" data-ppage="${d.page.page + 1}"${d.page.page >= d.page.pages ? ' disabled' : ''}>下一页</button></div>` : '');
+  else {
+    const rich = page === 'recommend' ? showcaseView(d) : '';
+    body = rich || ((d.roster?.summary
+      ? `<details class="muted prefs-note roster-note"><summary>${esc(d.roster.summary)}</summary>${esc(d.note)}</details>`
+      : d.note ? `<p class="muted prefs-note">${esc(d.note)}</p>` : '')
+      // layout 'grid': the cards side by side as the width allows (玩家信息: five armies at a glance);
+      // a `wide` card takes a whole row (the player's own, above their armies).
+      + (rosterTable(d) || (d.cards.length ? `<div class="vcards${d.layout === 'grid' ? ' grid' : ''}">${d.cards.map(viewCard).join('')}</div>`
+        : `<div class="card empty">${esc(d.empty || '没有内容')}</div>`))
+      + (d.page && d.page.pages > 1 ? `<div class="pager"><button class="btn ghost small" data-ppage="${d.page.page - 1}"${d.page.page <= 1 ? ' disabled' : ''}>上一页</button>
+        <span>第 ${d.page.page} / ${d.page.pages} 页，共 ${d.page.total} 条</span>
+        <button class="btn ghost small" data-ppage="${d.page.page + 1}"${d.page.page >= d.page.pages ? ' disabled' : ''}>下一页</button></div>` : ''));
+  }
   const input = box.querySelector?.('[data-psearch] input');
   const focused = input && input === document.activeElement;
   box.innerHTML = toolbar + body;
@@ -1362,8 +1691,10 @@ function personalClick(event) {
   const view = S.personal[S.page];
   const role = event.target.closest('[data-prole]');
   const filter = event.target.closest('[data-pfilter]');
+  const ptry = event.target.closest('[data-ptry]');
   const pager = event.target.closest('[data-ppage]');
   const exporter = event.target.closest('[data-pexport]');
+  const prefresh = event.target.closest('[data-prefresh]');
   if (exporter) {
     exportFile(S.page, exporter.dataset.pexport);
     return true;
@@ -1371,15 +1702,19 @@ function personalClick(event) {
   if (role) {
     selectPersonalRole(Number(role.dataset.prole));
     return true;
+  } else if (ptry) {
+    view.query = { ...view.query, view: 'gap', try: ptry.dataset.ptry, page: 1 };
   } else if (filter) {
     const value = filter.type === 'checkbox' ? (filter.checked ? '1' : '0') : filter.dataset.value;
-    view.query = { ...view.query, [filter.dataset.pfilter]: value, page: 1 };
+    const next = { ...view.query, [filter.dataset.pfilter]: value, page: 1 };
+    if (filter.dataset.pfilter === 'view' && value !== 'gap') delete next.try;
+    view.query = next;
   } else if (pager) {
     view.query = { ...view.query, page: Number(pager.dataset.ppage) };
-  } else if (!event.target.closest('[data-prefresh]')) {
+  } else if (!prefresh) {
     return false;
   }
-  if (personalAsked(S.personal[S.page])) loadPersonal(S.page);
+  if (personalAsked(S.personal[S.page])) loadPersonal(S.page, { force: Boolean(prefresh) });
   else renderPersonal(S.page);
   return true;
 }
@@ -2896,6 +3231,17 @@ document.addEventListener('selectstart', blockNoticeSelectEvent, true);
 document.addEventListener('dragstart', blockNoticeSelectEvent, true);
 document.addEventListener('contextmenu', blockNoticeSelectEvent, true);
 document.addEventListener('keydown', blockNoticeCopyKey, true);
+document.addEventListener('error', (event) => {
+  const el = event.target;
+  if (!el || el.tagName !== 'IMG') return;
+  if (el.classList?.contains('sc-hero-img')) {
+    el.classList.add('sc-fallback-hidden');
+    el.previousElementSibling?.classList?.remove('sc-fallback-hidden');
+  } else if (el.classList?.contains('sc-tactic-img')) {
+    el.classList.add('sc-fallback-hidden');
+    el.nextElementSibling?.classList?.remove('sc-fallback-hidden');
+  }
+}, true);
 
 document.querySelectorAll('[data-icon]').forEach((node) => { node.innerHTML = icon(node.dataset.icon); });
 // Notices are what the window is for (2026-10-14 user): it opens on them; what needs doing

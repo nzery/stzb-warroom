@@ -938,6 +938,84 @@ async function main() {
   assert.ok(onlineOvHtml.includes('<b>甲</b><i class="bound-now">在线</i>'), onlineOvHtml);
   assert.ok(onlineOvHtml.includes('<b>乙</b><i class="bound-now">在线</i>'), onlineOvHtml);
   assert.ok(onlineOvHtml.includes('<b>丙</b>') && !onlineOvHtml.includes('<b>丙</b><i class="bound-now">在线</i>'), onlineOvHtml);
+
+  // Recommend showcase view: rich cards + live unlock progress jump (zero fetch) + cross-tier auto unlock + filter cache.
+  const recFetches = [];
+  const recToasts = [];
+  context.toast = (msg, err) => { recToasts.push([msg, Boolean(err)]); };
+  await vm.runInContext(`(async () => {
+    S.page = 'recommend';
+    S.personalRole = 101;
+    S.recommendCache.clear();
+    S.recommendProgSeq = {};
+    const makeSampleShowcase = (reports, unlocked) => ({
+      cards: [{ title: '示例队1', subtitle: '第 1 队', tags: [], table: { rows: [] } }],
+      note: '当前同盟战报 ' + reports + '/2000 场',
+      filters: [{ key: 'top', label: '出队', value: '5', options: [{ value: '5', label: '主 5 队' }] }],
+      showcase: {
+        mode: 'roster',
+        top: 5,
+        wander: false,
+        summary: { team_count: 2, sum_ratio: 2.84, avg_ratio: 1.42, avg_win: 53.5, total_red: 18,
+          grade: { code: 'S+', title: '银河战舰', level: 'sp' } },
+        unlock: { mode: 'alliance', reports, max_reports: 2000, unlocked, top: 5, next_threshold: 2000, remaining: Math.max(0, 2000 - reports) },
+        teams: [
+          {
+            index: 1, name: '将甲/将乙/将丙', red: 10, tier_label: '高红', ratio: 1.52, ratio_level: 'bad',
+            fights: 620, fights_text: '620 场', rates: { win: 58, draw: 24, loss: 18 }, counters: ['敌甲/敌乙/敌丙'],
+            lock_mode: null, lock_hint: null,
+            heroes: [
+              { pos: '大营', name: '将甲', country: '蜀', unit: '步', red: 5, img: 'https://example.test/h1.jpg',
+                tactics: [{ name: '战法一', type: 3, type_label: '主动', img: 'https://example.test/t2.png' }] },
+              { pos: '中军', name: '将乙', country: '魏', unit: '骑', red: 3, img: 'https://example.test/h2.jpg',
+                tactics: [{ name: '战法二', type: 2, type_label: '指挥', img: 'https://example.test/t1.png', progress: 40 }] },
+              { pos: '前锋', name: '将丙', country: '吴', unit: '弓', red: 0, img: '',
+                tactics: [{ name: '战法三', type: 1, type_label: '被动', img: '' }] },
+            ],
+          },
+          {
+            index: 2, name: '将丁/将戊/将己', red: 8, tier_label: '中红', ratio: 1.32, ratio_level: 'bad',
+            fights: 410, fights_text: '410 场', rates: { win: 49, draw: 26, loss: 25 }, counters: [],
+            lock_mode: unlocked >= 2 ? null : 'tactics', lock_hint: unlocked >= 2 ? null : '满 2000 场解锁战法',
+            heroes: [
+              { pos: '大营', name: '将丁', country: '群', unit: '骑', red: 2, img: '',
+                tactics: unlocked >= 2 ? [{ name: '已解锁战法', type: 4, type_label: '追击', img: '' }] : [{ locked: true }, { locked: true }] },
+            ],
+          },
+        ],
+      },
+    });
+    globalThis.__recState = { reports: 1894, unlocked: 1 };
+    act = async (action, payload) => {
+      if (action === 'personal') {
+        __recPush(payload);
+        return makeSampleShowcase(globalThis.__recState.reports, globalThis.__recState.unlocked);
+      }
+      return null;
+    };
+    S.personal.recommend = { query: { top: '5' } };
+    await loadPersonal('recommend');
+    // Cached repeat load with same query must NOT hit server.
+    await loadPersonal('recommend');
+    // In-place progress update (same unlock tier) updates bar directly with zero fetch.
+    syncRecommendProgress({ recommend_progress: { '101': { reports: 1940, unlocked: 1, seq: 11 } } });
+  })()`, Object.assign(context, { __recPush: (p) => recFetches.push(p) }));
+  assert.equal(recFetches.length, 1, 'second identical load and same-tier progress must not re-fetch');
+  const scHtml1 = nodes.get('personal-recommend').innerHTML;
+  assert.ok(scHtml1.includes('sc-kpi-bar') && scHtml1.includes('银河战舰') && scHtml1.includes('1940 / 2000 场'), scHtml1);
+  assert.ok(scHtml1.includes('待解锁') && !scHtml1.includes('已解锁战法'), scHtml1);
+  assert.ok(!scHtml1.includes('style='), 'showcase HTML must have zero inline style attributes for strict CSP');
+  // Cross-tier unlock pushes unlocked=2 -> auto silent refresh unlocks team 2 and toasts!
+  await vm.runInContext(`(async () => {
+    globalThis.__recState.reports = 2000; globalThis.__recState.unlocked = 2;
+    syncRecommendProgress({ recommend_progress: { '101': { reports: 2000, unlocked: 2, seq: 12 } } });
+    await new Promise((r) => setTimeout(r, 10));
+  })()`, context);
+  assert.equal(recFetches.length, 2, 'cross-tier unlock must auto-refresh');
+  const scHtml2 = nodes.get('personal-recommend').innerHTML;
+  assert.ok(scHtml2.includes('已解锁战法'), scHtml2);
+  assert.ok(recToasts.some(([msg, err]) => !err && msg.includes('自动解锁') || msg.includes('全部解锁')));
+
   console.log('UI startup and refresh regression checks passed');
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

@@ -80,7 +80,7 @@ async function open(browser, width, height, theme, mode = '') {
     if (url.host !== 'localhost') { errors.push('unexpected network request'); return route.abort(); }
     if (p === '/' || p === '/banner') return route.fulfill({
       path: path.join(ui, p === '/' ? 'index.html' : 'banner.html'),
-      headers: { 'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'" },
+      headers: { 'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob: https:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'" },
     });
     if (p.startsWith('/ui/') && fs.existsSync(path.join(ui, p.slice(4)))) return route.fulfill({ path: path.join(ui, p.slice(4)) });
     if (p === '/api/ui') return route.fulfill({ json: { theme, desktop: true } });

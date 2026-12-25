@@ -177,7 +177,7 @@ class Handler(BaseHTTPRequestHandler):
         if UI not in path.parents or not path.is_file():
             return self.send(404, {"error": "not found"})
         kind = STATIC_TYPES.get(path.suffix.lower(), "application/octet-stream")
-        headers = (("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; "
+        headers = (("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob: https:; "
                     "style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'"),)
         self.send(200, path.read_bytes(), kind, headers)
 

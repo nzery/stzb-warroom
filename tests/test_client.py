@@ -1214,9 +1214,29 @@ class NotifyTests(unittest.TestCase):
                     return stream
 
             scopes = []
-            follower = Follower(StreamServer(), "t", Path(tmp) / "c.json", on_refresh=scopes.append)
+            recs = []
+            follower = Follower(StreamServer(), "t", Path(tmp) / "c.json",
+                                on_refresh=scopes.append, on_recommend=recs.append)
             follower.follow_once(stop)
             self.assertEqual(scopes, ["prefs"])
+            self.assertEqual(recs, [])
+
+            stream2 = io.BytesIO(
+                b'event: ready\ndata: {"event_epoch": "e1"}\n\n'
+                b'event: refresh\ndata: {"scope": "recommend", "role": 7, "reports": 2000, "unlocked": 5}\n\n'
+            )
+
+            class RecStreamServer(StreamServer):
+                def open(self, path, token, timeout=25):
+                    return stream2
+
+            follower2 = Follower(RecStreamServer(), "t", Path(tmp) / "c2.json",
+                                 on_refresh=scopes.append, on_recommend=recs.append)
+            follower2.follow_once(stop)
+            self.assertEqual(scopes, ["prefs", "recommend"])
+            self.assertEqual(len(recs), 1)
+            self.assertEqual(recs[0]["reports"], 2000)
+            self.assertEqual(recs[0]["unlocked"], 5)
 
     def test_prompt_wake_interrupts_steady_wait(self):
         stop = threading.Event()

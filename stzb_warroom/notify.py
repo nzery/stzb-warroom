@@ -108,11 +108,12 @@ class Follower:
     """
 
     def __init__(self, server, token, path, color=False, show=None, warn=say, ready=None, role=None,
-                 seed=None, on_disabled=None, on_refresh=None, on_stream=None, on_tap=None):
+                 seed=None, on_disabled=None, on_refresh=None, on_recommend=None, on_stream=None, on_tap=None):
         self.server, self.token, self.path, self.color = server, token, Path(path), color
         self.show, self.warn, self.ready, self.role = show or self.print, warn, ready, role
         self.on_disabled = on_disabled
         self.on_refresh = on_refresh
+        self.on_recommend = on_recommend
         self.on_stream = on_stream
         self.on_tap = on_tap
         self.problem = None  # the last problem reported, until the stream opens again
@@ -183,9 +184,15 @@ class Follower:
                     self.after = self.epoch = None
                     return
                 elif kind == "refresh":  # server nudges the client to re-read status/prefs/prompts now
+                    scope = data.get("scope") if isinstance(data, dict) else None
+                    if scope == "recommend" and self.on_recommend and isinstance(data, dict):
+                        try:
+                            self.on_recommend(data)
+                        except Exception:
+                            pass
                     if self.on_refresh:
                         try:
-                            self.on_refresh(data.get("scope"))
+                            self.on_refresh(scope)
                         except Exception:
                             pass
                 elif kind == "unavailable":

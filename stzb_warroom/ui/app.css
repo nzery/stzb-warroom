@@ -34,4 +34,21 @@
   --shadow-md: 0 10px 28px rgba(15, 23, 42, .14), 0 2px 6px rgba(15, 23, 42, .06);
   --bubble-mine-bg: #eaf2ff;
   --bubble-mine-line: rgba(37, 99, 235, .2);
+
+  /* Recommend showcase tokens (light ivory-slate blended seamlessly with the light UI) */
+  --sc-card-bg: linear-gradient(180deg, #ffffff 0%, #fafbfe 100%);
+  --sc-ace-bg: linear-gradient(155deg, #fffdf7 0%, #ffffff 55%, #f7faff 100%);
+  --sc-card-line: rgba(15, 23, 42, .095);
+  --sc-ace-line: rgba(196, 142, 34, .36);
+  --sc-gold: #a66f14;
+  --sc-gold-hi: #7c4f08;
+  --sc-gold-soft: rgba(196, 142, 34, .10);
+  --sc-gold-line: rgba(196, 142, 34, .28);
+  --sc-hero-bg: #1e2430;
+  --sc-tactic-bg: #f3f6fb;
+  --sc-tactic-line: rgba(15, 23, 42, .085);
+  --sc-star-full: #e11d48;
+  --sc-star-on: #d97706;
+  --sc-star-off: rgba(255, 255, 255, .36);
+  --sc-bar-bg: rgba(15, 23, 42, .08);
 }
