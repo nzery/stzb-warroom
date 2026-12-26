@@ -69,6 +69,8 @@ let banner = null;
 let mini = null;
 let toolWindow = null;
 let toolKey = '';
+let toolBorderlessFs = false;
+let toolSavedBounds = null;
 
 function openOutside(url) {
   if (/^https?:\/\//.test(url)) shell.openExternal(url);
@@ -230,8 +232,55 @@ function toolBounds() {
 function sendToolWindowStatus() {
   if (!window || window.isDestroyed()) return;
   const open = Boolean(toolWindow && !toolWindow.isDestroyed());
-  const fullscreen = Boolean(open && toolWindow.isFullScreen());
-  window.webContents.send('tool-window-status', { open, fullscreen, key: open ? toolKey : '' });
+  const displays = screen.getAllDisplays().length;
+  window.webContents.send('tool-window-status', {
+    open,
+    fullscreen: Boolean(open && toolBorderlessFs),
+    key: open ? toolKey : '',
+    displays,
+  });
+}
+
+function setToolBorderlessFs(on) {
+  if (!toolWindow || toolWindow.isDestroyed()) return;
+  const next = Boolean(on);
+  if (next === toolBorderlessFs) return;
+  if (next) {
+    if (toolWindow.isMinimized()) toolWindow.restore();
+    toolSavedBounds = toolWindow.getBounds();
+    const display = screen.getDisplayMatching(toolSavedBounds);
+    toolBorderlessFs = true;
+    toolWindow.setResizable(false);
+    toolWindow.setBounds(display.bounds);
+  } else {
+    toolBorderlessFs = false;
+    toolWindow.setResizable(true);
+    toolWindow.setBounds(toolSavedBounds || toolBounds());
+  }
+  toolWindow.webContents.send('tool-cmd', { type: 'set_fs', fullscreen: toolBorderlessFs });
+  sendToolWindowStatus();
+}
+
+function moveToolNextScreen() {
+  if (!toolWindow || toolWindow.isDestroyed()) return;
+  const displays = screen.getAllDisplays();
+  if (displays.length <= 1) return;
+  const curBounds = toolWindow.getBounds();
+  const curDisplay = screen.getDisplayMatching(curBounds);
+  const idx = displays.findIndex((d) => d.id === curDisplay.id);
+  const target = displays[(idx + 1 + displays.length) % displays.length];
+  if (toolWindow.isMinimized()) toolWindow.restore();
+  if (toolBorderlessFs) {
+    toolWindow.setBounds(target.bounds);
+  } else {
+    const w = Math.min(curBounds.width, target.workArea.width);
+    const h = Math.min(curBounds.height, target.workArea.height);
+    const x = target.workArea.x + Math.round((target.workArea.width - w) / 2);
+    const y = target.workArea.y + Math.round((target.workArea.height - h) / 2);
+    toolWindow.setBounds({ x, y, width: w, height: h });
+    toolSavedBounds = { x, y, width: w, height: h };
+  }
+  sendToolWindowStatus();
 }
 
 function openTool(rawUrl, title, key = '', reload = false) {
@@ -263,10 +312,14 @@ function openTool(rawUrl, title, key = '', reload = false) {
     return;
   }
   toolKey = nextKey;
+  toolBorderlessFs = false;
+  toolSavedBounds = null;
   const bounds = toolBounds();
+  // Frameless normal window (no Windows native exclusive fullscreen, no autoHideMenuBar Alt-trap):
+  // keeps Alt+Tab 100% responsive and gives zero-titlebar pure 16:9 for window capture or 4K borderless fill.
   toolWindow = new BrowserWindow({
-    ...bounds, useContentSize: true, minWidth: TOOL_MIN.width, minHeight: TOOL_MIN.height, title: winTitle, icon,
-    show: false, autoHideMenuBar: true, backgroundColor: '#040404',
+    ...bounds, minWidth: TOOL_MIN.width, minHeight: TOOL_MIN.height, title: winTitle, icon,
+    frame: false, show: false, fullscreenable: false, backgroundColor: '#040404',
     webPreferences: {
       contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, devTools: false,
       partition: 'ephemeral-tool',
@@ -280,11 +333,15 @@ function openTool(rawUrl, title, key = '', reload = false) {
 
   const asciiUa = toolWindow.webContents.getUserAgent().replace(/[^\x20-\x7E]+/g, 'stzb-warroom');
   toolWindow.webContents.setUserAgent(asciiUa);
-  toolWindow.setMenuBarVisibility(false);
   toolWindow.once('ready-to-show', () => {
     if (toolWindow && !toolWindow.isDestroyed()) {
       toolWindow.show();
       sendToolWindowStatus();
+    }
+  });
+  toolWindow.webContents.on('did-finish-load', () => {
+    if (toolWindow && !toolWindow.isDestroyed() && toolBorderlessFs) {
+      toolWindow.webContents.send('tool-cmd', { type: 'set_fs', fullscreen: true });
     }
   });
   toolWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -298,11 +355,10 @@ function openTool(rawUrl, title, key = '', reload = false) {
   toolWindow.webContents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
     const k = String(input.key || '').toLowerCase();
+    if (input.alt && k === 'tab') return;
     if (k === 'f11') {
       event.preventDefault();
-      if (toolWindow && !toolWindow.isDestroyed()) {
-        toolWindow.setFullScreen(!toolWindow.isFullScreen());
-      }
+      setToolBorderlessFs(!toolBorderlessFs);
       return;
     }
     const ctrl = input.control || input.meta;
@@ -315,16 +371,21 @@ function openTool(rawUrl, title, key = '', reload = false) {
   const save = () => {
     clearTimeout(saving);
     saving = setTimeout(() => {
-      if (!toolWindow || toolWindow.isDestroyed() || toolWindow.isMinimized() || toolWindow.isFullScreen()) return;
-      const [x, y] = toolWindow.getPosition(), [width, height] = toolWindow.getContentSize();
-      try { fs.writeFileSync(toolFile(), JSON.stringify({ x, y, width, height })); } catch { /* ignore */ }
+      if (!toolWindow || toolWindow.isDestroyed() || toolWindow.isMinimized() || toolBorderlessFs) return;
+      const b = toolWindow.getBounds();
+      try { fs.writeFileSync(toolFile(), JSON.stringify({ x: b.x, y: b.y, width: b.width, height: b.height })); } catch { /* ignore */ }
     }, 500);
   };
   toolWindow.on('moved', save);
   toolWindow.on('resized', save);
-  toolWindow.on('enter-full-screen', sendToolWindowStatus);
-  toolWindow.on('leave-full-screen', sendToolWindowStatus);
-  toolWindow.on('closed', () => { clearTimeout(saving); toolWindow = null; toolKey = ''; sendToolWindowStatus(); });
+  toolWindow.on('closed', () => {
+    clearTimeout(saving);
+    toolWindow = null;
+    toolKey = '';
+    toolBorderlessFs = false;
+    toolSavedBounds = null;
+    sendToolWindowStatus();
+  });
   toolWindow.loadURL(parsed.href);
   sendToolWindowStatus();
 }
@@ -342,9 +403,9 @@ function controlTool(action) {
     return;
   }
   if (action === 'fullscreen') {
-    if (toolWindow.isMinimized()) toolWindow.restore();
-    toolWindow.setFullScreen(!toolWindow.isFullScreen());
-    sendToolWindowStatus();
+    setToolBorderlessFs(!toolBorderlessFs);
+  } else if (action === 'next_screen') {
+    moveToolNextScreen();
   } else if (action === 'focus') {
     if (toolWindow.isMinimized()) toolWindow.restore();
     toolWindow.show();

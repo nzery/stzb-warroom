@@ -144,8 +144,9 @@ const S = {
   liveCoach: {
     index: null, loadedIndex: null, data: null, error: '', loading: false, saving: false, opening: false,
     start: '18:00', dur: 180, key: '',
-    winOpen: false, winFull: false, winKey: '', remote: null,
-    queueTab: 'waiting', confirmReset: false, confirmClear: false, confirmTimer: null,
+    winOpen: false, winFull: false, winKey: '', displays: 1, remote: null,
+    queueTab: 'waiting', showPendingFriends: false, friendFilter: '',
+    confirmReset: false, confirmClear: false, confirmTimer: null,
   },
   openRows: new Set(),  // the notice rows opened to their lineups (noticeTable)
   clock: 0,  // how far the game's clock is ahead of this computer's (gameNow)
@@ -3280,6 +3281,7 @@ if (!MINI && window.warroomWindow) {
     st.winOpen = Boolean(status.open);
     st.winFull = Boolean(status.fullscreen);
     st.winKey = String(status.key || '');
+    if (Number.isInteger(status.displays) && status.displays > 0) st.displays = status.displays;
     if (!st.winOpen) {
       st.remote = null;
       st.confirmReset = false;
@@ -3334,6 +3336,46 @@ function lcRenderBookingInner(info, startOptions, durOptions, slotsHtml, ev, edi
   `;
 }
 
+function lcRenderFriendRows(friendList, st) {
+  const activeOnly = friendList.filter((item) => item.stage === 'card_sent' || item.stage === 'accepted');
+  const pool = st.showPendingFriends ? friendList : activeOnly;
+  const kw = String(st.friendFilter || '').trim().toLowerCase();
+  const filtered = kw
+    ? pool.filter((item) => (item.douyin || '').toLowerCase().includes(kw) || (item.name || '').toLowerCase().includes(kw))
+    : pool;
+  if (!filtered.length) {
+    if (kw) return `<div class="empty">未匹配到包含「${esc(kw)}」的观众。</div>`;
+    return st.showPendingFriends
+      ? '<div class="empty">当前没有待发卡或新申请的观众。</div>'
+      : '<div class="empty">当前没有已通过好友等待发卡的观众，手机同意好友后会按申请时间排入此处。</div>';
+  }
+  const stageMap = {
+    card_sent: ['已发卡·去点开', ' lc-stage-sent'],
+    accepted: ['待发卡', ' lc-stage-wait'],
+    pending: ['待同意', ''],
+  };
+  return filtered.map((item, idx) => {
+    const [sLbl, sCls] = stageMap[item.stage] || ['待发卡', ' lc-stage-wait'];
+    const pos = item.rank || (idx + 1);
+    return `
+      <div class="lc-qitem${item.stage === 'card_sent' ? ' is-active' : ''}">
+        <div class="lc-qitem-main">
+          <div class="lc-qitem-title">
+            <span class="lc-qrank">${String(pos).padStart(2, '0')}</span>
+            <span class="tag${sCls}">${esc(sLbl)}</span>
+            ${item.douyin ? `<span class="lc-douyin-hi">${esc(item.douyin)}</span>` : ''}
+            <span>${esc(item.name)}</span>
+          </div>
+          <div class="lc-qitem-meta">申请 ${esc(item.time || '—')}${item.age ? ` (${esc(item.age)})` : ''}${item.douyin ? '' : ' · 未备注抖音名'}</div>
+        </div>
+        <div class="lc-qitem-btns">
+          <button type="button" class="btn ghost" data-lc-cmd="remove_friend" data-lc-char="${esc(item.char_id)}">移除</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
 function lcRenderRemoteDeck(st) {
   const r = st.remote;
   if (!r) {
@@ -3372,7 +3414,9 @@ function lcRenderRemoteDeck(st) {
   const waitList = Array.isArray(r.waitingQueue) ? r.waitingQueue : [];
   const friendList = Array.isArray(r.friendQueue) ? r.friendQueue : [];
   const histList = Array.isArray(r.history) ? r.history : [];
-  const qTab = ['waiting', 'friends', 'history'].includes(st.queueTab) ? st.queueTab : 'waiting';
+  const cardWaitCount = friendList.filter((x) => x.stage === 'card_sent' || x.stage === 'accepted').length;
+  const pendingFriendCount = friendList.filter((x) => x.stage === 'pending').length;
+  const leftTab = st.queueTab === 'history' ? 'history' : 'waiting';
 
   const nowHtml = cur
     ? `
@@ -3386,7 +3430,6 @@ function lcRenderRemoteDeck(st) {
       <div class="lc-now-sub">
         <span>${cur.hero_count} 将 · ${cur.five_red_count} 满红</span>
         ${cur.sum_ratio != null ? `<span>${cur.team_count} 队总交换比 ${cur.sum_ratio.toFixed(2)}</span>` : ''}
-        ${r.friendCount != null ? `<span>游戏好友 ${r.friendCount}/100</span>` : ''}
       </div>
     `
     : `
@@ -3395,60 +3438,36 @@ function lcRenderRemoteDeck(st) {
         ${r.cutoffActive ? '<span class="tag warn">已截单</span>' : ''}
       </div>
       <div class="lc-now-sub">
-        <span>待配 ${waitList.length} 位 · 加友排队 ${friendList.length} 位</span>
-        ${r.friendCount != null ? `<span>游戏好友 ${r.friendCount}/100</span>` : ''}
+        <span>待配 ${waitList.length} 位 · 待发卡 ${cardWaitCount} 位</span>
       </div>
     `;
 
-  const stageMap = { pending: ['待同意', ''], accepted: ['等发卡', ''], card_sent: ['已发卡·去点开', ' warn'] };
-  let qRows = '';
-  if (qTab === 'waiting') {
-    qRows = waitList.length ? waitList.map((item, idx) => `
+  const leftRows = leftTab === 'waiting'
+    ? (waitList.length ? waitList.map((item, idx) => `
       <div class="lc-qitem${item.active ? ' is-active' : ''}">
         <div class="lc-qitem-main">
           <div class="lc-qitem-title">
             <span class="lc-qrank">${String(item.rank || idx + 1).padStart(2, '0')}</span>
             <span>${esc(item.name)}</span>
             ${item.active ? '<span class="tag">当前</span>' : ''}
-            ${item.douyin ? `<span class="muted">抖音:${esc(item.douyin)}</span>` : ''}
+            ${item.douyin ? `<span class="lc-douyin-hi">${esc(item.douyin)}</span>` : ''}
           </div>
-          <div class="lc-qitem-meta">${item.hero_count} 将 · ${item.five_red_count} 满红${item.time ? ` · ${esc(item.time)}` : ''}</div>
+          <div class="lc-qitem-meta">${item.hero_count} 将 · ${item.five_red_count} 满红${item.time ? ` · 申请 ${esc(item.time)}` : ''}</div>
         </div>
         <div class="lc-qitem-btns">
           ${!item.active ? `<button type="button" class="btn ghost" data-lc-cmd="select_card" data-lc-id="${esc(item.id)}">上屏</button>` : ''}
           ${idx > 0 ? `<button type="button" class="btn ghost" data-lc-cmd="promote_card" data-lc-id="${esc(item.id)}">置顶</button>` : ''}
-          <button type="button" class="btn ghost" data-lc-cmd="complete_card" data-lc-id="${esc(item.id)}">完成</button>
           <button type="button" class="btn ghost" data-lc-cmd="skip_card" data-lc-id="${esc(item.id)}">跳过</button>
         </div>
       </div>
-    `).join('') : '<div class="empty">待配将队列为空，游戏里点开观众配将卡后会自动排入。</div>';
-  } else if (qTab === 'friends') {
-    qRows = friendList.length ? friendList.map((item, idx) => {
-      const [sLbl, sCls] = stageMap[item.stage] || ['待同意', ''];
-      return `
-        <div class="lc-qitem">
-          <div class="lc-qitem-main">
-            <div class="lc-qitem-title">
-              <span class="lc-qrank">${String(item.rank || idx + 1).padStart(2, '0')}</span>
-              <span>${esc(item.name)}</span>
-              <span class="tag${sCls}">${esc(sLbl)}</span>
-            </div>
-            <div class="lc-qitem-meta">${item.douyin ? `抖音:${esc(item.douyin)}` : '未备注抖音名'}${item.time ? ` · 申请 ${esc(item.time)}${item.age ? ` (${esc(item.age)})` : ''}` : ''}</div>
-          </div>
-          <div class="lc-qitem-btns">
-            <button type="button" class="btn ghost" data-lc-cmd="remove_friend" data-lc-char="${esc(item.char_id)}">移除</button>
-          </div>
-        </div>
-      `;
-    }).join('') : '<div class="empty">加好友排队为空。</div>';
-  } else {
-    qRows = histList.length ? histList.map((item) => `
+    `).join('') : '<div class="empty">待配队列为空，手机点开观众配将卡后会自动按好友申请时间排入。</div>')
+    : (histList.length ? histList.map((item) => `
       <div class="lc-qitem${item.active ? ' is-active' : ''}">
         <div class="lc-qitem-main">
           <div class="lc-qitem-title">
             <span>${esc(item.name)}</span>
             ${item.status === 'skipped' ? '<span class="tag">已跳过</span>' : ''}
-            ${item.douyin ? `<span class="muted">抖音:${esc(item.douyin)}</span>` : ''}
+            ${item.douyin ? `<span class="lc-douyin-hi">${esc(item.douyin)}</span>` : ''}
           </div>
           <div class="lc-qitem-meta">${item.hero_count} 将 · ${item.five_red_count} 满红${item.time ? ` · ${esc(item.time)}` : ''}</div>
         </div>
@@ -3458,22 +3477,16 @@ function lcRenderRemoteDeck(st) {
           <button type="button" class="btn ghost" data-lc-cmd="delete_card" data-lc-id="${esc(item.id)}">删除</button>
         </div>
       </div>
-    `).join('') : '<div class="empty">暂无今日已完成记录。</div>';
-  }
+    `).join('') : '<div class="empty">暂无今日已完成记录。</div>');
+
+  const friendRows = lcRenderFriendRows(friendList, st);
 
   return `
     <div class="card lc-remote-card">
-      <div class="card-head">
-        <h3><i>${icon('sliders')}</i>主屏遥控台</h3>
-        <div class="row-actions">
-          ${r.analyzing ? '<button type="button" class="btn ghost small" data-lc-cmd="skip_ceremony">跳过动画 (Space)</button>' : ''}
-          <span class="tag">${r.hideBar ? '纯 16:9 画面' : '已显示画布顶栏'}</span>
-        </div>
-      </div>
-
       <div class="lc-remote-top">
         <div class="lc-now-main">${nowHtml}</div>
         <div class="lc-now-progress">
+          ${r.analyzing ? '<button type="button" class="btn ghost small" data-lc-cmd="skip_ceremony">跳过动画 (Space)</button>' : ''}
           <div class="lc-goal-box">
             <div class="lc-goal-row"><span>本场进度</span><strong>${done} / ${goal}</strong></div>
             <div class="lc-goal-track"><div class="lc-goal-fill" data-pct="${pct}"></div></div>
@@ -3516,19 +3529,34 @@ function lcRenderRemoteDeck(st) {
       </div>
     </div>
 
-    <div class="card lc-queue-card">
-      <div class="lc-queue-head">
-        <div class="lc-qtabs" role="tablist">
-          <button type="button" class="lc-qtab${qTab === 'waiting' ? ' active' : ''}" data-lc-qtab="waiting">待配队列<span class="cnt">${waitList.length}</span></button>
-          <button type="button" class="lc-qtab${qTab === 'friends' ? ' active' : ''}" data-lc-qtab="friends">加友排队<span class="cnt">${friendList.length}</span></button>
-          <button type="button" class="lc-qtab${qTab === 'history' ? ' active' : ''}" data-lc-qtab="history">今日历史<span class="cnt">${histList.length}</span></button>
+    <div class="lc-split-queues">
+      <div class="card">
+        <div class="lc-col-head">
+          <div class="lc-qtabs" role="tablist">
+            <button type="button" class="lc-qtab${leftTab === 'waiting' ? ' active' : ''}" data-lc-qtab="waiting">待配队列<span class="cnt">${waitList.length}</span></button>
+            <button type="button" class="lc-qtab${leftTab === 'history' ? ' active' : ''}" data-lc-qtab="history">历史<span class="cnt">${histList.length}</span></button>
+          </div>
+          <div class="lc-qops">
+            <button type="button" class="btn ghost small${st.confirmReset ? ' is-warn' : ''}" data-lc-cmd="reset_session">${st.confirmReset ? '再点确认' : '新场次'}</button>
+            <button type="button" class="btn ghost small${st.confirmClear ? ' is-warn' : ''}" data-lc-cmd="clear_all">${st.confirmClear ? '再点清空' : '清空'}</button>
+          </div>
         </div>
-        <div class="lc-qops">
-          <button type="button" class="btn ghost small${st.confirmReset ? ' is-warn' : ''}" data-lc-cmd="reset_session">${st.confirmReset ? '再点确认新场次' : '开启新场次'}</button>
-          <button type="button" class="btn ghost small${st.confirmClear ? ' is-warn' : ''}" data-lc-cmd="clear_all">${st.confirmClear ? '再点确认清空' : '清空记录'}</button>
-        </div>
+        <p class="lc-order-hint">按好友申请时间顺序排队，不因手机点卡顺序错乱</p>
+        <div class="lc-qlist" id="lc-wait-list">${leftRows}</div>
       </div>
-      <div class="lc-qlist">${qRows}</div>
+
+      <div class="card">
+        <div class="lc-col-head">
+          <span class="lc-col-title">待发卡队列<span class="cnt">${cardWaitCount}</span></span>
+          <button type="button" class="btn ghost small${st.showPendingFriends ? ' is-on' : ''}" id="lc-toggle-pending">
+            ${st.showPendingFriends ? '仅看待发卡' : `含未同意 (${pendingFriendCount})`}
+          </button>
+        </div>
+        <div class="lc-search-bar">
+          <input type="text" id="lc-friend-search" value="${esc(st.friendFilter || '')}" placeholder="输抖音备注或游戏名，秒查排第几…">
+        </div>
+        <div class="lc-qlist" id="lc-friend-list">${friendRows}</div>
+      </div>
     </div>
   `;
 }
@@ -3553,7 +3581,7 @@ function renderLiveCoach(d = S.data) {
   const key = JSON.stringify([
     list.map((x) => `${x.index}:${x.label}`),
     picked.index, st.loading, st.error, st.saving, st.opening,
-    st.winOpen, st.winFull, st.winKey, st.queueTab, st.confirmReset, st.confirmClear,
+    st.winOpen, st.winFull, st.winKey, st.displays, st.queueTab, st.showPendingFriends, st.confirmReset, st.confirmClear,
     info ? [info.official, info.name, info.friend_name, info.live_window, info.phase, info.in_window, info.can_edit, info.cooldown_remaining, info.slots] : null,
     st.remote,
   ]);
@@ -3688,28 +3716,54 @@ function renderLiveCoach(d = S.data) {
     </div>
   `;
 
-  const prevQueueScroll = root.querySelector('.lc-qlist')?.scrollTop || 0;
-  root.innerHTML = `
-    <div class="overview-summary lc-summary">
-      <div class="hero ${heroCls}">
-        <div class="hero-icon">${icon('layers')}</div>
-        <div class="hero-text">
-          <div class="lc-title-row">
-            <h2>${esc(heroTitle)}</h2>
-            <span class="state ${stateCls}">${esc(stateLabel)}</span>
-          </div>
-          <p>${esc(heroDesc)}</p>
-        </div>
-        <div class="hero-actions">${heroActions}</div>
-      </div>
-      ${statsStrip}
-      <div class="lc-acct-bar">
-        <span>当前直播账号</span>
-        ${acctControl}
-        <span class="lc-acct-meta">${list.length > 1 ? `本机共有 ${list.length} 个账号已开通，切换后立即同步` : '独立纯 16:9 画布 · 支持窗口采集与 F11 全屏'}</span>
-      </div>
-    </div>
+  const prevWaitScroll = root.querySelector('#lc-wait-list')?.scrollTop || 0;
+  const prevFriendScroll = root.querySelector('#lc-friend-list')?.scrollTop || 0;
+  const searchFocused = document.activeElement?.id === 'lc-friend-search';
+  const searchSel = searchFocused ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
+  const fc = st.remote && typeof st.remote.friendCount === 'number' ? st.remote.friendCount : null;
+  const fcCls = fc !== null ? (fc >= 98 ? ' full' : fc >= 90 ? ' warn' : '') : '';
 
+  const topBlock = canvasActive
+    ? `
+      <div class="lc-live-bar">
+        <div class="lc-live-meta">
+          <strong>${esc(heroTitle)}</strong>
+          <span class="state ${stateCls}">${esc(stateLabel)}</span>
+          ${fc !== null ? `<span class="lc-friend-pill${fcCls}">好友 ${fc}/100</span>` : ''}
+          ${list.length > 1 ? acctControl : ''}
+        </div>
+        <div class="lc-live-ops">
+          ${st.displays > 1 ? '<button type="button" class="btn ghost" id="lc-win-screen">移至下块屏</button>' : ''}
+          <button type="button" class="btn ghost" id="lc-win-full">${st.winFull ? '退出全屏 (F11)' : '画布全屏 (F11)'}</button>
+          <button type="button" class="btn ghost" id="lc-win-focus">前置画布</button>
+          <button type="button" class="btn ghost" id="lc-win-close">关闭画布</button>
+        </div>
+      </div>
+    `
+    : `
+      <div class="overview-summary lc-summary">
+        <div class="hero ${heroCls}">
+          <div class="hero-icon">${icon('layers')}</div>
+          <div class="hero-text">
+            <div class="lc-title-row">
+              <h2>${esc(heroTitle)}</h2>
+              <span class="state ${stateCls}">${esc(stateLabel)}</span>
+            </div>
+            <p>${esc(heroDesc)}</p>
+          </div>
+          <div class="hero-actions">${heroActions}</div>
+        </div>
+        ${statsStrip}
+        <div class="lc-acct-bar">
+          <span>当前直播账号</span>
+          ${acctControl}
+          <span class="lc-acct-meta">${list.length > 1 ? `本机共有 ${list.length} 个账号已开通，切换后立即同步` : '独立纯 16:9 画布 · 支持窗口采集与 F11 无边框全屏'}</span>
+        </div>
+      </div>
+    `;
+
+  root.innerHTML = `
+    ${topBlock}
     ${canvasActive ? lcRenderRemoteDeck(st) : ''}
     ${bookingSection}
     ${tipsSection}
@@ -3718,8 +3772,17 @@ function renderLiveCoach(d = S.data) {
   root.querySelectorAll('.lc-goal-fill[data-pct]').forEach((node) => {
     node.style.width = `${Math.max(0, Math.min(100, Number(node.dataset.pct) || 0))}%`;
   });
-  const nextQList = root.querySelector('.lc-qlist');
-  if (nextQList && prevQueueScroll > 0) nextQList.scrollTop = prevQueueScroll;
+  const nextWaitList = root.querySelector('#lc-wait-list');
+  if (nextWaitList && prevWaitScroll > 0) nextWaitList.scrollTop = prevWaitScroll;
+  const nextFriendList = root.querySelector('#lc-friend-list');
+  if (nextFriendList && prevFriendScroll > 0) nextFriendList.scrollTop = prevFriendScroll;
+  if (searchFocused) {
+    const inp = $('lc-friend-search');
+    if (inp) {
+      inp.focus();
+      if (searchSel && typeof searchSel[0] === 'number') inp.setSelectionRange(searchSel[0], searchSel[1]);
+    }
+  }
 
   $('lc-account-select')?.addEventListener('change', (e) => {
     const nextIdx = Number(e.target.value);
@@ -3730,9 +3793,26 @@ function renderLiveCoach(d = S.data) {
     loadLiveCoach(nextIdx, { force: true });
   });
   $('lc-refresh-btn')?.addEventListener('click', () => loadLiveCoach(picked.index, { force: true }));
+  $('lc-win-screen')?.addEventListener('click', (e) => { e.currentTarget.blur(); window.warroomWindow?.toolControl?.('next_screen'); });
   $('lc-win-full')?.addEventListener('click', (e) => { e.currentTarget.blur(); window.warroomWindow?.toolControl?.('fullscreen'); });
   $('lc-win-focus')?.addEventListener('click', (e) => { e.currentTarget.blur(); window.warroomWindow?.toolControl?.('focus'); });
   $('lc-win-close')?.addEventListener('click', (e) => { e.currentTarget.blur(); window.warroomWindow?.toolControl?.('close'); });
+  $('lc-toggle-pending')?.addEventListener('click', (e) => {
+    e.currentTarget.blur();
+    st.showPendingFriends = !st.showPendingFriends;
+    st.key = '';
+    renderLiveCoach(S.data);
+  });
+  $('lc-friend-search')?.addEventListener('input', (e) => {
+    st.friendFilter = e.target.value;
+    const box = $('lc-friend-list');
+    if (box && st.remote) {
+      box.innerHTML = lcRenderFriendRows(Array.isArray(st.remote.friendQueue) ? st.remote.friendQueue : [], st);
+      box.querySelectorAll('[data-lc-cmd="remove_friend"]').forEach((b) => {
+        b.addEventListener('click', () => { b.blur(); lcSendCmd({ type: 'remove_friend', char_id: b.dataset.lcChar || '' }); });
+      });
+    }
+  });
   $('lc-start-select')?.addEventListener('change', (e) => {
     st.start = e.target.value;
     lcUpdateBookingPreview();

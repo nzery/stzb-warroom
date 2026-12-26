@@ -1131,6 +1131,34 @@ body:not(.mini) #notice-list .notice .body.view .vtable { margin: 3px 0 0; borde
 .lc-slots.is-compact { margin-bottom: 0; }
 .lc-reconnect-bar { margin-top: 10px; display: flex; justify-content: flex-end; }
 
+/* Compact live cockpit bar + side-by-side dual queue board */
+.lc-live-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 10px 14px; margin-bottom: 12px; border-radius: var(--radius); background: var(--panel);
+  border: 1px solid var(--line); box-shadow: var(--card-shine), var(--shadow); }
+.lc-live-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.lc-live-meta strong { font-size: 14px; color: var(--text); }
+.lc-live-meta select { padding: 3px 8px; font-size: 12px; max-width: 190px; }
+.lc-live-ops { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.lc-live-ops .btn { padding: 4px 10px; font-size: 12.5px; height: 30px; }
+.lc-friend-pill { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; font-variant-numeric: tabular-nums;
+  background: var(--panel2); border: 1px solid var(--line2); color: var(--muted); }
+.lc-friend-pill.warn { background: var(--warning); color: var(--amber); border-color: color-mix(in srgb, var(--amber) 40%, var(--line)); }
+.lc-friend-pill.full { background: var(--negative); color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, var(--line)); }
+
+.lc-split-queues { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 12px; align-items: start; }
+.lc-split-queues .card { margin-bottom: 0; padding: 13px 14px; }
+.lc-split-queues .lc-qlist { max-height: 330px; }
+.lc-col-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 9px; }
+.lc-col-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 700; color: var(--text); }
+.lc-col-title .cnt { padding: 0 7px; border-radius: 999px; font-size: 11.5px; font-variant-numeric: tabular-nums;
+  background: var(--soft); color: var(--accent); }
+.lc-search-bar { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.lc-search-bar input { flex: 1; min-width: 0; height: 30px; padding: 0 10px; font-size: 12.5px; }
+.lc-stage-sent { background: var(--negative); color: var(--red); border: 1px solid color-mix(in srgb, var(--red) 35%, var(--line)); }
+.lc-stage-wait { background: var(--warning); color: var(--amber); border: 1px solid color-mix(in srgb, var(--amber) 35%, var(--line)); }
+.lc-douyin-hi { color: var(--accent); font-weight: 650; }
+.lc-order-hint { margin: 0 0 8px; font-size: 11.5px; color: var(--faint); }
+
 @media (max-width: 900px) {
   .lc-summary .ov-stats { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 12px 14px; }
   .lc-summary .ov-stat { padding: 0; }
@@ -1138,6 +1166,7 @@ body:not(.mini) #notice-list .notice .body.view .vtable { margin: 3px 0 0; borde
   .lc-book-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .lc-tips { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .lc-flow-actions { grid-template-columns: minmax(0, 1fr); }
+  .lc-split-queues { grid-template-columns: minmax(0, 1fr); }
   .lc-acct-bar .lc-acct-meta { margin-left: 0; }
 }
 

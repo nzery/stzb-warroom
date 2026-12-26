@@ -661,8 +661,11 @@ async function checkLiveTool(browser) {
       await page.click('#lc-win-full');
       await page.click('[data-lc-cmd="next"]');
       await page.click('[data-lc-cmd="top_4"]');
-      await page.click('[data-lc-qtab="friends"]');
-      await page.locator('.lc-qlist', { hasText: '江东少年' }).waitFor();
+      // Right-hand "待发卡队列" is visible side-by-side without switching tabs
+      await page.locator('#lc-friend-list', { hasText: '江东少年' }).waitFor();
+      await page.fill('#lc-friend-search', '小周');
+      await page.locator('#lc-friend-list', { hasText: '江东少年' }).waitFor();
+      await page.fill('#lc-friend-search', '');
       const cmds = await page.evaluate(() => ({ cmds: window.__toolCmds, ctrls: window.__toolControls }));
       assert.ok(cmds.ctrls.includes('fullscreen'));
       assert.ok(cmds.cmds.some((c) => c.type === 'next'));
