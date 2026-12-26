@@ -66,6 +66,7 @@ nav { display: grid; gap: 2px; padding: 2px 0 8px; }
 .dot.wait { color: var(--amber); }
 
 .main { flex: 1; min-width: 0; overflow-y: auto; background: var(--canvas-glow), var(--bg); background-attachment: local; }
+body:not(.mini) .main { scrollbar-gutter: stable; }
 .topbar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between;
   gap: 12px; padding: 0 var(--gutter); height: 40px; min-height: 40px; flex: none;
   background: color-mix(in srgb, var(--panel) 92%, transparent); backdrop-filter: blur(10px);
@@ -1127,13 +1128,8 @@ body:not(.mini) #notice-list .notice .body.view .vtable { margin: 3px 0 0; borde
 .lc-qitem-meta { margin-top: 2px; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lc-qitem-btns { display: inline-flex; gap: 5px; flex-shrink: 0; }
 .lc-qitem-btns .btn { padding: 3px 9px; font-size: 12px; height: 26px; }
-.lc-fold { padding: 0; }
-.lc-fold > summary { list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 12px 16px; cursor: pointer; font-size: 13.5px; font-weight: 650; color: var(--text); }
-.lc-fold > summary::-webkit-details-marker { display: none; }
-.lc-fold > summary span.lc-fold-title { display: inline-flex; align-items: center; gap: 8px; }
-.lc-fold > summary i, .lc-fold > summary svg { width: 15px; height: 15px; color: var(--accent); flex-shrink: 0; }
-.lc-fold-body { padding: 0 16px 14px; border-top: 1px solid var(--line); padding-top: 12px; }
+.lc-slots.is-compact { margin-bottom: 0; }
+.lc-reconnect-bar { margin-top: 10px; display: flex; justify-content: flex-end; }
 
 @media (max-width: 900px) {
   .lc-summary .ov-stats { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 12px 14px; }

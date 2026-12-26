@@ -8,7 +8,7 @@ const pathname = window.location.pathname;
 if (proto === 'http:' && host === '127.0.0.1') {
   contextBridge.exposeInMainWorld('warroomWindow', {
     openMini: () => ipcRenderer.send('mini-open'),
-    openTool: (url, title, key) => ipcRenderer.send('tool-open', url, title, key),
+    openTool: (url, title, key, reload) => ipcRenderer.send('tool-open', url, title, key, Boolean(reload)),
     toolControl: (action) => ipcRenderer.send('tool-control', action),
     toolCmd: (cmd) => ipcRenderer.send('tool-cmd', cmd),
     onToolState: (fn) => {
@@ -23,10 +23,18 @@ if (proto === 'http:' && host === '127.0.0.1') {
       ipcRenderer.on('tool-window-status', handler);
       return () => ipcRenderer.removeListener('tool-window-status', handler);
     },
+    onToolToast: (fn) => {
+      if (typeof fn !== 'function') return () => {};
+      const handler = (_e, msg) => fn(msg);
+      ipcRenderer.on('tool-toast', handler);
+      return () => ipcRenderer.removeListener('tool-toast', handler);
+    },
   });
 } else if (proto === 'https:' && pathname === '/live') {
   contextBridge.exposeInMainWorld('warroomBridge', {
     emitState: (state) => ipcRenderer.send('tool-state', state),
+    emitToast: (msg) => ipcRenderer.send('tool-toast', String(msg || '')),
+    copyText: (text) => ipcRenderer.send('tool-copy', String(text || '')),
     onCommand: (fn) => {
       if (typeof fn !== 'function') return () => {};
       const handler = (_e, cmd) => fn(cmd);

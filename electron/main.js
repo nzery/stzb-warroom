@@ -7,7 +7,7 @@
 // front, or starts the banners. The banners outlive the main window: the program keeps running when
 // it is closed, and a notice is wanted most while playing.
 
-const { app, BrowserWindow, Menu, ipcMain, screen, shell } = require('electron');
+const { app, BrowserWindow, clipboard, Menu, ipcMain, screen, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -234,7 +234,7 @@ function sendToolWindowStatus() {
   window.webContents.send('tool-window-status', { open, fullscreen, key: open ? toolKey : '' });
 }
 
-function openTool(rawUrl, title, key = '') {
+function openTool(rawUrl, title, key = '', reload = false) {
   let parsed;
   try {
     parsed = new URL(String(rawUrl || ''));
@@ -247,13 +247,15 @@ function openTool(rawUrl, title, key = '') {
   const nextKey = String(key || '');
   if (toolWindow && !toolWindow.isDestroyed()) {
     if (toolWindow.isMinimized()) toolWindow.restore();
-    if (nextKey && toolKey && nextKey !== toolKey) {
-      toolKey = nextKey;
+    if (reload || (nextKey && toolKey && nextKey !== toolKey)) {
+      if (nextKey) toolKey = nextKey;
       toolWindow.setTitle(winTitle);
       toolWindow.loadURL(parsed.href);
     }
-    toolWindow.show();
-    toolWindow.focus();
+    if (!reload) {
+      toolWindow.show();
+      toolWindow.focus();
+    }
     sendToolWindowStatus();
     return;
   }
@@ -404,7 +406,9 @@ if (pageUrl && !app.requestSingleInstanceLock()) {
     banner.showInactive();
   });
   ipcMain.on('mini-open', (event) => { if (window && event.sender === window.webContents) openMini(); });
-  ipcMain.on('tool-open', (event, url, title, key) => { if (window && event.sender === window.webContents) openTool(url, title, key); });
+  ipcMain.on('tool-open', (event, url, title, key, reload) => {
+    if (window && event.sender === window.webContents) openTool(url, title, key, Boolean(reload));
+  });
   ipcMain.on('tool-control', (event, action) => { if (window && event.sender === window.webContents) controlTool(String(action || '')); });
   ipcMain.on('tool-cmd', (event, cmd) => {
     if (window && event.sender === window.webContents && toolWindow && !toolWindow.isDestroyed() && cmd && typeof cmd === 'object') {
@@ -415,6 +419,18 @@ if (pageUrl && !app.requestSingleInstanceLock()) {
     if (toolWindow && !toolWindow.isDestroyed() && event.sender === toolWindow.webContents
         && window && !window.isDestroyed() && state && typeof state === 'object') {
       window.webContents.send('tool-state', state);
+    }
+  });
+  ipcMain.on('tool-toast', (event, msg) => {
+    if (toolWindow && !toolWindow.isDestroyed() && event.sender === toolWindow.webContents
+        && window && !window.isDestroyed() && typeof msg === 'string' && msg.trim()) {
+      window.webContents.send('tool-toast', msg.trim().slice(0, 160));
+    }
+  });
+  ipcMain.on('tool-copy', (event, text) => {
+    if (toolWindow && !toolWindow.isDestroyed() && event.sender === toolWindow.webContents
+        && toolKey === 'lc:official' && typeof text === 'string' && text) {
+      clipboard.writeText(text.slice(0, 8192));
     }
   });
   ipcMain.on('banner-hide', (event) => { if (fromBanner(event)) banner.hide(); });

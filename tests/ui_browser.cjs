@@ -73,17 +73,20 @@ async function open(browser, width, height, theme, mode = '') {
     if (!sessionStorage.getItem('browser')) {
       window.__toolWinListeners = [];
       window.__toolStateListeners = [];
+      window.__toolToastListeners = [];
       window.__toolCmds = [];
       window.__toolControls = [];
       window.__emitToolWindow = (st) => window.__toolWinListeners.forEach((fn) => fn(st));
       window.__emitToolState = (st) => window.__toolStateListeners.forEach((fn) => fn(st));
+      window.__emitToolToast = (msg) => window.__toolToastListeners.forEach((fn) => fn(msg));
       window.warroomWindow = {
         openMini() {},
-        openTool(url, title, key) { window.__openedTools = (window.__openedTools || []).concat([{ url, title, key }]); },
+        openTool(url, title, key, reload) { window.__openedTools = (window.__openedTools || []).concat([{ url, title, key, reload: Boolean(reload) }]); },
         toolControl(action) { window.__toolControls.push(action); },
         toolCmd(cmd) { window.__toolCmds.push(cmd); },
         onToolWindow(fn) { window.__toolWinListeners.push(fn); return () => {}; },
         onToolState(fn) { window.__toolStateListeners.push(fn); return () => {}; },
+        onToolToast(fn) { window.__toolToastListeners.push(fn); return () => {}; },
       };
     }
     window.bannerWindow = { fit() {}, open() {}, hide() {}, quit() {} };
@@ -615,7 +618,7 @@ async function checkLiveTool(browser) {
       // Simulate isolated canvas window running & streaming live state back to main deck
       await page.evaluate(() => {
         window.__emitToolWindow({ open: true, fullscreen: false, key: 'lc:2' });
-        window.__emitToolState({
+        window.__lastSnap = {
           connected: true, unauthorized: false, standby: false, gateMessage: '',
           official: false, allowCopy: true, hideBar: true, pureMode: false, showGuide: false, cutoffActive: false,
           view: 'roster', top: 5, wander: false, maskName: false, confirmedDone: false, viewingHistory: false,
@@ -633,10 +636,26 @@ async function checkLiveTool(browser) {
           history: [
             { id: 'c0', name: '幽州老将', douyin: '大牛', hero_count: 75, five_red_count: 9, status: 'done', time: '20:55:10', active: false },
           ],
-        });
+        };
+        window.__emitToolState(window.__lastSnap);
       });
       await page.locator('.lc-remote-card .lc-now-name', { hasText: '荆州太守' }).waitFor();
+      // Schedule/booking block must be hidden once canvas is running
+      assert.equal(await page.locator('#lc-start-select').count(), 0);
+      assert.equal(await page.locator('.lc-slots').count(), 0);
       if (width === 1036) await shot(`live-coach-remote-${theme}`);
+
+      // Receiving identical state snapshot must NOT rebuild DOM
+      const sameNode = await page.evaluate(() => {
+        const before = document.querySelector('.lc-remote-card');
+        window.__emitToolState(window.__lastSnap || null);
+        return document.querySelector('.lc-remote-card') === before;
+      });
+      assert.equal(sameNode, true);
+
+      // Canvas toast relays cleanly into main window toast
+      await page.evaluate(() => window.__emitToolToast('已复制配将方案'));
+      await page.locator('#toasts .toast', { hasText: '已复制配将方案' }).waitFor();
 
       // Clicking main deck buttons & fullscreen button sends IPC commands without touching canvas window
       await page.click('#lc-win-full');
@@ -648,6 +667,16 @@ async function checkLiveTool(browser) {
       assert.ok(cmds.ctrls.includes('fullscreen'));
       assert.ok(cmds.cmds.some((c) => c.type === 'next'));
       assert.ok(cmds.cmds.some((c) => c.type === 'set_top' && c.top === 4));
+
+      // Unauthorized state offers one-click in-place reconnect (reload=true)
+      await page.evaluate(() => window.__emitToolState({
+        connected: false, unauthorized: true, standby: false, gateMessage: '当前状态已失效',
+      }));
+      await page.locator('#lc-reconnect-btn').waitFor();
+      await page.click('#lc-reconnect-btn');
+      await page.waitForFunction(() => (window.__openedTools || []).length === 2);
+      const reconnected = await page.evaluate(() => window.__openedTools[1]);
+      assert.equal(reconnected.reload, true);
 
       assert.deepEqual(fixture.errors, []);
       await page.close();

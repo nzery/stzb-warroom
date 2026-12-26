@@ -3293,8 +3293,10 @@ if (!MINI && window.warroomWindow) {
     const st = S.liveCoach;
     st.remote = snapshot;
     st.winOpen = true;
-    st.key = '';
     if (S.page === 'live_coach') renderLiveCoach(S.data);
+  });
+  window.warroomWindow.onToolToast?.((msg) => {
+    if (typeof msg === 'string' && msg.trim()) toast(msg.trim());
   });
 }
 
@@ -3354,8 +3356,9 @@ function lcRenderRemoteDeck(st) {
         </div>
         <div class="banner warn lc-msg">
           <i>${icon('alert')}</i>
-          <div class="text">${esc(r.gateMessage || (r.standby ? '当前不在直播时段，到时间后画布将自动切入。' : '当前状态已失效，请重新打开画布。'))}</div>
+          <div class="text">${esc(r.gateMessage || (r.standby ? '当前不在直播时段，到时间后画布将自动切入。' : '当前状态已失效，请重新连接画布。'))}</div>
         </div>
+        ${r.unauthorized ? `<div class="lc-reconnect-bar"><button type="button" class="btn primary" id="lc-reconnect-btn"${st.opening ? ' disabled' : ''}>${st.opening ? '<span class="spin"></span>正在重连…' : `<i>${icon('refresh')}</i>重新连接画布`}</button></div>` : ''}
       </div>
     `;
   }
@@ -3635,25 +3638,27 @@ function renderLiveCoach(d = S.data) {
   `;
 
   const bookingBody = lcRenderBookingInner(info, startOptions, durOptions, slotsHtml, ev, editLocked, st);
-  const bookingSection = (canvasActive || (info && info.official))
-    ? (info && info.official && !(info.slots || []).length ? '' : `
-      <details class="card lc-fold">
-        <summary>
-          <span class="lc-fold-title"><i>${icon('clock')}</i>${info && info.official ? '当前已排期时段（仅供参考）' : `直播时段预约（${esc(info ? info.live_window : '北京时间')}）`}</span>
-          <span class="tag${info && !info.official && !info.can_edit ? ' warn' : ''}">${info && info.official ? '不限时' : (info && !info.can_edit ? '24 小时冷却中' : '展开设置')}</span>
-        </summary>
-        <div class="lc-fold-body">${bookingBody}</div>
-      </details>
-    `)
-    : `
-      <div class="card">
-        <div class="card-head">
-          <h3><i>${icon('clock')}</i>直播时段预约（北京时间）</h3>
-          <span class="tag${info && !info.can_edit ? ' warn' : ''}">${info && !info.can_edit ? '24 小时冷却中' : '单次 1～4 小时'}</span>
+  const bookingSection = canvasActive
+    ? ''
+    : (info && info.official
+      ? ((info.slots || []).length ? `
+        <div class="card">
+          <div class="card-head">
+            <h3><i>${icon('clock')}</i>当前已排期时段（仅供参考）</h3>
+            <span class="tag">不限时</span>
+          </div>
+          <div class="lc-slots is-compact">${slotsHtml}</div>
         </div>
-        ${bookingBody}
-      </div>
-    `;
+      ` : '')
+      : `
+        <div class="card">
+          <div class="card-head">
+            <h3><i>${icon('clock')}</i>直播时段预约（北京时间）</h3>
+            <span class="tag${info && !info.can_edit ? ' warn' : ''}">${info && !info.can_edit ? '24 小时冷却中' : '单次 1～4 小时'}</span>
+          </div>
+          ${bookingBody}
+        </div>
+      `);
 
   const tipsSection = canvasActive ? '' : `
     <div class="card">
@@ -3683,6 +3688,7 @@ function renderLiveCoach(d = S.data) {
     </div>
   `;
 
+  const prevQueueScroll = root.querySelector('.lc-qlist')?.scrollTop || 0;
   root.innerHTML = `
     <div class="overview-summary lc-summary">
       <div class="hero ${heroCls}">
@@ -3712,6 +3718,8 @@ function renderLiveCoach(d = S.data) {
   root.querySelectorAll('.lc-goal-fill[data-pct]').forEach((node) => {
     node.style.width = `${Math.max(0, Math.min(100, Number(node.dataset.pct) || 0))}%`;
   });
+  const nextQList = root.querySelector('.lc-qlist');
+  if (nextQList && prevQueueScroll > 0) nextQList.scrollTop = prevQueueScroll;
 
   $('lc-account-select')?.addEventListener('change', (e) => {
     const nextIdx = Number(e.target.value);
@@ -3752,7 +3760,7 @@ function renderLiveCoach(d = S.data) {
       renderLiveCoach(S.data);
     }
   });
-  $('lc-open-btn')?.addEventListener('click', async () => {
+  const launchCanvas = async (reload = false) => {
     if (st.opening) return;
     st.opening = true;
     st.key = '';
@@ -3762,7 +3770,7 @@ function renderLiveCoach(d = S.data) {
       if (res && typeof res.url === 'string' && res.url.startsWith('https://')) {
         if (window.warroomWindow?.openTool) {
           st.remote = null;
-          window.warroomWindow.openTool(res.url, res.title || '工作台', res.key || '');
+          window.warroomWindow.openTool(res.url, res.title || '工作台', res.key || '', reload);
         } else {
           window.open(res.url, '_blank', 'noopener');
         }
@@ -3772,7 +3780,9 @@ function renderLiveCoach(d = S.data) {
       st.key = '';
       renderLiveCoach(S.data);
     }
-  });
+  };
+  $('lc-open-btn')?.addEventListener('click', () => launchCanvas(false));
+  $('lc-reconnect-btn')?.addEventListener('click', () => launchCanvas(true));
 
   root.querySelectorAll('[data-lc-qtab]').forEach((btn) => {
     btn.addEventListener('click', () => {
