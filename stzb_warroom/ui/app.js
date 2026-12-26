@@ -3351,16 +3351,16 @@ function lcRenderFriendRows(friendList, st) {
   if (!filtered.length) {
     if (kw) return `<div class="empty">未匹配到包含「${esc(kw)}」的观众。</div>`;
     return st.showPendingFriends
-      ? '<div class="empty">当前没有待发卡或新申请的观众。</div>'
-      : '<div class="empty">当前没有已通过好友等待发卡的观众，手机同意好友后会按申请时间排入此处。</div>';
+      ? '<div class="empty">当前没有待发配将请求或新申请的观众。</div>'
+      : '<div class="empty">当前没有已通过好友等待发配将请求的观众，手机同意好友后会按申请时间排入此处。</div>';
   }
   const stageMap = {
-    card_sent: ['已发卡·去点开', ' lc-stage-sent'],
-    accepted: ['待发卡', ' lc-stage-wait'],
+    card_sent: ['已发请求·去点开', ' lc-stage-sent'],
+    accepted: ['待发请求', ' lc-stage-wait'],
     pending: ['待同意', ''],
   };
   return filtered.map((item, idx) => {
-    const [sLbl, sCls] = stageMap[item.stage] || ['待发卡', ' lc-stage-wait'];
+    const [sLbl, sCls] = stageMap[item.stage] || ['待发请求', ' lc-stage-wait'];
     const pos = item.rank || (idx + 1);
     return `
       <div class="lc-qitem${item.stage === 'card_sent' ? ' is-active' : ''}">
@@ -3439,11 +3439,11 @@ function lcRenderRemoteDeck(st) {
     `
     : `
       <div class="lc-now-head">
-        <span class="lc-now-name">等待下一位观众发配将卡</span>
+        <span class="lc-now-name">等待下一位观众发配将请求</span>
         ${r.cutoffActive ? '<span class="tag warn">已截单</span>' : ''}
       </div>
       <div class="lc-now-sub">
-        <span>待配 ${waitList.length} 位 · 待发卡 ${cardWaitCount} 位</span>
+        <span>待配 ${waitList.length} 位 · 待发请求 ${cardWaitCount} 位</span>
       </div>
     `;
 
@@ -3465,7 +3465,7 @@ function lcRenderRemoteDeck(st) {
           <button type="button" class="btn ghost" data-lc-cmd="skip_card" data-lc-id="${esc(item.id)}">跳过</button>
         </div>
       </div>
-    `).join('') : '<div class="empty">待配队列为空，手机点开观众配将卡后会自动按好友申请时间排入。</div>')
+    `).join('') : '<div class="empty">待配队列为空，手机点开观众配将请求后会自动按好友申请时间排入。</div>')
     : (histList.length ? histList.map((item) => `
       <div class="lc-qitem${item.active ? ' is-active' : ''}">
         <div class="lc-qitem-main">
@@ -3485,12 +3485,22 @@ function lcRenderRemoteDeck(st) {
     `).join('') : '<div class="empty">暂无今日已完成记录。</div>');
 
   const friendRows = lcRenderFriendRows(friendList, st);
+  const autoOn = Boolean(r.autoMode);
+  const autoRem = Number(r.autoRemainSec) || 0;
+  const autoPhaseLabel = {
+    waiting: '自动待命',
+    analyzing: '自动·推演中',
+    preview: autoRem ? `自动·展示 ${autoRem}s` : '自动·展示',
+    pure: autoRem ? `自动·截屏 ${autoRem}s` : '自动·截屏',
+    standby: autoRem ? `自动·引导 ${autoRem}s` : '自动·引导',
+  }[r.autoPhase] || '自动运行中';
 
   return `
     <div class="card lc-remote-card">
       <div class="lc-remote-top">
         <div class="lc-now-main">${nowHtml}</div>
         <div class="lc-now-progress">
+          ${autoOn ? `<span class="tag lc-auto-badge">${esc(autoPhaseLabel)}</span>` : ''}
           ${r.analyzing ? '<button type="button" class="btn ghost small" data-lc-cmd="skip_ceremony">跳过动画 (Space)</button>' : ''}
           <div class="lc-goal-box">
             <div class="lc-goal-row"><span>本场进度</span><strong>${done} / ${goal}</strong></div>
@@ -3505,7 +3515,10 @@ function lcRenderRemoteDeck(st) {
 
       <div class="lc-flow-actions">
         <button type="button" class="btn primary" data-lc-cmd="next"${(!hasCard && !waitList.length) || r.advancing ? ' disabled' : ''}>
-          <i>${icon(hasCard ? 'check' : 'play')}</i>${hasCard ? (r.viewingHistory ? '返回队列下一位' : '完成并下一位') : (waitList.length ? '下一位上屏' : '等待观众发卡')}<kbd>Enter</kbd>
+          <i>${icon(hasCard ? 'check' : 'play')}</i>${hasCard ? (r.viewingHistory ? '返回队列下一位' : '完成并下一位') : (waitList.length ? '下一位上屏' : '等待观众发请求')}<kbd>Enter</kbd>
+        </button>
+        <button type="button" class="btn ghost${autoOn ? ' is-auto-on' : ''}" data-lc-cmd="toggle_auto" title="按账号强弱自动轮播：推演 → 展示 → 隐藏队列截屏 → 主界面引导 → 下一位（均约25秒/人）">
+          <i>${icon(autoOn ? 'pause' : 'play')}</i>${autoOn ? `${esc(autoPhaseLabel)} · 停止` : '开启自动轮播'}<kbd>A</kbd>
         </button>
         <button type="button" class="btn ghost${r.confirmedDone ? ' is-armed' : ''}" data-lc-cmd="confirm"${!hasCard ? ' disabled' : ''}>
           ${r.confirmedDone ? '已确认截完' : '确认已截完'}<kbd>K</kbd>
@@ -3553,9 +3566,9 @@ function lcRenderRemoteDeck(st) {
 
       <div class="card">
         <div class="lc-col-head">
-          <span class="lc-col-title">待发卡队列<span class="cnt">${cardWaitCount}</span></span>
+          <span class="lc-col-title">待发配将请求<span class="cnt">${cardWaitCount}</span></span>
           <button type="button" class="btn ghost small${st.showPendingFriends ? ' is-on' : ''}" id="lc-toggle-pending">
-            ${st.showPendingFriends ? '仅看待发卡' : `含未同意 (${pendingFriendCount})`}
+            ${st.showPendingFriends ? '仅看待发请求' : `含未同意 (${pendingFriendCount})`}
           </button>
         </div>
         <div class="lc-search-bar">
@@ -3951,6 +3964,7 @@ function renderLiveCoach(d = S.data) {
         toggle_wander: { type: 'toggle_wander' },
         toggle_mask: { type: 'toggle_mask' },
         toggle_pure: { type: 'toggle_pure' },
+        toggle_auto: { type: 'toggle_auto' },
         toggle_cutoff: { type: 'toggle_cutoff' },
         toggle_guide: { type: 'toggle_guide' },
         copy: { type: 'copy' },
@@ -4000,6 +4014,10 @@ if (!MINI) {
     } else if (k === 'h' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
       ev.preventDefault();
       lcSendCmd({ type: 'toggle_pure' });
+    } else if (k === 'a' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      lcSendCmd({ type: 'toggle_auto' });
     } else if (k === 'v' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
       ev.preventDefault();
       lcSendCmd({ type: 'toggle_layout' });

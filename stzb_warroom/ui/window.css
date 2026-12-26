@@ -1091,10 +1091,12 @@ body:not(.mini) #notice-list .notice .body.view .vtable { margin: 3px 0 0; borde
 .lc-goal-fill { height: 100%; width: 0; border-radius: 999px; background: linear-gradient(90deg, var(--btn-top), var(--accent)); transition: width .2s; }
 .lc-goal-step { display: inline-flex; gap: 4px; }
 .lc-goal-step .btn { padding: 3px 8px; font-size: 12px; min-width: 34px; }
-.lc-flow-actions { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 1fr); gap: 8px; margin-bottom: 12px; }
+.lc-flow-actions { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1.25fr) minmax(0, .9fr) minmax(0, .9fr); gap: 8px; margin-bottom: 12px; }
 .lc-flow-actions .btn { height: 38px; justify-content: center; font-size: 13.5px; font-weight: 650; }
 .lc-flow-actions .btn kbd { margin-left: 6px; padding: 0 5px; border-radius: 4px; font: 600 11px/17px Consolas, ui-monospace, monospace;
   background: color-mix(in srgb, currentColor 14%, transparent); color: inherit; opacity: .88; }
+.lc-flow-actions .btn.is-auto-on { background: color-mix(in srgb, #10b981 20%, var(--panel)); color: #10b981; border-color: color-mix(in srgb, #10b981 55%, var(--line)); }
+.lc-auto-badge { background: color-mix(in srgb, #10b981 18%, var(--panel)); color: #10b981; border: 1px solid color-mix(in srgb, #10b981 48%, var(--line)); }
 .lc-flow-actions .btn.is-armed { background: var(--warning); color: var(--amber); border-color: color-mix(in srgb, var(--amber) 48%, var(--line)); }
 .lc-flow-actions .btn.is-has-new { background: var(--soft); color: var(--accent); border-color: var(--accent-line); }
 .lc-param-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
