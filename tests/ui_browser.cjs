@@ -70,7 +70,10 @@ async function open(browser, width, height, theme, mode = '') {
   page.on('console', line => { if (line.type() === 'error' && !line.text().includes('Failed to load resource')) errors.push(line.text()); });
   const fixture = { data: structuredClone(base), actions, errors };
   await page.addInitScript(() => {
-    if (!sessionStorage.getItem('browser')) window.warroomWindow = { openMini() {} };
+    if (!sessionStorage.getItem('browser')) window.warroomWindow = {
+      openMini() {},
+      openTool(url, title, key) { window.__openedTools = (window.__openedTools || []).concat([{ url, title, key }]); },
+    };
     window.bannerWindow = { fit() {}, open() {}, hide() {}, quit() {} };
   });
   let sent = false;
@@ -519,6 +522,91 @@ async function checkRecovery(browser) {
   console.log('failure, retry, draft and fallback checks passed');
 }
 
+async function checkLiveTool(browser) {
+  const slots = [
+    { start: '14:00', end: '16:00', label: '14:00 - 16:00', kind: 'booked', tag: '已被预约' },
+    { start: '18:00', end: '21:00', label: '18:00 - 21:00', kind: 'self', tag: '我的时段' },
+    { start: '22:00', end: '24:00', label: '22:00 - 24:00', kind: 'reserved', tag: '官方直播' },
+  ];
+  const enabledData = {
+    ...ready,
+    tokens: [
+      { ...ready.tokens[0], live_coach: true },
+      { ...ready.tokens[1], live_coach: true },
+    ],
+  };
+  for (const theme of ['light', 'classic']) {
+    for (const [width, height] of [[1036, 622], [704, 480]]) {
+      const { page, fixture, sync, shot } = await open(browser, width, height, theme);
+      await sync(ready);
+      assert.equal(await page.locator('#nav-live-coach').isVisible(), false);
+      fixture.reply = (body) => {
+        if (body.action === 'live_coach_info') {
+          const isSecond = body.index === 1;
+          return { json: { ok: true, result: {
+            streamer_id: isSecond ? 2 : 1,
+            name: isSecond ? '示例副号' : '示例主播',
+            friend_name: isSecond ? '示例乙（备战区）' : '示例甲（备战区）',
+            live_start: isSecond ? '19:00' : '18:00',
+            live_end: isSecond ? '22:00' : '21:00',
+            live_window: isSecond ? '19:00 - 22:00' : '18:00 - 21:00',
+            effective_window: isSecond ? '18:45 - 22:15' : '17:45 - 21:15',
+            configured: true, in_window: !isSecond, phase: isSecond ? 'closed' : 'open',
+            grace_minutes: 15, can_edit: true, cooldown_remaining: 0, slots,
+          } } };
+        }
+        if (body.action === 'live_coach_window') {
+          return { json: { ok: true, result: {
+            streamer_id: body.index === 1 ? 2 : 1,
+            name: body.index === 1 ? '示例副号' : '示例主播',
+            friend_name: '示例甲（备战区）',
+            live_start: body.live_start, live_end: body.live_end,
+            live_window: `${body.live_start} - ${body.live_end}`,
+            effective_window: `${body.live_start} - ${body.live_end}`,
+            configured: true, in_window: true, phase: 'open',
+            grace_minutes: 15, can_edit: false, cooldown_remaining: 86400, slots,
+          } } };
+        }
+        if (body.action === 'live_coach_open') {
+          return { json: { ok: true, result: { url: 'https://example.test/live#o=lco_demo', title: '示例画布', key: `lc:${body.index + 1}` } } };
+        }
+        return null;
+      };
+      await sync(enabledData);
+      assert.equal(await page.locator('#nav-live-coach').isVisible(), true);
+      await page.click('#nav-live-coach');
+      await page.locator('#page-live_coach.active #lc-open-btn').waitFor();
+      await page.locator('#lc-account-select').waitFor();
+      if (width === 1036) await shot(`live-coach-${theme}`);
+
+      // Conflict check against 22:00-24:00 disables Save
+      await page.selectOption('#lc-start-select', '21:00');
+      await page.selectOption('#lc-dur-select', '120');
+      assert.equal(await page.isDisabled('#lc-save-btn'), true);
+      assert.match(await page.locator('#lc-msg').innerText(), /冲突/);
+
+      // Switch to 2nd enabled account & open canvas
+      await page.selectOption('#lc-account-select', '1');
+      await page.locator('#page-live_coach h2', { hasText: '示例副号' }).waitFor();
+      await page.click('#lc-open-btn');
+      await page.waitForFunction(() => (window.__openedTools || []).length === 1);
+      const opened = await page.evaluate(() => window.__openedTools || []);
+      assert.equal(opened[0].key, 'lc:2');
+
+      // Save valid non-conflicting slot
+      await page.selectOption('#lc-start-select', '16:00');
+      await page.selectOption('#lc-dur-select', '120');
+      assert.equal(await page.isDisabled('#lc-save-btn'), false);
+      await page.click('#lc-save-btn');
+      await page.locator('#lc-msg', { hasText: /24 小时/ }).waitFor();
+
+      assert.deepEqual(fixture.errors, []);
+      await page.close();
+    }
+  }
+  console.log('live tool page checks passed');
+}
+
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.ST_UI_BROWSER, headless: true });
   try {
@@ -538,6 +626,7 @@ async function checkRecovery(browser) {
     await checkResponsive(browser);
     await checkBattleTime(browser);
     await checkRecovery(browser);
+    await checkLiveTool(browser);
     for (const theme of ['light', 'classic']) {
       const popup = await open(browser, 640, 120, theme, 'banner');
       await popup.page.waitForSelector('.banner.in');

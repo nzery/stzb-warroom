@@ -3,5 +3,5 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('warroomWindow', {
   openMini: () => ipcRenderer.send('mini-open'),  // the notices in a small window above the game
-  openTool: (url, title) => ipcRenderer.send('tool-open', url, title),
+  openTool: (url, title, key) => ipcRenderer.send('tool-open', url, title, key),
 });

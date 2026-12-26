@@ -2448,13 +2448,27 @@ class PageServerTests(unittest.TestCase):
 
         def fake_json(path, token, body=None, timeout=15):
             seen.append((path, token, body))
-            return {"ok": True, "url": "https://stzb.nzery.dev/live#o=lco_" + "x" * 36, "title": "工作台"}
+            if path == "/v1/client/live-coach/info":
+                return {"name": "主播A", "friend_name": "主播A（备战区）", "live_window": "19:00 - 22:00", "slots": []}
+            if path == "/v1/client/live-coach/window":
+                return {"name": "主播A", "live_window": f"{body['live_start']} - {body['live_end']}", "slots": []}
+            return {"ok": True, "url": "https://stzb.nzery.dev/live#o=lco_" + "x" * 36, "title": "工作台", "key": "lc:1"}
 
         self.app.server.json = fake_json
-        res = self.window.act("live_coach_open", {})
-        self.assertEqual(seen, [("/v1/client/live-coach/open", tokens[1], {})])
+        with self.assertRaisesRegex(ValueError, "未开通"):
+            self.window.act("live_coach_open", {"index": 0})
+        info = self.window.act("live_coach_info", {"index": 1})
+        self.assertEqual(info["name"], "主播A")
+        saved = self.window.act("live_coach_window", {"index": 1, "live_start": "18:00", "live_end": "21:00"})
+        self.assertEqual(saved["live_window"], "18:00 - 21:00")
+        res = self.window.act("live_coach_open", {"index": 1})
+        self.assertEqual(seen, [
+            ("/v1/client/live-coach/info", tokens[1], None),
+            ("/v1/client/live-coach/window", tokens[1], {"live_start": "18:00", "live_end": "21:00"}),
+            ("/v1/client/live-coach/open", tokens[1], {}),
+        ])
         self.assertTrue(res["url"].startswith("https://stzb.nzery.dev/live#o=lco_"))
-        self.assertEqual(res["title"], "工作台")
+        self.assertEqual(res["key"], "lc:1")
 
 
 if __name__ == "__main__":

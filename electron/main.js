@@ -68,6 +68,7 @@ let window = null;
 let banner = null;
 let mini = null;
 let toolWindow = null;
+let toolKey = '';
 
 function openOutside(url) {
   if (/^https?:\/\//.test(url)) shell.openExternal(url);
@@ -206,29 +207,39 @@ function openMini() {
   mini.loadURL(miniUrl());
 }
 
-function openTool(rawUrl, title) {
+function openTool(rawUrl, title, key = '') {
   let parsed;
   try {
     parsed = new URL(String(rawUrl || ''));
   } catch {
     return;
   }
-  if (parsed.protocol !== 'https:') return;
+  if (parsed.protocol !== 'https:' || parsed.pathname !== '/live') return;
   const toolOrigin = parsed.origin;
   const winTitle = String(title || '工作台').slice(0, 40);
+  const nextKey = String(key || '');
   if (toolWindow && !toolWindow.isDestroyed()) {
     if (toolWindow.isMinimized()) toolWindow.restore();
+    if (nextKey && toolKey && nextKey !== toolKey) {
+      toolKey = nextKey;
+      toolWindow.setTitle(winTitle);
+      toolWindow.loadURL(parsed.href);
+    }
     toolWindow.show();
     toolWindow.focus();
     return;
   }
+  toolKey = nextKey;
   toolWindow = new BrowserWindow({
     width: 1280, height: 760, minWidth: 960, minHeight: 600, title: winTitle, icon,
     show: false, autoHideMenuBar: true, backgroundColor: '#12100d',
     webPreferences: {
       contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, devTools: false,
+      partition: 'ephemeral-tool',
     },
   });
+  const asciiUa = toolWindow.webContents.getUserAgent().replace(/[^\x20-\x7E]+/g, 'stzb-warroom');
+  toolWindow.webContents.setUserAgent(asciiUa);
   toolWindow.setMenuBarVisibility(false);
   toolWindow.once('ready-to-show', () => { if (toolWindow && !toolWindow.isDestroyed()) toolWindow.show(); });
   toolWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -241,14 +252,14 @@ function openTool(rawUrl, title) {
   });
   toolWindow.webContents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
-    const key = String(input.key || '').toLowerCase();
+    const k = String(input.key || '').toLowerCase();
     const ctrl = input.control || input.meta;
-    if (key === 'f12' || (ctrl && input.shift && ['i', 'j', 'c'].includes(key))
-        || (ctrl && ['l', 'u'].includes(key)) || (input.alt && key === 'd')) {
+    if (k === 'f12' || (ctrl && input.shift && ['i', 'j', 'c'].includes(k))
+        || (ctrl && ['l', 'u'].includes(k)) || (input.alt && k === 'd')) {
       event.preventDefault();
     }
   });
-  toolWindow.on('closed', () => { toolWindow = null; });
+  toolWindow.on('closed', () => { toolWindow = null; toolKey = ''; });
   toolWindow.loadURL(parsed.href);
 }
 
@@ -307,7 +318,7 @@ if (pageUrl && !app.requestSingleInstanceLock()) {
     banner.showInactive();
   });
   ipcMain.on('mini-open', (event) => { if (window && event.sender === window.webContents) openMini(); });
-  ipcMain.on('tool-open', (event, url, title) => { if (window && event.sender === window.webContents) openTool(url, title); });
+  ipcMain.on('tool-open', (event, url, title, key) => { if (window && event.sender === window.webContents) openTool(url, title, key); });
   ipcMain.on('banner-hide', (event) => { if (fromBanner(event)) banner.hide(); });
   ipcMain.on('banner-open', (event) => { if (fromBanner(event)) showWindow(); });
   ipcMain.on('banner-quit', (event) => {

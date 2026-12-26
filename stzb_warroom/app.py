@@ -1282,12 +1282,21 @@ class App:
                 raise ValueError("请刷新后再复制")
             return link
 
-    def open_live_coach(self):
-        """Request a short-lived launch URL for an account that has the tool enabled."""
+    def _live_coach_token(self, index=None):
         with self.lock:
+            if index is not None:
+                token = self._token(index)
+                if (self.accounts.get(token) or {}).get("live_coach") is not True:
+                    raise ValueError("该账号未开通该功能")
+                return token
             token = next((t for t in self.tokens if (self.accounts.get(t) or {}).get("live_coach") is True), None)
         if not token:
             raise ValueError("当前账号未开通该功能")
+        return token
+
+    def open_live_coach(self, index=None):
+        """Request a short-lived launch URL for an account that has the tool enabled."""
+        token = self._live_coach_token(index)
         try:
             value = self.server.json("/v1/client/live-coach/open", token, body={}, timeout=15)
         except HTTPError as exc:
@@ -1297,10 +1306,47 @@ class App:
         except OSError as exc:
             raise ValueError(connection_message(exc)) from None
         url = value.get("url") if isinstance(value, dict) else None
-        if not isinstance(url, str) or not url.startswith("https://"):
+        parsed_url = urlsplit(url) if isinstance(url, str) else None
+        if not parsed_url or parsed_url.scheme != "https" or parsed_url.path != "/live":
             raise ValueError("服务返回异常，请稍后再试")
         title = value.get("title") if isinstance(value.get("title"), str) else "工作台"
-        return {"url": url, "title": title}
+        key = value.get("key") if isinstance(value.get("key"), str) else ""
+        return {"url": url, "title": title, "key": key}
+
+    def live_coach_info(self, index):
+        """Fetch tool status and daily schedule for an enabled account."""
+        token = self._live_coach_token(index)
+        try:
+            value = self.server.json("/v1/client/live-coach/info", token, timeout=15)
+        except HTTPError as exc:
+            if exc.code == 404:
+                raise ValueError("当前账号未开通该功能") from None
+            raise ValueError(server_error(exc)) from None
+        except OSError as exc:
+            raise ValueError(connection_message(exc)) from None
+        if not isinstance(value, dict):
+            raise ValueError("服务返回异常，请稍后再试")
+        return value
+
+    def live_coach_window(self, index, live_start, live_end):
+        """Save self-service daily time window for an enabled account."""
+        token = self._live_coach_token(index)
+        try:
+            value = self.server.json(
+                "/v1/client/live-coach/window",
+                token,
+                body={"live_start": str(live_start or "").strip(), "live_end": str(live_end or "").strip()},
+                timeout=15,
+            )
+        except HTTPError as exc:
+            if exc.code == 404:
+                raise ValueError("当前账号未开通该功能") from None
+            raise ValueError(server_error(exc)) from None
+        except OSError as exc:
+            raise ValueError(connection_message(exc)) from None
+        if not isinstance(value, dict):
+            raise ValueError("服务返回异常，请稍后再试")
+        return value
 
     def _wake_exits(self):
         with self.lock:
