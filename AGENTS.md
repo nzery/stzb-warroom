@@ -19,6 +19,6 @@
 
 ## 测试、提交与发布
 
-- 在仓库根目录跑 `PYTHONIOENCODING=cp1252 python3 -m unittest discover -s tests` 与 `node tests/test_ui.js`。`capture.py`/`runner.py` 等模块的 `print()` 保持纯 ASCII，避免在 Windows 英文控制台报 `UnicodeEncodeError`，面向玩家的中文日志走 `app.log()`。
+- 在仓库根目录跑 `PYTHONIOENCODING=cp1252 python3 -m unittest discover -s tests` 与 `node tests/test_ui.js`。凡改动窗口界面或准备打 `v*` tag 发版前，还必须用本机真实浏览器跑通 `ST_UI_BROWSER=<浏览器路径> node tests/ui_browser.cjs` 并在本机确认界面加载与核心交互正常，确认无控制台错误后再发版。`capture.py`/`runner.py` 等模块的 `print()` 保持纯 ASCII，避免在 Windows 英文控制台报 `UnicodeEncodeError`，面向玩家的中文日志走 `app.log()`。
 - 维护者自己的改动测试通过后提交并推送，不必等维护者要求。外部 PR 先审查、测试并向维护者汇报，未经同意不对外评论或合并。重点核对工作流、打包、下载与网络请求、Electron 和页面变更。
 - 推送 `main` 只跑测试，不发版。发版另推带标题和正文的 `v*` 注释标签，先审阅公开说明，构建后核对 Release 与网站同步结果。涉及 `electron/main.js` 或 `packaging/windows/launcher.py` 时，发版前必须提醒维护者完整包下载要求，区分旧包和支持增量更新的包。详见 [Windows 构建与发布](packaging/windows/README.md)。
