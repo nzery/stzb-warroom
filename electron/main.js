@@ -165,16 +165,46 @@ function fitToolSize(reqW, reqH, layout, workArea) {
   const maxH = Math.max(spec.min.height, Math.floor(workArea.height));
   if (layout === 'portrait') {
     const capH = Math.min(maxH, Math.floor((maxW * 16) / 9));
-    let h = Math.max(spec.min.height, Math.min(capH, Math.round(reqH || spec.size.height)));
-    h = Math.max(spec.min.height, Math.floor(h / 16) * 16);
-    const w = Math.round((h * 9) / 16);
+    const h = Math.max(spec.min.height, Math.min(capH, Math.round(reqH || spec.size.height)));
+    const w = Math.max(spec.min.width, Math.min(maxW, Math.round((h * 9) / 16)));
     return { width: w, height: h };
   }
   const capW = Math.min(maxW, Math.floor((maxH * 16) / 9));
-  let w = Math.max(spec.min.width, Math.min(capW, Math.round(reqW || spec.size.width)));
-  w = Math.max(spec.min.width, Math.floor(w / 16) * 16);
-  const h = Math.round((w * 9) / 16);
+  const w = Math.max(spec.min.width, Math.min(capW, Math.round(reqW || spec.size.width)));
+  const h = Math.max(spec.min.height, Math.min(maxH, Math.round((w * 9) / 16)));
   return { width: w, height: h };
+}
+
+function toolFullscreenBounds(layout, display) {
+  const mode = normalizeToolLayout(layout);
+  const target = display || screen.getPrimaryDisplay();
+  const b = target.bounds;
+  if (mode === 'portrait') {
+    let h = b.height;
+    let w = Math.round((h * 9) / 16);
+    if (w > b.width) {
+      w = b.width;
+      h = Math.round((w * 16) / 9);
+    }
+    return {
+      x: b.x + Math.round((b.width - w) / 2),
+      y: b.y + Math.round((b.height - h) / 2),
+      width: w,
+      height: h,
+    };
+  }
+  let w = b.width;
+  let h = Math.round((w * 9) / 16);
+  if (h > b.height) {
+    h = b.height;
+    w = Math.round((h * 16) / 9);
+  }
+  return {
+    x: b.x + Math.round((b.width - w) / 2),
+    y: b.y + Math.round((b.height - h) / 2),
+    width: w,
+    height: h,
+  };
 }
 
 function defaultToolBounds(layout, display) {
@@ -182,7 +212,7 @@ function defaultToolBounds(layout, display) {
   const wa = target.workArea;
   const spec = TOOL_SPEC[layout];
   const wantH = layout === 'portrait'
-    ? Math.min(1280, Math.max(spec.min.height, wa.height - 40))
+    ? Math.max(spec.min.height, wa.height)
     : spec.size.height;
   const wantW = layout === 'portrait' ? Math.round((wantH * 9) / 16) : spec.size.width;
   const sz = fitToolSize(wantW, wantH, layout, wa);
@@ -210,7 +240,7 @@ function readToolStore() {
 function writeToolBounds(layout, b) {
   try {
     const store = readToolStore();
-    store[layout] = { x: b.x, y: b.y, width: b.width, height: b.height };
+    store[layout] = { x: b.x, y: b.y, width: b.width, height: b.height, v: 2 };
     fs.writeFileSync(toolFile(), JSON.stringify(store));
   } catch { /* ignore */ }
 }
@@ -284,6 +314,9 @@ function toolBounds(layout = 'landscape', preferredDisplay = null) {
     const disp = preferredDisplay || screen.getDisplayMatching({
       x: saved.x, y: saved.y, width: Math.max(100, saved.width), height: Math.max(100, saved.height),
     });
+    if (mode === 'portrait' && saved.v !== 2) {
+      return defaultToolBounds(mode, disp);
+    }
     const wa = disp.workArea;
     const sz = fitToolSize(saved.width, saved.height, mode, wa);
     const x = Math.min(Math.max(wa.x, Math.round(saved.x)), wa.x + Math.max(0, wa.width - sz.width));
@@ -317,14 +350,13 @@ function applyToolLayout(nextLayout) {
   }
   const spec = TOOL_SPEC[mode];
   const curDisplay = screen.getDisplayMatching(toolWindow.getBounds());
-  const dispIsPortrait = curDisplay.bounds.height > curDisplay.bounds.width;
-  if (toolBorderlessFs && ((mode === 'portrait' && !dispIsPortrait) || (mode === 'landscape' && dispIsPortrait))) {
-    toolBorderlessFs = false;
-    toolWindow.setResizable(true);
-    toolWindow.webContents.send('tool-cmd', { type: 'set_fs', fullscreen: false });
-  }
   toolWindow.setMinimumSize(spec.min.width, spec.min.height);
-  if (!toolBorderlessFs) {
+  if (toolBorderlessFs) {
+    toolWindow.setResizable(true);
+    toolWindow.setAspectRatio(0);
+    toolWindow.setBounds(toolFullscreenBounds(mode, curDisplay));
+    toolWindow.setResizable(false);
+  } else {
     toolWindow.setAspectRatio(spec.ratio);
     const cur = toolWindow.getBounds();
     const curRatio = cur.width / Math.max(1, cur.height);
@@ -341,21 +373,26 @@ function setToolBorderlessFs(on) {
   if (!toolWindow || toolWindow.isDestroyed()) return;
   const next = Boolean(on);
   if (next === toolBorderlessFs) return;
+  const spec = TOOL_SPEC[toolLayout];
   if (next) {
     if (toolWindow.isMinimized()) toolWindow.restore();
     toolSavedBounds = toolWindow.getBounds();
     const display = screen.getDisplayMatching(toolSavedBounds);
     toolBorderlessFs = true;
+    toolWindow.setResizable(true);
+    toolWindow.setMinimumSize(spec.min.width, spec.min.height);
     toolWindow.setAspectRatio(0);
+    toolWindow.setBounds(toolFullscreenBounds(toolLayout, display));
     toolWindow.setResizable(false);
-    toolWindow.setBounds(display.bounds);
   } else {
+    const curDisplay = screen.getDisplayMatching(toolWindow.getBounds());
     toolBorderlessFs = false;
-    const spec = TOOL_SPEC[toolLayout];
     toolWindow.setResizable(true);
     toolWindow.setMinimumSize(spec.min.width, spec.min.height);
     toolWindow.setAspectRatio(spec.ratio);
-    toolWindow.setBounds(toolSavedBounds || toolBounds(toolLayout));
+    const savedOk = toolSavedBounds
+      && Math.abs((toolSavedBounds.width / Math.max(1, toolSavedBounds.height)) - spec.ratio) <= 0.04;
+    toolWindow.setBounds(savedOk ? toolSavedBounds : toolBounds(toolLayout, curDisplay));
   }
   toolWindow.webContents.send('tool-cmd', { type: 'set_fs', fullscreen: toolBorderlessFs });
   sendToolWindowStatus();
@@ -371,9 +408,15 @@ function moveToolNextScreen() {
   const target = displays[(idx + 1 + displays.length) % displays.length];
   if (toolWindow.isMinimized()) toolWindow.restore();
   if (toolBorderlessFs) {
-    toolWindow.setBounds(target.bounds);
+    toolWindow.setResizable(true);
+    toolWindow.setAspectRatio(0);
+    toolWindow.setBounds(toolFullscreenBounds(toolLayout, target));
+    toolWindow.setResizable(false);
   } else {
-    const sz = fitToolSize(curBounds.width, curBounds.height, toolLayout, target.workArea);
+    const wasFullHeight = toolLayout === 'portrait' && curBounds.height >= curDisplay.workArea.height - 8;
+    const reqH = wasFullHeight ? target.workArea.height : curBounds.height;
+    const reqW = wasFullHeight ? Math.round((reqH * 9) / 16) : curBounds.width;
+    const sz = fitToolSize(reqW, reqH, toolLayout, target.workArea);
     const x = target.workArea.x + Math.round((target.workArea.width - sz.width) / 2);
     const y = target.workArea.y + Math.round((target.workArea.height - sz.height) / 2);
     toolWindow.setBounds({ x, y, width: sz.width, height: sz.height });
