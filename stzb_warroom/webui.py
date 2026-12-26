@@ -650,6 +650,7 @@ class Window(ThreadingHTTPServer):
             "phone": lambda: app.phone(int(index), reset=body.get("reset") is True, part=body.get("part")),
             "phone_status": lambda: app.phone(int(index), status=True),
             "phone_copy": lambda: app.phone_copy(index, body.get("handle")),
+            "live_coach_open": app.open_live_coach,
             "chat_send": lambda: app.chat.send(body.get("text")),
             "chat_image": lambda: app.chat.send_image(image_data(body.get("data")), body.get("type"), body.get("w"), body.get("h")),
             "chat_older": lambda: app.chat.older(body.get("before")),

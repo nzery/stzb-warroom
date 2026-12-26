@@ -448,6 +448,8 @@ function renderChrome(d, visible = visibleNotices()) {
   $('nav-notices')?.classList.toggle('hidden', !noticesOn);
   $('nav-prefs')?.classList.toggle('hidden', !noticesOn);
   $('nav-phone')?.classList.toggle('hidden', !noticesOn);
+  const liveCoachOn = Array.isArray(d.tokens) && d.tokens.some((a) => a && a.live_coach === true);
+  $('nav-live-coach')?.classList.toggle('hidden', !liveCoachOn);
   $('ov-notices-card')?.classList.toggle('hidden', !noticesOn);
   $('open-mini')?.classList.toggle('hidden', MINI || !window.warroomWindow || !noticesOn);
   const unseen = noticesOn ? visible.filter((n) => n.seq > S.seenNotices).length : 0;
@@ -3103,6 +3105,20 @@ $('opt-desktop').addEventListener('change', (e) => {
 $('test-desktop').addEventListener('click', () => act('banner_test').catch(() => {}));
 $('open-mini').classList.toggle('hidden', MINI || !window.warroomWindow);  // only in the program's own window
 $('open-mini').addEventListener('click', () => window.warroomWindow?.openMini());
+$('nav-live-coach')?.addEventListener('click', async () => {
+  const btn = $('nav-live-coach');
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  try {
+    const res = await act('live_coach_open');
+    if (res && typeof res.url === 'string' && res.url.startsWith('https://')) {
+      if (window.warroomWindow?.openTool) window.warroomWindow.openTool(res.url, res.title || '工作台');
+      else window.open(res.url, '_blank', 'noopener');
+    }
+  } catch { /* act shows toast */ } finally {
+    btn.disabled = false;
+  }
+});
 
 document.addEventListener('change', async (event) => {
   if (event.target.matches?.('[data-prole-select]')) {

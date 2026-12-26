@@ -2430,6 +2430,32 @@ class PageServerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "没有这个账号"):
             self.window.act("bark_copy", {"index": 1, "source": "0"})
 
+    def test_live_coach_open_requires_enabled_account_and_returns_https_url(self):
+        tokens = ["sta_" + "a" * 43, "sta_" + "b" * 43]
+        with self.app.lock:
+            self.app.tokens[:] = tokens
+            self.app.accounts.clear()
+            self.app.accounts.update({
+                tokens[0]: {"state": "ok"},
+                tokens[1]: {"state": "ok"},
+            })
+        with self.assertRaisesRegex(ValueError, "未开通"):
+            self.window.act("live_coach_open", {})
+
+        with self.app.lock:
+            self.app.accounts[tokens[1]]["live_coach"] = True
+        seen = []
+
+        def fake_json(path, token, body=None, timeout=15):
+            seen.append((path, token, body))
+            return {"ok": True, "url": "https://stzb.nzery.dev/live#o=lco_" + "x" * 36, "title": "工作台"}
+
+        self.app.server.json = fake_json
+        res = self.window.act("live_coach_open", {})
+        self.assertEqual(seen, [("/v1/client/live-coach/open", tokens[1], {})])
+        self.assertTrue(res["url"].startswith("https://stzb.nzery.dev/live#o=lco_"))
+        self.assertEqual(res["title"], "工作台")
+
 
 if __name__ == "__main__":
     unittest.main()

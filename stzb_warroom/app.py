@@ -1282,6 +1282,26 @@ class App:
                 raise ValueError("请刷新后再复制")
             return link
 
+    def open_live_coach(self):
+        """Request a short-lived launch URL for an account that has the tool enabled."""
+        with self.lock:
+            token = next((t for t in self.tokens if (self.accounts.get(t) or {}).get("live_coach") is True), None)
+        if not token:
+            raise ValueError("当前账号未开通该功能")
+        try:
+            value = self.server.json("/v1/client/live-coach/open", token, body={}, timeout=15)
+        except HTTPError as exc:
+            if exc.code == 404:
+                raise ValueError("当前账号未开通该功能") from None
+            raise ValueError(server_error(exc)) from None
+        except OSError as exc:
+            raise ValueError(connection_message(exc)) from None
+        url = value.get("url") if isinstance(value, dict) else None
+        if not isinstance(url, str) or not url.startswith("https://"):
+            raise ValueError("服务返回异常，请稍后再试")
+        title = value.get("title") if isinstance(value.get("title"), str) else "工作台"
+        return {"url": url, "title": title}
+
     def _wake_exits(self):
         with self.lock:
             wake = (self.session or {}).get("exits_wake")

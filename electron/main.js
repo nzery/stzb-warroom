@@ -21,8 +21,9 @@ const bannerOnly = args.includes('--banner-only');
 
 function sanitizeDiag(text) {
   return String(text || '')
-    .replace(/([?&]k=)[^&\s"']+/g, '$1***')
+    .replace(/([#?&][ko]=)[^&\s"']+/g, '$1***')
     .replace(/sta_[A-Za-z0-9_-]{8,}/g, 'sta_***')
+    .replace(/lc[kos]_[A-Za-z0-9_-]{8,}/g, 'lc_***')
     .replace(/[\r\n]+/g, ' | ')
     .slice(0, 300);
 }
@@ -66,6 +67,7 @@ const icon = process.platform === 'win32'
 let window = null;
 let banner = null;
 let mini = null;
+let toolWindow = null;
 
 function openOutside(url) {
   if (/^https?:\/\//.test(url)) shell.openExternal(url);
@@ -204,6 +206,52 @@ function openMini() {
   mini.loadURL(miniUrl());
 }
 
+function openTool(rawUrl, title) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || ''));
+  } catch {
+    return;
+  }
+  if (parsed.protocol !== 'https:') return;
+  const toolOrigin = parsed.origin;
+  const winTitle = String(title || '工作台').slice(0, 40);
+  if (toolWindow && !toolWindow.isDestroyed()) {
+    if (toolWindow.isMinimized()) toolWindow.restore();
+    toolWindow.show();
+    toolWindow.focus();
+    return;
+  }
+  toolWindow = new BrowserWindow({
+    width: 1280, height: 760, minWidth: 960, minHeight: 600, title: winTitle, icon,
+    show: false, autoHideMenuBar: true, backgroundColor: '#12100d',
+    webPreferences: {
+      contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, devTools: false,
+    },
+  });
+  toolWindow.setMenuBarVisibility(false);
+  toolWindow.once('ready-to-show', () => { if (toolWindow && !toolWindow.isDestroyed()) toolWindow.show(); });
+  toolWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  toolWindow.webContents.on('will-navigate', (event, url) => {
+    try {
+      if (new URL(url).origin !== toolOrigin) event.preventDefault();
+    } catch {
+      event.preventDefault();
+    }
+  });
+  toolWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    const key = String(input.key || '').toLowerCase();
+    const ctrl = input.control || input.meta;
+    if (key === 'f12' || (ctrl && input.shift && ['i', 'j', 'c'].includes(key))
+        || (ctrl && ['l', 'u'].includes(key)) || (input.alt && key === 'd')) {
+      event.preventDefault();
+    }
+  });
+  toolWindow.on('closed', () => { toolWindow = null; });
+  toolWindow.loadURL(parsed.href);
+}
+
 function fromBanner(event) {
   return banner && event.sender === banner.webContents;
 }
@@ -259,6 +307,7 @@ if (pageUrl && !app.requestSingleInstanceLock()) {
     banner.showInactive();
   });
   ipcMain.on('mini-open', (event) => { if (window && event.sender === window.webContents) openMini(); });
+  ipcMain.on('tool-open', (event, url, title) => { if (window && event.sender === window.webContents) openTool(url, title); });
   ipcMain.on('banner-hide', (event) => { if (fromBanner(event)) banner.hide(); });
   ipcMain.on('banner-open', (event) => { if (fromBanner(event)) showWindow(); });
   ipcMain.on('banner-quit', (event) => {
