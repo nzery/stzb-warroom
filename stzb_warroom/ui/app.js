@@ -2880,9 +2880,10 @@ function show(page) {
     const rules = S.phone.parts?.rules ? { rules: S.phone.parts.rules } : undefined;
     S.phone = S.phone.role ? { role: S.phone.role, ...(rules ? { parts: rules } : {}) } : {};
   }
-  document.querySelectorAll('.nav-item').forEach((b) => {
+  document.querySelectorAll('.nav-item[data-page]').forEach((b) => {
     b.classList.toggle('active', b.dataset.page === page);
-    b.title = PAGES[b.dataset.page][1] || PAGES[b.dataset.page][0];
+    const meta = PAGES[b.dataset.page];
+    if (meta) b.title = meta[1] || meta[0];
     if (b.dataset.page === page) b.setAttribute('aria-current', 'page');
     else b.removeAttribute('aria-current');
   });
