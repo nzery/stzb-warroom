@@ -247,12 +247,15 @@ function openTool(rawUrl, title, key = '', reload = false) {
   const nextKey = String(key || '');
   if (toolWindow && !toolWindow.isDestroyed()) {
     if (toolWindow.isMinimized()) toolWindow.restore();
-    if (reload || (nextKey && toolKey && nextKey !== toolKey)) {
+    const switched = Boolean(nextKey && toolKey && nextKey !== toolKey);
+    if (reload || switched) {
       if (nextKey) toolKey = nextKey;
       toolWindow.setTitle(winTitle);
+      // Distinct query forces a full document load rather than an in-page #hash jump.
+      parsed.searchParams.set('_r', String(Date.now()));
       toolWindow.loadURL(parsed.href);
     }
-    if (!reload) {
+    if (!reload && !switched) {
       toolWindow.show();
       toolWindow.focus();
     }

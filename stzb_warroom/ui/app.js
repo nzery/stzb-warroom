@@ -3486,8 +3486,8 @@ function lcRenderRemoteDeck(st) {
       </div>
 
       <div class="lc-flow-actions">
-        <button type="button" class="btn primary" data-lc-cmd="next"${!hasCard || r.advancing ? ' disabled' : ''}>
-          <i>${icon('check')}</i>${r.viewingHistory ? '返回队列下一位' : '完成并下一位'}<kbd>Enter</kbd>
+        <button type="button" class="btn primary" data-lc-cmd="next"${(!hasCard && !waitList.length) || r.advancing ? ' disabled' : ''}>
+          <i>${icon(hasCard ? 'check' : 'play')}</i>${hasCard ? (r.viewingHistory ? '返回队列下一位' : '完成并下一位') : (waitList.length ? '下一位上屏' : '等待观众发卡')}<kbd>Enter</kbd>
         </button>
         <button type="button" class="btn ghost${r.confirmedDone ? ' is-armed' : ''}" data-lc-cmd="confirm"${!hasCard ? ' disabled' : ''}>
           ${r.confirmedDone ? '已确认截完' : '确认已截完'}<kbd>K</kbd>
@@ -3548,7 +3548,7 @@ function renderLiveCoach(d = S.data) {
   }
   const info = st.loadedIndex === picked.index ? st.data : null;
   const expectKey = lcExpectedKey(info);
-  const canvasActive = Boolean(st.winOpen && (!expectKey || !st.winKey || st.winKey === expectKey));
+  const canvasActive = Boolean(st.winOpen && expectKey && (!st.winKey || st.winKey === expectKey));
 
   const key = JSON.stringify([
     list.map((x) => `${x.index}:${x.label}`),
@@ -3730,9 +3730,9 @@ function renderLiveCoach(d = S.data) {
     loadLiveCoach(nextIdx, { force: true });
   });
   $('lc-refresh-btn')?.addEventListener('click', () => loadLiveCoach(picked.index, { force: true }));
-  $('lc-win-full')?.addEventListener('click', () => window.warroomWindow?.toolControl?.('fullscreen'));
-  $('lc-win-focus')?.addEventListener('click', () => window.warroomWindow?.toolControl?.('focus'));
-  $('lc-win-close')?.addEventListener('click', () => window.warroomWindow?.toolControl?.('close'));
+  $('lc-win-full')?.addEventListener('click', (e) => { e.currentTarget.blur(); window.warroomWindow?.toolControl?.('fullscreen'); });
+  $('lc-win-focus')?.addEventListener('click', (e) => { e.currentTarget.blur(); window.warroomWindow?.toolControl?.('focus'); });
+  $('lc-win-close')?.addEventListener('click', (e) => { e.currentTarget.blur(); window.warroomWindow?.toolControl?.('close'); });
   $('lc-start-select')?.addEventListener('change', (e) => {
     st.start = e.target.value;
     lcUpdateBookingPreview();
@@ -3797,6 +3797,7 @@ function renderLiveCoach(d = S.data) {
 
   root.querySelectorAll('[data-lc-cmd]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      btn.blur();
       const cmd = btn.dataset.lcCmd;
       const id = btn.dataset.lcId || '';
       const charId = btn.dataset.lcChar || '';
@@ -3867,6 +3868,7 @@ if (!MINI) {
     const k = String(ev.key || '').toLowerCase();
     if (k === 'f11') {
       ev.preventDefault();
+      ev.stopPropagation();
       window.warroomWindow?.toolControl?.('fullscreen');
       return;
     }
@@ -3874,20 +3876,26 @@ if (!MINI) {
     if (!r || r.unauthorized || r.standby) return;
     if (ev.code === 'Space' && r.analyzing) {
       ev.preventDefault();
+      ev.stopPropagation();
       lcSendCmd({ type: 'skip_ceremony' });
     } else if (ev.key === 'Enter' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
       ev.preventDefault();
+      ev.stopPropagation();
       lcSendCmd({ type: 'next' });
     } else if (k === 'k' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      ev.preventDefault();
       lcSendCmd({ type: 'confirm' });
     } else if (k === 'r' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      ev.preventDefault();
       lcSendCmd({ type: 'refresh', force: Boolean(ev.shiftKey) });
     } else if (k === 'h' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      ev.preventDefault();
       lcSendCmd({ type: 'toggle_pure' });
     } else if (k === 'c' && r.allowCopy && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      ev.preventDefault();
       lcSendCmd({ type: 'copy' });
     }
-  });
+  }, true);
 }
 
 document.addEventListener('change', async (event) => {
