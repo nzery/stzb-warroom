@@ -146,6 +146,9 @@ function createBanner() {
 const MINI_SIZE = { width: 480, height: 600 };  // 到达、阵容、玩家、推荐 (app.js leaves out 来源 and 最近兵力)
 const MINI_MIN = { width: 360, height: 200 };
 const miniFile = () => path.join(app.getPath('userData'), 'notices-window.json');
+const TOOL_SIZE = { width: 1280, height: 720 };  // 16:9 content area for direct window capture or fullscreen
+const TOOL_MIN = { width: 960, height: 540 };
+const toolFile = () => path.join(app.getPath('userData'), 'tool-window.json');
 
 function miniUrl() {
   const url = new URL(pageUrl);
@@ -207,6 +210,30 @@ function openMini() {
   mini.loadURL(miniUrl());
 }
 
+function toolBounds() {
+  const fallback = { ...TOOL_SIZE };
+  try {
+    const saved = JSON.parse(fs.readFileSync(toolFile(), 'utf8'));
+    const bounds = {
+      x: saved.x, y: saved.y,
+      width: Math.max(TOOL_MIN.width, saved.width),
+      height: Math.max(TOOL_MIN.height, saved.height),
+    };
+    if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)) return fallback;
+    const { workArea } = screen.getDisplayMatching(bounds);
+    const seen = Math.min(bounds.x + bounds.width, workArea.x + workArea.width) - Math.max(bounds.x, workArea.x) >= 120
+      && bounds.y >= workArea.y - 8 && bounds.y < workArea.y + workArea.height - 60;
+    return seen ? bounds : fallback;
+  } catch { return fallback; }
+}
+
+function sendToolWindowStatus() {
+  if (!window || window.isDestroyed()) return;
+  const open = Boolean(toolWindow && !toolWindow.isDestroyed());
+  const fullscreen = Boolean(open && toolWindow.isFullScreen());
+  window.webContents.send('tool-window-status', { open, fullscreen, key: open ? toolKey : '' });
+}
+
 function openTool(rawUrl, title, key = '') {
   let parsed;
   try {
@@ -227,21 +254,34 @@ function openTool(rawUrl, title, key = '') {
     }
     toolWindow.show();
     toolWindow.focus();
+    sendToolWindowStatus();
     return;
   }
   toolKey = nextKey;
+  const bounds = toolBounds();
   toolWindow = new BrowserWindow({
-    width: 1280, height: 760, minWidth: 960, minHeight: 600, title: winTitle, icon,
-    show: false, autoHideMenuBar: true, backgroundColor: '#12100d',
+    ...bounds, useContentSize: true, minWidth: TOOL_MIN.width, minHeight: TOOL_MIN.height, title: winTitle, icon,
+    show: false, autoHideMenuBar: true, backgroundColor: '#040404',
     webPreferences: {
       contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, devTools: false,
       partition: 'ephemeral-tool',
+      preload: path.join(__dirname, 'window-preload.js'),
     },
   });
+  const toolSess = toolWindow.webContents.session;
+  const toolAllowed = new Set(['clipboard-sanitized-write']);
+  toolSess.setPermissionRequestHandler((_c, perm, cb) => cb(toolAllowed.has(perm)));
+  toolSess.setPermissionCheckHandler((_c, perm) => toolAllowed.has(perm));
+
   const asciiUa = toolWindow.webContents.getUserAgent().replace(/[^\x20-\x7E]+/g, 'stzb-warroom');
   toolWindow.webContents.setUserAgent(asciiUa);
   toolWindow.setMenuBarVisibility(false);
-  toolWindow.once('ready-to-show', () => { if (toolWindow && !toolWindow.isDestroyed()) toolWindow.show(); });
+  toolWindow.once('ready-to-show', () => {
+    if (toolWindow && !toolWindow.isDestroyed()) {
+      toolWindow.show();
+      sendToolWindowStatus();
+    }
+  });
   toolWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   toolWindow.webContents.on('will-navigate', (event, url) => {
     try {
@@ -253,14 +293,60 @@ function openTool(rawUrl, title, key = '') {
   toolWindow.webContents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
     const k = String(input.key || '').toLowerCase();
+    if (k === 'f11') {
+      event.preventDefault();
+      if (toolWindow && !toolWindow.isDestroyed()) {
+        toolWindow.setFullScreen(!toolWindow.isFullScreen());
+      }
+      return;
+    }
     const ctrl = input.control || input.meta;
     if (k === 'f12' || (ctrl && input.shift && ['i', 'j', 'c'].includes(k))
         || (ctrl && ['l', 'u'].includes(k)) || (input.alt && k === 'd')) {
       event.preventDefault();
     }
   });
-  toolWindow.on('closed', () => { toolWindow = null; toolKey = ''; });
+  let saving = null;
+  const save = () => {
+    clearTimeout(saving);
+    saving = setTimeout(() => {
+      if (!toolWindow || toolWindow.isDestroyed() || toolWindow.isMinimized() || toolWindow.isFullScreen()) return;
+      const [x, y] = toolWindow.getPosition(), [width, height] = toolWindow.getContentSize();
+      try { fs.writeFileSync(toolFile(), JSON.stringify({ x, y, width, height })); } catch { /* ignore */ }
+    }, 500);
+  };
+  toolWindow.on('moved', save);
+  toolWindow.on('resized', save);
+  toolWindow.on('enter-full-screen', sendToolWindowStatus);
+  toolWindow.on('leave-full-screen', sendToolWindowStatus);
+  toolWindow.on('closed', () => { clearTimeout(saving); toolWindow = null; toolKey = ''; sendToolWindowStatus(); });
   toolWindow.loadURL(parsed.href);
+  sendToolWindowStatus();
+}
+
+function controlTool(action) {
+  if (action === 'status') {
+    sendToolWindowStatus();
+    if (toolWindow && !toolWindow.isDestroyed()) {
+      toolWindow.webContents.send('tool-cmd', { type: 'reopen_state' });
+    }
+    return;
+  }
+  if (!toolWindow || toolWindow.isDestroyed()) {
+    sendToolWindowStatus();
+    return;
+  }
+  if (action === 'fullscreen') {
+    if (toolWindow.isMinimized()) toolWindow.restore();
+    toolWindow.setFullScreen(!toolWindow.isFullScreen());
+    sendToolWindowStatus();
+  } else if (action === 'focus') {
+    if (toolWindow.isMinimized()) toolWindow.restore();
+    toolWindow.show();
+    toolWindow.focus();
+  } else if (action === 'close') {
+    toolWindow.close();
+  }
 }
 
 function fromBanner(event) {
@@ -319,6 +405,18 @@ if (pageUrl && !app.requestSingleInstanceLock()) {
   });
   ipcMain.on('mini-open', (event) => { if (window && event.sender === window.webContents) openMini(); });
   ipcMain.on('tool-open', (event, url, title, key) => { if (window && event.sender === window.webContents) openTool(url, title, key); });
+  ipcMain.on('tool-control', (event, action) => { if (window && event.sender === window.webContents) controlTool(String(action || '')); });
+  ipcMain.on('tool-cmd', (event, cmd) => {
+    if (window && event.sender === window.webContents && toolWindow && !toolWindow.isDestroyed() && cmd && typeof cmd === 'object') {
+      toolWindow.webContents.send('tool-cmd', cmd);
+    }
+  });
+  ipcMain.on('tool-state', (event, state) => {
+    if (toolWindow && !toolWindow.isDestroyed() && event.sender === toolWindow.webContents
+        && window && !window.isDestroyed() && state && typeof state === 'object') {
+      window.webContents.send('tool-state', state);
+    }
+  });
   ipcMain.on('banner-hide', (event) => { if (fromBanner(event)) banner.hide(); });
   ipcMain.on('banner-open', (event) => { if (fromBanner(event)) showWindow(); });
   ipcMain.on('banner-quit', (event) => {

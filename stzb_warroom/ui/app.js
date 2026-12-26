@@ -141,7 +141,12 @@ const S = {
   // cursor, whether older ones are kept, and the newest one read (the badge counts those after it);
   // each account's messages are apart, so all of it starts again when the chat's account changes.
   chat: { account: '', messages: [], c: 0, more: false, loading: false, seen: 0, key: '', bottom: true, gone: new Set() },
-  liveCoach: { index: null, loadedIndex: null, data: null, error: '', loading: false, saving: false, opening: false, start: '18:00', dur: 180, key: '' },
+  liveCoach: {
+    index: null, loadedIndex: null, data: null, error: '', loading: false, saving: false, opening: false,
+    start: '18:00', dur: 180, key: '',
+    winOpen: false, winFull: false, winKey: '', remote: null,
+    queueTab: 'waiting', confirmReset: false, confirmClear: false, confirmTimer: null,
+  },
   openRows: new Set(),  // the notice rows opened to their lineups (noticeTable)
   clock: 0,  // how far the game's clock is ahead of this computer's (gameNow)
 };
@@ -2886,6 +2891,9 @@ function show(page) {
     const rules = S.phone.parts?.rules ? { rules: S.phone.parts.rules } : undefined;
     S.phone = S.phone.role ? { role: S.phone.role, ...(rules ? { parts: rules } : {}) } : {};
   }
+  if (page === 'live_coach') {
+    window.warroomWindow?.toolControl?.('status');
+  }
   document.querySelectorAll('.nav-item[data-page]').forEach((b) => {
     b.classList.toggle('active', b.dataset.page === page);
     const meta = PAGES[b.dataset.page];
@@ -3242,6 +3250,286 @@ function lcUpdateBookingPreview() {
   if (btn) btn.disabled = st.saving || !ev.canSave;
 }
 
+function lcSendCmd(cmd) {
+  if (!window.warroomWindow?.toolCmd) return;
+  window.warroomWindow.toolCmd(cmd);
+}
+
+function lcClearConfirm() {
+  const st = S.liveCoach;
+  clearTimeout(st.confirmTimer);
+  st.confirmTimer = null;
+  if (st.confirmReset || st.confirmClear) {
+    st.confirmReset = false;
+    st.confirmClear = false;
+    st.key = '';
+    if (S.page === 'live_coach') renderLiveCoach(S.data);
+  }
+}
+
+function lcExpectedKey(info) {
+  if (!info) return '';
+  if (info.official) return 'lc:official';
+  return info.streamer_id ? `lc:${info.streamer_id}` : '';
+}
+
+if (!MINI && window.warroomWindow) {
+  window.warroomWindow.onToolWindow?.((status) => {
+    if (!status || typeof status !== 'object') return;
+    const st = S.liveCoach;
+    st.winOpen = Boolean(status.open);
+    st.winFull = Boolean(status.fullscreen);
+    st.winKey = String(status.key || '');
+    if (!st.winOpen) {
+      st.remote = null;
+      st.confirmReset = false;
+      st.confirmClear = false;
+    }
+    st.key = '';
+    if (S.page === 'live_coach') renderLiveCoach(S.data);
+  });
+  window.warroomWindow.onToolState?.((snapshot) => {
+    if (!snapshot || typeof snapshot !== 'object') return;
+    const st = S.liveCoach;
+    st.remote = snapshot;
+    st.winOpen = true;
+    st.key = '';
+    if (S.page === 'live_coach') renderLiveCoach(S.data);
+  });
+}
+
+function lcRenderBookingInner(info, startOptions, durOptions, slotsHtml, ev, editLocked, st) {
+  if (info && info.official) {
+    return `
+      <p class="lc-foot-note">当前账号默认全天不限时开放，无需自助预约时段。</p>
+      ${(info.slots || []).length ? `<p class="lc-section-label">当前已排期时段（仅供参考）</p><div class="lc-slots">${slotsHtml}</div>` : ''}
+    `;
+  }
+  return `
+    <p class="lc-section-label">当前已占用时段（不可重叠，整点可无缝衔接）</p>
+    <div class="lc-slots">${slotsHtml}</div>
+    <p class="lc-section-label">自助设置我的直播时段</p>
+    <div class="lc-book-bar">
+      <label class="lc-field">
+        <span>开播时间</span>
+        <select id="lc-start-select"${editLocked ? ' disabled' : ''}>${startOptions.join('')}</select>
+      </label>
+      <label class="lc-field">
+        <span>直播时长</span>
+        <select id="lc-dur-select"${editLocked ? ' disabled' : ''}>${durOptions.join('')}</select>
+      </label>
+      <div class="lc-field">
+        <span>预计时段</span>
+        <div class="lc-preview" id="lc-preview">${esc(ev.range)}</div>
+      </div>
+      <button type="button" class="btn primary" id="lc-save-btn"${st.saving || !ev.canSave ? ' disabled' : ''}>${st.saving ? '保存中…' : '保存时段'}</button>
+    </div>
+    <div class="banner lc-msg ${ev.kind || 'info'}" id="lc-msg"${ev.text ? '' : ' hidden'}>
+      <i>${icon('info')}</i>
+      <div class="text">${esc(ev.text)}</div>
+    </div>
+    <p class="lc-foot-note">系统自动在开播前 15 分钟与下播后 15 分钟宽限；每 24 小时可自助修改 1 次，如需临时紧急调整请联系管理员。</p>
+  `;
+}
+
+function lcRenderRemoteDeck(st) {
+  const r = st.remote;
+  if (!r) {
+    return `
+      <div class="card lc-remote-card">
+        <div class="card-head">
+          <h3><i>${icon('sliders')}</i>主屏遥控台</h3>
+          <span class="tag">连接画布中…</span>
+        </div>
+        <p class="lc-foot-note">正在同步画布状态，稍候即可在主屏直接完成全部操作。</p>
+      </div>
+    `;
+  }
+  if (r.unauthorized || r.standby) {
+    return `
+      <div class="card lc-remote-card">
+        <div class="card-head">
+          <h3><i>${icon('sliders')}</i>主屏遥控台</h3>
+          <span class="tag warn">${r.standby ? '未到开播时段' : '状态已失效'}</span>
+        </div>
+        <div class="banner warn lc-msg">
+          <i>${icon('alert')}</i>
+          <div class="text">${esc(r.gateMessage || (r.standby ? '当前不在直播时段，到时间后画布将自动切入。' : '当前状态已失效，请重新打开画布。'))}</div>
+        </div>
+      </div>
+    `;
+  }
+
+  const cur = r.current;
+  const sess = r.session || { daily_goal: 100, completed_count: 0 };
+  const goal = Math.max(1, Number(sess.daily_goal) || 100);
+  const done = Math.max(0, Number(sess.completed_count) || 0);
+  const pct = Math.min(100, Math.round((done / goal) * 100));
+  const hasCard = Boolean(cur);
+  const waitList = Array.isArray(r.waitingQueue) ? r.waitingQueue : [];
+  const friendList = Array.isArray(r.friendQueue) ? r.friendQueue : [];
+  const histList = Array.isArray(r.history) ? r.history : [];
+  const qTab = ['waiting', 'friends', 'history'].includes(st.queueTab) ? st.queueTab : 'waiting';
+
+  const nowHtml = cur
+    ? `
+      <div class="lc-now-head">
+        <span class="lc-now-name">${esc(cur.name)}</span>
+        ${cur.douyin ? `<span class="tag">抖音 · ${esc(cur.douyin)}</span>` : ''}
+        ${cur.season_label ? `<span class="tag">${esc(cur.season_label)}</span>` : ''}
+        ${cur.is_history ? '<span class="tag warn">历史补截中</span>' : ''}
+        ${r.analyzing ? '<span class="tag">推演动画中</span>' : ''}
+      </div>
+      <div class="lc-now-sub">
+        <span>${cur.hero_count} 将 · ${cur.five_red_count} 满红</span>
+        ${cur.sum_ratio != null ? `<span>${cur.team_count} 队总交换比 ${cur.sum_ratio.toFixed(2)}</span>` : ''}
+        ${r.friendCount != null ? `<span>游戏好友 ${r.friendCount}/100</span>` : ''}
+      </div>
+    `
+    : `
+      <div class="lc-now-head">
+        <span class="lc-now-name">等待下一位观众发配将卡</span>
+        ${r.cutoffActive ? '<span class="tag warn">已截单</span>' : ''}
+      </div>
+      <div class="lc-now-sub">
+        <span>待配 ${waitList.length} 位 · 加友排队 ${friendList.length} 位</span>
+        ${r.friendCount != null ? `<span>游戏好友 ${r.friendCount}/100</span>` : ''}
+      </div>
+    `;
+
+  const stageMap = { pending: ['待同意', ''], accepted: ['等发卡', ''], card_sent: ['已发卡·去点开', ' warn'] };
+  let qRows = '';
+  if (qTab === 'waiting') {
+    qRows = waitList.length ? waitList.map((item, idx) => `
+      <div class="lc-qitem${item.active ? ' is-active' : ''}">
+        <div class="lc-qitem-main">
+          <div class="lc-qitem-title">
+            <span class="lc-qrank">${String(item.rank || idx + 1).padStart(2, '0')}</span>
+            <span>${esc(item.name)}</span>
+            ${item.active ? '<span class="tag">当前</span>' : ''}
+            ${item.douyin ? `<span class="muted">抖音:${esc(item.douyin)}</span>` : ''}
+          </div>
+          <div class="lc-qitem-meta">${item.hero_count} 将 · ${item.five_red_count} 满红${item.time ? ` · ${esc(item.time)}` : ''}</div>
+        </div>
+        <div class="lc-qitem-btns">
+          ${!item.active ? `<button type="button" class="btn ghost" data-lc-cmd="select_card" data-lc-id="${esc(item.id)}">上屏</button>` : ''}
+          ${idx > 0 ? `<button type="button" class="btn ghost" data-lc-cmd="promote_card" data-lc-id="${esc(item.id)}">置顶</button>` : ''}
+          <button type="button" class="btn ghost" data-lc-cmd="complete_card" data-lc-id="${esc(item.id)}">完成</button>
+          <button type="button" class="btn ghost" data-lc-cmd="skip_card" data-lc-id="${esc(item.id)}">跳过</button>
+        </div>
+      </div>
+    `).join('') : '<div class="empty">待配将队列为空，游戏里点开观众配将卡后会自动排入。</div>';
+  } else if (qTab === 'friends') {
+    qRows = friendList.length ? friendList.map((item, idx) => {
+      const [sLbl, sCls] = stageMap[item.stage] || ['待同意', ''];
+      return `
+        <div class="lc-qitem">
+          <div class="lc-qitem-main">
+            <div class="lc-qitem-title">
+              <span class="lc-qrank">${String(item.rank || idx + 1).padStart(2, '0')}</span>
+              <span>${esc(item.name)}</span>
+              <span class="tag${sCls}">${esc(sLbl)}</span>
+            </div>
+            <div class="lc-qitem-meta">${item.douyin ? `抖音:${esc(item.douyin)}` : '未备注抖音名'}${item.time ? ` · 申请 ${esc(item.time)}${item.age ? ` (${esc(item.age)})` : ''}` : ''}</div>
+          </div>
+          <div class="lc-qitem-btns">
+            <button type="button" class="btn ghost" data-lc-cmd="remove_friend" data-lc-char="${esc(item.char_id)}">移除</button>
+          </div>
+        </div>
+      `;
+    }).join('') : '<div class="empty">加好友排队为空。</div>';
+  } else {
+    qRows = histList.length ? histList.map((item) => `
+      <div class="lc-qitem${item.active ? ' is-active' : ''}">
+        <div class="lc-qitem-main">
+          <div class="lc-qitem-title">
+            <span>${esc(item.name)}</span>
+            ${item.status === 'skipped' ? '<span class="tag">已跳过</span>' : ''}
+            ${item.douyin ? `<span class="muted">抖音:${esc(item.douyin)}</span>` : ''}
+          </div>
+          <div class="lc-qitem-meta">${item.hero_count} 将 · ${item.five_red_count} 满红${item.time ? ` · ${esc(item.time)}` : ''}</div>
+        </div>
+        <div class="lc-qitem-btns">
+          <button type="button" class="btn ghost" data-lc-cmd="select_history" data-lc-id="${esc(item.id)}">回看补截</button>
+          <button type="button" class="btn ghost" data-lc-cmd="promote_card" data-lc-id="${esc(item.id)}">重入队</button>
+          <button type="button" class="btn ghost" data-lc-cmd="delete_card" data-lc-id="${esc(item.id)}">删除</button>
+        </div>
+      </div>
+    `).join('') : '<div class="empty">暂无今日已完成记录。</div>';
+  }
+
+  return `
+    <div class="card lc-remote-card">
+      <div class="card-head">
+        <h3><i>${icon('sliders')}</i>主屏遥控台</h3>
+        <div class="row-actions">
+          ${r.analyzing ? '<button type="button" class="btn ghost small" data-lc-cmd="skip_ceremony">跳过动画 (Space)</button>' : ''}
+          <span class="tag">${r.hideBar ? '纯 16:9 画面' : '已显示画布顶栏'}</span>
+        </div>
+      </div>
+
+      <div class="lc-remote-top">
+        <div class="lc-now-main">${nowHtml}</div>
+        <div class="lc-now-progress">
+          <div class="lc-goal-box">
+            <div class="lc-goal-row"><span>本场进度</span><strong>${done} / ${goal}</strong></div>
+            <div class="lc-goal-track"><div class="lc-goal-fill" data-pct="${pct}"></div></div>
+          </div>
+          <div class="lc-goal-step">
+            <button type="button" class="btn ghost" data-lc-cmd="goal_minus" title="今日目标 -10">-10</button>
+            <button type="button" class="btn ghost" data-lc-cmd="goal_plus" title="今日目标 +10">+10</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="lc-flow-actions">
+        <button type="button" class="btn primary" data-lc-cmd="next"${!hasCard || r.advancing ? ' disabled' : ''}>
+          <i>${icon('check')}</i>${r.viewingHistory ? '返回队列下一位' : '完成并下一位'}<kbd>Enter</kbd>
+        </button>
+        <button type="button" class="btn ghost${r.confirmedDone ? ' is-armed' : ''}" data-lc-cmd="confirm"${!hasCard ? ' disabled' : ''}>
+          ${r.confirmedDone ? '已确认截完' : '确认已截完'}<kbd>K</kbd>
+        </button>
+        <button type="button" class="btn ghost${(r.confirmedDone || r.hasPendingNew) ? ' is-has-new' : ''}" data-lc-cmd="refresh"${r.loading ? ' disabled' : ''}>
+          <i>${icon('refresh')}</i>${r.confirmedDone ? '刷新进下一位' : (r.hasPendingNew ? '有新待配 · 刷新' : '刷新队列')}<kbd>R</kbd>
+        </button>
+      </div>
+
+      <div class="lc-param-bar">
+        <div class="lc-seg" role="group" aria-label="视图">
+          <button type="button" class="${r.view !== 'gap' ? 'active' : ''}" data-lc-cmd="view_roster">主五</button>
+          <button type="button" class="${r.view === 'gap' ? 'active' : ''}" data-lc-cmd="view_gap">补强</button>
+        </div>
+        <div class="lc-seg" role="group" aria-label="出队数">
+          <button type="button" class="${r.top === 5 ? 'active' : ''}" data-lc-cmd="top_5">5队</button>
+          <button type="button" class="${r.top === 4 ? 'active' : ''}" data-lc-cmd="top_4">4队</button>
+          <button type="button" class="${r.top === 3 ? 'active' : ''}" data-lc-cmd="top_3">3队</button>
+        </div>
+        <button type="button" class="btn ghost lc-toggle-btn${r.wander ? ' is-on' : ''}" data-lc-cmd="toggle_wander">${r.wander ? '流浪军' : '常规'}</button>
+        <button type="button" class="btn ghost lc-toggle-btn${r.maskName ? ' is-on' : ''}" data-lc-cmd="toggle_mask">${r.maskName ? '已隐名' : '显名'}</button>
+        <button type="button" class="btn ghost lc-toggle-btn${r.pureMode ? ' is-on' : ''}" data-lc-cmd="toggle_pure">${r.pureMode ? '显示队列 (H)' : '隐藏队列 (H)'}</button>
+        <button type="button" class="btn ghost lc-toggle-btn${r.cutoffActive ? ' is-warn' : ''}" data-lc-cmd="toggle_cutoff">${r.cutoffActive ? '已截单' : '截单'}</button>
+        <button type="button" class="btn ghost lc-toggle-btn${r.showGuide ? ' is-warn' : ''}" data-lc-cmd="toggle_guide">${r.showGuide ? '关闭红框' : '选区红框'}</button>
+        ${r.allowCopy ? `<button type="button" class="btn ghost lc-toggle-btn" data-lc-cmd="copy"><i>${icon('copy')}</i>复制方案 (C)</button>` : ''}
+      </div>
+    </div>
+
+    <div class="card lc-queue-card">
+      <div class="lc-queue-head">
+        <div class="lc-qtabs" role="tablist">
+          <button type="button" class="lc-qtab${qTab === 'waiting' ? ' active' : ''}" data-lc-qtab="waiting">待配队列<span class="cnt">${waitList.length}</span></button>
+          <button type="button" class="lc-qtab${qTab === 'friends' ? ' active' : ''}" data-lc-qtab="friends">加友排队<span class="cnt">${friendList.length}</span></button>
+          <button type="button" class="lc-qtab${qTab === 'history' ? ' active' : ''}" data-lc-qtab="history">今日历史<span class="cnt">${histList.length}</span></button>
+        </div>
+        <div class="lc-qops">
+          <button type="button" class="btn ghost small${st.confirmReset ? ' is-warn' : ''}" data-lc-cmd="reset_session">${st.confirmReset ? '再点确认新场次' : '开启新场次'}</button>
+          <button type="button" class="btn ghost small${st.confirmClear ? ' is-warn' : ''}" data-lc-cmd="clear_all">${st.confirmClear ? '再点确认清空' : '清空记录'}</button>
+        </div>
+      </div>
+      <div class="lc-qlist">${qRows}</div>
+    </div>
+  `;
+}
+
 function renderLiveCoach(d = S.data) {
   const root = $('live-coach-root');
   if (!root) return;
@@ -3256,10 +3544,15 @@ function renderLiveCoach(d = S.data) {
     loadLiveCoach(picked.index);
   }
   const info = st.loadedIndex === picked.index ? st.data : null;
+  const expectKey = lcExpectedKey(info);
+  const canvasActive = Boolean(st.winOpen && (!expectKey || !st.winKey || st.winKey === expectKey));
+
   const key = JSON.stringify([
     list.map((x) => `${x.index}:${x.label}`),
     picked.index, st.loading, st.error, st.saving, st.opening,
-    info ? [info.name, info.friend_name, info.live_window, info.phase, info.in_window, info.can_edit, info.cooldown_remaining, info.slots] : null,
+    st.winOpen, st.winFull, st.winKey, st.queueTab, st.confirmReset, st.confirmClear,
+    info ? [info.official, info.name, info.friend_name, info.live_window, info.phase, info.in_window, info.can_edit, info.cooldown_remaining, info.slots] : null,
+    st.remote,
   ]);
   if (st.key === key) return;
   st.key = key;
@@ -3270,16 +3563,20 @@ function renderLiveCoach(d = S.data) {
     grace_after: ['收尾宽限', 'warn', 'wait'],
     closed: ['未到时段', 'warn', 'wait'],
   };
-  const [stateLabel, stateCls, heroCls] = info
-    ? (info.configured ? (phaseMap[info.phase] || ['未到时段', 'warn', 'wait']) : ['不限时', 'ok', ''])
-    : (st.error ? ['读取失败', 'err', 'err'] : ['读取中', '', 'idle']);
+  const [stateLabel, stateCls, heroCls] = canvasActive
+    ? [st.winFull ? '画布全屏中' : '画布运行中', 'ok', '']
+    : (info
+      ? (info.configured ? (phaseMap[info.phase] || ['未到时段', 'warn', 'wait']) : ['不限时', 'ok', ''])
+      : (st.error ? ['读取失败', 'err', 'err'] : ['读取中', '', 'idle']));
 
   const heroTitle = info ? info.name : '直播配将';
-  const heroDesc = info
-    ? (info.configured
-      ? `约定直播时段 ${info.live_window}（含前后 ${info.grace_minutes || 15} 分钟宽限），点右侧弹出独立画布。`
-      : '当前不限时开放，点右侧即可弹出独立画布，也可在下方自助预约固定时段。')
-    : (st.error || '正在读取当前账号的直播配置与时段预约…');
+  const heroDesc = canvasActive
+    ? '画布默认显示纯 16:9 完整画面（可直接窗口采集或全屏推流），所有切人与设置都在下方主屏遥控台完成。'
+    : (info
+      ? (info.configured
+        ? `约定直播时段 ${info.live_window}（含前后 ${info.grace_minutes || 15} 分钟宽限），点右侧打开独立画布并在本页遥控。`
+        : '当前全天不限时开放，点右侧打开纯 16:9 独立画布，所有操作可在本页直接完成。')
+      : (st.error || '正在读取当前账号的直播配置…'));
 
   const acctControl = list.length > 1
     ? `<select id="lc-account-select" aria-label="选择直播账号">${list.map((item) => `<option value="${item.index}"${item.index === picked.index ? ' selected' : ''}>${esc(item.label)}</option>`).join('')}</select>`
@@ -3306,6 +3603,86 @@ function renderLiveCoach(d = S.data) {
   const ev = lcEvaluate(info, st.start, st.dur);
   const editLocked = !info || !info.can_edit || st.saving;
 
+  const heroActions = canvasActive
+    ? `
+      <button type="button" class="btn ghost" id="lc-win-full">${st.winFull ? '退出全屏 (F11)' : '画布全屏 (F11)'}</button>
+      <button type="button" class="btn ghost" id="lc-win-focus">前置画布</button>
+      <button type="button" class="btn ghost" id="lc-win-close">关闭画布</button>
+    `
+    : `
+      <button type="button" class="btn ghost" id="lc-refresh-btn"${st.loading ? ' disabled' : ''}><i>${icon('refresh')}</i>刷新</button>
+      <button type="button" class="btn primary" id="lc-open-btn"${st.opening ? ' disabled' : ''}>${st.opening ? '<span class="spin"></span>正在打开…' : `<i>${icon('play')}</i>${st.winOpen ? '切换到此账号画布' : '打开直播画布'}`}</button>
+    `;
+
+  const statsStrip = canvasActive ? '' : `
+    <div class="ov-stats">
+      <div class="ov-stat">
+        <span>${icon('user')}直播间展示名</span>
+        <b>${esc(info ? info.name : '—')}</b>
+        <small>显示在直播画布左上角与纯净印章</small>
+      </div>
+      <div class="ov-stat">
+        <span>${icon('chat')}观众加好友名</span>
+        <b>${esc(info ? info.friend_name : '—')}</b>
+        <small>画布排队指南动态展示 · 观众需备注抖音名</small>
+      </div>
+      <div class="ov-stat${info && info.configured && !info.in_window ? ' warn' : ''}">
+        <span>${icon('clock')}直播时段</span>
+        <b>${esc(info ? info.live_window : '—')}</b>
+        <small>${esc(info && info.configured ? `自动宽限 ${info.effective_window}` : '全天不限时开放')}</small>
+      </div>
+    </div>
+  `;
+
+  const bookingBody = lcRenderBookingInner(info, startOptions, durOptions, slotsHtml, ev, editLocked, st);
+  const bookingSection = (canvasActive || (info && info.official))
+    ? (info && info.official && !(info.slots || []).length ? '' : `
+      <details class="card lc-fold">
+        <summary>
+          <span class="lc-fold-title"><i>${icon('clock')}</i>${info && info.official ? '当前已排期时段（仅供参考）' : `直播时段预约（${esc(info ? info.live_window : '北京时间')}）`}</span>
+          <span class="tag${info && !info.official && !info.can_edit ? ' warn' : ''}">${info && info.official ? '不限时' : (info && !info.can_edit ? '24 小时冷却中' : '展开设置')}</span>
+        </summary>
+        <div class="lc-fold-body">${bookingBody}</div>
+      </details>
+    `)
+    : `
+      <div class="card">
+        <div class="card-head">
+          <h3><i>${icon('clock')}</i>直播时段预约（北京时间）</h3>
+          <span class="tag${info && !info.can_edit ? ' warn' : ''}">${info && !info.can_edit ? '24 小时冷却中' : '单次 1～4 小时'}</span>
+        </div>
+        ${bookingBody}
+      </div>
+    `;
+
+  const tipsSection = canvasActive ? '' : `
+    <div class="card">
+      <div class="card-head">
+        <h3><i>${icon('info')}</i>推流与快捷操作</h3>
+      </div>
+      <div class="lc-tips">
+        <div>
+          <p class="lc-section-label">主屏快捷键（停在本页即可直接触发）</p>
+          <div class="lc-keys">
+            <span><kbd>Enter</kbd> 完成并下一位</span>
+            <span><kbd>K</kbd> 确认已截完</span>
+            <span><kbd>R</kbd> 刷新 / 切下一位</span>
+            <span><kbd>H</kbd> 隐藏右侧队列</span>
+            <span><kbd>F11</kbd> 切换画布全屏</span>
+          </div>
+        </div>
+        <div>
+          <p class="lc-section-label">两种推流方式（任选其一，无需框选）</p>
+          <ol class="lc-steps">
+            <li><strong>窗口采集（单屏可用）</strong>：打开画布后，在直播伴侣 / OBS 中直接选择该应用窗口采集。</li>
+            <li><strong>整屏采集（双屏 / 4K 推荐）</strong>：把画布拖到副屏后点「画布全屏」或按 F11，自动纯 16:9 铺满整屏。</li>
+            <li>开播后焦点留在主屏本页和游戏即可，切人、调队数、看队列全部在本页完成。</li>
+          </ol>
+        </div>
+      </div>
+    </div>
+  `;
+
   root.innerHTML = `
     <div class="overview-summary lc-summary">
       <div class="hero ${heroCls}">
@@ -3317,91 +3694,24 @@ function renderLiveCoach(d = S.data) {
           </div>
           <p>${esc(heroDesc)}</p>
         </div>
-        <div class="hero-actions">
-          <button type="button" class="btn ghost" id="lc-refresh-btn"${st.loading ? ' disabled' : ''}><i>${icon('refresh')}</i>刷新</button>
-          <button type="button" class="btn primary" id="lc-open-btn"${st.opening ? ' disabled' : ''}>${st.opening ? '<span class="spin"></span>正在打开…' : `<i>${icon('play')}</i>打开直播画布`}</button>
-        </div>
+        <div class="hero-actions">${heroActions}</div>
       </div>
-      <div class="ov-stats">
-        <div class="ov-stat">
-          <span>${icon('user')}直播间展示名</span>
-          <b>${esc(info ? info.name : '—')}</b>
-          <small>显示在直播画布左上角与纯净印章</small>
-        </div>
-        <div class="ov-stat">
-          <span>${icon('chat')}观众加好友名</span>
-          <b>${esc(info ? info.friend_name : '—')}</b>
-          <small>画布排队指南动态展示 · 观众需备注抖音名</small>
-        </div>
-        <div class="ov-stat${info && info.configured && !info.in_window ? ' warn' : ''}">
-          <span>${icon('clock')}约定直播时段</span>
-          <b>${esc(info ? info.live_window : '—')}</b>
-          <small>${esc(info && info.configured ? `自动宽限 ${info.effective_window}` : '全天可播 · 可在下方自助预约')}</small>
-        </div>
-      </div>
+      ${statsStrip}
       <div class="lc-acct-bar">
         <span>当前直播账号</span>
         ${acctControl}
-        <span class="lc-acct-meta">${list.length > 1 ? `本机共有 ${list.length} 个账号已开通，切换后立即同步` : '独立无地址栏窗口 · 支持 F11 全屏与副屏拖拽'}</span>
+        <span class="lc-acct-meta">${list.length > 1 ? `本机共有 ${list.length} 个账号已开通，切换后立即同步` : '独立纯 16:9 画布 · 支持窗口采集与 F11 全屏'}</span>
       </div>
     </div>
 
-    <div class="card">
-      <div class="card-head">
-        <h3><i>${icon('clock')}</i>直播时段预约（北京时间）</h3>
-        <span class="tag${info && !info.can_edit ? ' warn' : ''}">${info && !info.can_edit ? '24 小时冷却中' : '单次 1～4 小时'}</span>
-      </div>
-      <p class="lc-section-label">当前已占用时段（不可重叠，整点可无缝衔接）</p>
-      <div class="lc-slots">${slotsHtml}</div>
-      <p class="lc-section-label">自助设置我的直播时段</p>
-      <div class="lc-book-bar">
-        <label class="lc-field">
-          <span>开播时间</span>
-          <select id="lc-start-select"${editLocked ? ' disabled' : ''}>${startOptions.join('')}</select>
-        </label>
-        <label class="lc-field">
-          <span>直播时长</span>
-          <select id="lc-dur-select"${editLocked ? ' disabled' : ''}>${durOptions.join('')}</select>
-        </label>
-        <div class="lc-field">
-          <span>预计时段</span>
-          <div class="lc-preview" id="lc-preview">${esc(ev.range)}</div>
-        </div>
-        <button type="button" class="btn primary" id="lc-save-btn"${st.saving || !ev.canSave ? ' disabled' : ''}>${st.saving ? '保存中…' : '保存时段'}</button>
-      </div>
-      <div class="banner lc-msg ${ev.kind || 'info'}" id="lc-msg"${ev.text ? '' : ' hidden'}>
-        <i>${icon('info')}</i>
-        <div class="text">${esc(ev.text)}</div>
-      </div>
-      <p class="lc-foot-note">系统自动在开播前 15 分钟与下播后 15 分钟宽限；每 24 小时可自助修改 1 次，如需临时紧急调整请联系管理员。</p>
-    </div>
-
-    <div class="card">
-      <div class="card-head">
-        <h3><i>${icon('info')}</i>开播快捷指南</h3>
-      </div>
-      <div class="lc-tips">
-        <div>
-          <p class="lc-section-label">画布常用快捷键</p>
-          <div class="lc-keys">
-            <span><kbd>R</kbd> 刷新 / 切下一位</span>
-            <span><kbd>K</kbd> 确认已截完</span>
-            <span><kbd>Enter</kbd> 完成并下一位</span>
-            <span><kbd>H</kbd> 全屏纯净模式</span>
-            <span><kbd>F11</kbd> 窗口全屏</span>
-          </div>
-        </div>
-        <div>
-          <p class="lc-section-label">推流操作步骤</p>
-          <ol class="lc-steps">
-            <li>点上方「打开直播画布」，拖动到目标显示器（可按 F11 全屏）。</li>
-            <li>点画布顶栏「选区红框」，用直播伴侣/OBS 框选红框内 16:9 画面后关闭红框。</li>
-            <li>游戏内通过观众好友并点开其私聊配将卡，即自动进入待配将队列。</li>
-          </ol>
-        </div>
-      </div>
-    </div>
+    ${canvasActive ? lcRenderRemoteDeck(st) : ''}
+    ${bookingSection}
+    ${tipsSection}
   `;
+
+  root.querySelectorAll('.lc-goal-fill[data-pct]').forEach((node) => {
+    node.style.width = `${Math.max(0, Math.min(100, Number(node.dataset.pct) || 0))}%`;
+  });
 
   $('lc-account-select')?.addEventListener('change', (e) => {
     const nextIdx = Number(e.target.value);
@@ -3412,6 +3722,9 @@ function renderLiveCoach(d = S.data) {
     loadLiveCoach(nextIdx, { force: true });
   });
   $('lc-refresh-btn')?.addEventListener('click', () => loadLiveCoach(picked.index, { force: true }));
+  $('lc-win-full')?.addEventListener('click', () => window.warroomWindow?.toolControl?.('fullscreen'));
+  $('lc-win-focus')?.addEventListener('click', () => window.warroomWindow?.toolControl?.('focus'));
+  $('lc-win-close')?.addEventListener('click', () => window.warroomWindow?.toolControl?.('close'));
   $('lc-start-select')?.addEventListener('change', (e) => {
     st.start = e.target.value;
     lcUpdateBookingPreview();
@@ -3447,13 +3760,122 @@ function renderLiveCoach(d = S.data) {
     try {
       const res = await act('live_coach_open', { index: picked.index });
       if (res && typeof res.url === 'string' && res.url.startsWith('https://')) {
-        if (window.warroomWindow?.openTool) window.warroomWindow.openTool(res.url, res.title || '工作台', res.key || '');
-        else window.open(res.url, '_blank', 'noopener');
+        if (window.warroomWindow?.openTool) {
+          st.remote = null;
+          window.warroomWindow.openTool(res.url, res.title || '工作台', res.key || '');
+        } else {
+          window.open(res.url, '_blank', 'noopener');
+        }
       }
     } catch { /* act shows toast */ } finally {
       st.opening = false;
       st.key = '';
       renderLiveCoach(S.data);
+    }
+  });
+
+  root.querySelectorAll('[data-lc-qtab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const tab = btn.dataset.lcQtab;
+      if (tab && tab !== st.queueTab) {
+        st.queueTab = tab;
+        st.key = '';
+        renderLiveCoach(S.data);
+      }
+    });
+  });
+
+  root.querySelectorAll('[data-lc-cmd]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const cmd = btn.dataset.lcCmd;
+      const id = btn.dataset.lcId || '';
+      const charId = btn.dataset.lcChar || '';
+      if (cmd === 'reset_session') {
+        if (!st.confirmReset) {
+          st.confirmReset = true;
+          st.confirmClear = false;
+          clearTimeout(st.confirmTimer);
+          st.confirmTimer = setTimeout(lcClearConfirm, 3500);
+          st.key = '';
+          renderLiveCoach(S.data);
+          return;
+        }
+        lcClearConfirm();
+        lcSendCmd({ type: 'reset_session' });
+        return;
+      }
+      if (cmd === 'clear_all') {
+        if (!st.confirmClear) {
+          st.confirmClear = true;
+          st.confirmReset = false;
+          clearTimeout(st.confirmTimer);
+          st.confirmTimer = setTimeout(lcClearConfirm, 3500);
+          st.key = '';
+          renderLiveCoach(S.data);
+          return;
+        }
+        lcClearConfirm();
+        lcSendCmd({ type: 'clear_all' });
+        return;
+      }
+      const map = {
+        next: { type: 'next' },
+        confirm: { type: 'confirm' },
+        refresh: { type: 'refresh' },
+        skip_ceremony: { type: 'skip_ceremony' },
+        view_roster: { type: 'set_view', view: 'roster' },
+        view_gap: { type: 'set_view', view: 'gap' },
+        top_5: { type: 'set_top', top: 5 },
+        top_4: { type: 'set_top', top: 4 },
+        top_3: { type: 'set_top', top: 3 },
+        toggle_wander: { type: 'toggle_wander' },
+        toggle_mask: { type: 'toggle_mask' },
+        toggle_pure: { type: 'toggle_pure' },
+        toggle_cutoff: { type: 'toggle_cutoff' },
+        toggle_guide: { type: 'toggle_guide' },
+        copy: { type: 'copy' },
+        goal_minus: { type: 'goal_delta', delta: -10 },
+        goal_plus: { type: 'goal_delta', delta: 10 },
+        select_card: { type: 'select_card', id, isHistory: false },
+        select_history: { type: 'select_card', id, isHistory: true },
+        promote_card: { type: 'promote_card', id },
+        complete_card: { type: 'complete_card', id },
+        skip_card: { type: 'skip_card', id },
+        remove_friend: { type: 'remove_friend', char_id: charId },
+        delete_card: { type: 'delete_card', id },
+      };
+      if (map[cmd]) lcSendCmd(map[cmd]);
+    });
+  });
+}
+
+if (!MINI) {
+  document.addEventListener('keydown', (ev) => {
+    if (S.page !== 'live_coach' || !S.liveCoach.winOpen) return;
+    if (isEditableTarget(ev.target) || ev.target?.tagName === 'SELECT') return;
+    if (document.querySelector('.modal-mask:not([hidden])')) return;
+    const k = String(ev.key || '').toLowerCase();
+    if (k === 'f11') {
+      ev.preventDefault();
+      window.warroomWindow?.toolControl?.('fullscreen');
+      return;
+    }
+    const r = S.liveCoach.remote;
+    if (!r || r.unauthorized || r.standby) return;
+    if (ev.code === 'Space' && r.analyzing) {
+      ev.preventDefault();
+      lcSendCmd({ type: 'skip_ceremony' });
+    } else if (ev.key === 'Enter' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      ev.preventDefault();
+      lcSendCmd({ type: 'next' });
+    } else if (k === 'k' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      lcSendCmd({ type: 'confirm' });
+    } else if (k === 'r' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      lcSendCmd({ type: 'refresh', force: Boolean(ev.shiftKey) });
+    } else if (k === 'h' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      lcSendCmd({ type: 'toggle_pure' });
+    } else if (k === 'c' && r.allowCopy && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      lcSendCmd({ type: 'copy' });
     }
   });
 }

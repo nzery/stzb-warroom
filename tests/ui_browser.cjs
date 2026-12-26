@@ -70,10 +70,22 @@ async function open(browser, width, height, theme, mode = '') {
   page.on('console', line => { if (line.type() === 'error' && !line.text().includes('Failed to load resource')) errors.push(line.text()); });
   const fixture = { data: structuredClone(base), actions, errors };
   await page.addInitScript(() => {
-    if (!sessionStorage.getItem('browser')) window.warroomWindow = {
-      openMini() {},
-      openTool(url, title, key) { window.__openedTools = (window.__openedTools || []).concat([{ url, title, key }]); },
-    };
+    if (!sessionStorage.getItem('browser')) {
+      window.__toolWinListeners = [];
+      window.__toolStateListeners = [];
+      window.__toolCmds = [];
+      window.__toolControls = [];
+      window.__emitToolWindow = (st) => window.__toolWinListeners.forEach((fn) => fn(st));
+      window.__emitToolState = (st) => window.__toolStateListeners.forEach((fn) => fn(st));
+      window.warroomWindow = {
+        openMini() {},
+        openTool(url, title, key) { window.__openedTools = (window.__openedTools || []).concat([{ url, title, key }]); },
+        toolControl(action) { window.__toolControls.push(action); },
+        toolCmd(cmd) { window.__toolCmds.push(cmd); },
+        onToolWindow(fn) { window.__toolWinListeners.push(fn); return () => {}; },
+        onToolState(fn) { window.__toolStateListeners.push(fn); return () => {}; },
+      };
+    }
     window.bannerWindow = { fit() {}, open() {}, hide() {}, quit() {} };
   });
   let sent = false;
@@ -593,12 +605,49 @@ async function checkLiveTool(browser) {
       const opened = await page.evaluate(() => window.__openedTools || []);
       assert.equal(opened[0].key, 'lc:2');
 
-      // Save valid non-conflicting slot
+      // Save valid non-conflicting slot while canvas is still closed
       await page.selectOption('#lc-start-select', '16:00');
       await page.selectOption('#lc-dur-select', '120');
       assert.equal(await page.isDisabled('#lc-save-btn'), false);
       await page.click('#lc-save-btn');
       await page.locator('#lc-msg', { hasText: /24 小时/ }).waitFor();
+
+      // Simulate isolated canvas window running & streaming live state back to main deck
+      await page.evaluate(() => {
+        window.__emitToolWindow({ open: true, fullscreen: false, key: 'lc:2' });
+        window.__emitToolState({
+          connected: true, unauthorized: false, standby: false, gateMessage: '',
+          official: false, allowCopy: true, hideBar: true, pureMode: false, showGuide: false, cutoffActive: false,
+          view: 'roster', top: 5, wander: false, maskName: false, confirmedDone: false, viewingHistory: false,
+          analyzing: false, loading: false, advancing: false, hasPendingNew: true, selectedCardId: 'c1',
+          session: { daily_goal: 100, completed_count: 28, goal_reached: false },
+          friendCount: 74,
+          current: { id: 'c1', name: '荆州太守', douyin: '老铁888', hero_count: 86, five_red_count: 14, season_label: '正式服', sum_ratio: 6.42, avg_ratio: 1.28, team_count: 5, is_history: false },
+          waitingQueue: [
+            { id: 'c1', rank: 1, name: '荆州太守', douyin: '老铁888', hero_count: 86, five_red_count: 14, time: '21:10:02', active: true },
+            { id: 'c2', rank: 2, name: '益州先锋', douyin: '率土小王', hero_count: 62, five_red_count: 6, time: '21:11:30', active: false },
+          ],
+          friendQueue: [
+            { char_id: 'u9', rank: 1, name: '江东少年', douyin: '小周', stage: 'card_sent', time: '21:12:00', age: '1分' },
+          ],
+          history: [
+            { id: 'c0', name: '幽州老将', douyin: '大牛', hero_count: 75, five_red_count: 9, status: 'done', time: '20:55:10', active: false },
+          ],
+        });
+      });
+      await page.locator('.lc-remote-card .lc-now-name', { hasText: '荆州太守' }).waitFor();
+      if (width === 1036) await shot(`live-coach-remote-${theme}`);
+
+      // Clicking main deck buttons & fullscreen button sends IPC commands without touching canvas window
+      await page.click('#lc-win-full');
+      await page.click('[data-lc-cmd="next"]');
+      await page.click('[data-lc-cmd="top_4"]');
+      await page.click('[data-lc-qtab="friends"]');
+      await page.locator('.lc-qlist', { hasText: '江东少年' }).waitFor();
+      const cmds = await page.evaluate(() => ({ cmds: window.__toolCmds, ctrls: window.__toolControls }));
+      assert.ok(cmds.ctrls.includes('fullscreen'));
+      assert.ok(cmds.cmds.some((c) => c.type === 'next'));
+      assert.ok(cmds.cmds.some((c) => c.type === 'set_top' && c.top === 4));
 
       assert.deepEqual(fixture.errors, []);
       await page.close();

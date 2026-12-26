@@ -1,7 +1,37 @@
-// What the main window's page may ask of the program's windows; the page itself gets no Node.
+// Scoped preload shared by the main local window and the isolated tool window; neither gets Node.
 const { contextBridge, ipcRenderer } = require('electron');
 
-contextBridge.exposeInMainWorld('warroomWindow', {
-  openMini: () => ipcRenderer.send('mini-open'),  // the notices in a small window above the game
-  openTool: (url, title, key) => ipcRenderer.send('tool-open', url, title, key),
-});
+const proto = window.location.protocol;
+const host = window.location.hostname;
+const pathname = window.location.pathname;
+
+if (proto === 'http:' && host === '127.0.0.1') {
+  contextBridge.exposeInMainWorld('warroomWindow', {
+    openMini: () => ipcRenderer.send('mini-open'),
+    openTool: (url, title, key) => ipcRenderer.send('tool-open', url, title, key),
+    toolControl: (action) => ipcRenderer.send('tool-control', action),
+    toolCmd: (cmd) => ipcRenderer.send('tool-cmd', cmd),
+    onToolState: (fn) => {
+      if (typeof fn !== 'function') return () => {};
+      const handler = (_e, data) => fn(data);
+      ipcRenderer.on('tool-state', handler);
+      return () => ipcRenderer.removeListener('tool-state', handler);
+    },
+    onToolWindow: (fn) => {
+      if (typeof fn !== 'function') return () => {};
+      const handler = (_e, data) => fn(data);
+      ipcRenderer.on('tool-window-status', handler);
+      return () => ipcRenderer.removeListener('tool-window-status', handler);
+    },
+  });
+} else if (proto === 'https:' && pathname === '/live') {
+  contextBridge.exposeInMainWorld('warroomBridge', {
+    emitState: (state) => ipcRenderer.send('tool-state', state),
+    onCommand: (fn) => {
+      if (typeof fn !== 'function') return () => {};
+      const handler = (_e, cmd) => fn(cmd);
+      ipcRenderer.on('tool-cmd', handler);
+      return () => ipcRenderer.removeListener('tool-cmd', handler);
+    },
+  });
+}
