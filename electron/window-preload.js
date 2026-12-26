@@ -8,7 +8,7 @@ const pathname = window.location.pathname;
 if (proto === 'http:' && host === '127.0.0.1') {
   contextBridge.exposeInMainWorld('warroomWindow', {
     openMini: () => ipcRenderer.send('mini-open'),
-    openTool: (url, title, key, reload) => ipcRenderer.send('tool-open', url, title, key, Boolean(reload)),
+    openTool: (url, title, key, reload, layout) => ipcRenderer.send('tool-open', url, title, key, Boolean(reload), layout),
     toolControl: (action) => ipcRenderer.send('tool-control', action),
     toolCmd: (cmd) => ipcRenderer.send('tool-cmd', cmd),
     onToolState: (fn) => {

@@ -69,6 +69,7 @@ let banner = null;
 let mini = null;
 let toolWindow = null;
 let toolKey = '';
+let toolLayout = 'landscape';
 let toolBorderlessFs = false;
 let toolSavedBounds = null;
 
@@ -148,9 +149,71 @@ function createBanner() {
 const MINI_SIZE = { width: 480, height: 600 };  // 到达、阵容、玩家、推荐 (app.js leaves out 来源 and 最近兵力)
 const MINI_MIN = { width: 360, height: 200 };
 const miniFile = () => path.join(app.getPath('userData'), 'notices-window.json');
-const TOOL_SIZE = { width: 1280, height: 720 };  // 16:9 content area for direct window capture or fullscreen
-const TOOL_MIN = { width: 960, height: 540 };
+const TOOL_SPEC = {
+  landscape: { size: { width: 1280, height: 720 }, min: { width: 960, height: 540 }, ratio: 16 / 9 },
+  portrait: { size: { width: 540, height: 960 }, min: { width: 360, height: 640 }, ratio: 9 / 16 },
+};
 const toolFile = () => path.join(app.getPath('userData'), 'tool-window.json');
+
+function normalizeToolLayout(raw) {
+  return String(raw || '').trim().toLowerCase() === 'portrait' ? 'portrait' : 'landscape';
+}
+
+function fitToolSize(reqW, reqH, layout, workArea) {
+  const spec = TOOL_SPEC[layout];
+  const maxW = Math.max(spec.min.width, Math.floor(workArea.width));
+  const maxH = Math.max(spec.min.height, Math.floor(workArea.height));
+  if (layout === 'portrait') {
+    const capH = Math.min(maxH, Math.floor((maxW * 16) / 9));
+    let h = Math.max(spec.min.height, Math.min(capH, Math.round(reqH || spec.size.height)));
+    h = Math.max(spec.min.height, Math.floor(h / 16) * 16);
+    const w = Math.round((h * 9) / 16);
+    return { width: w, height: h };
+  }
+  const capW = Math.min(maxW, Math.floor((maxH * 16) / 9));
+  let w = Math.max(spec.min.width, Math.min(capW, Math.round(reqW || spec.size.width)));
+  w = Math.max(spec.min.width, Math.floor(w / 16) * 16);
+  const h = Math.round((w * 9) / 16);
+  return { width: w, height: h };
+}
+
+function defaultToolBounds(layout, display) {
+  const target = display || screen.getPrimaryDisplay();
+  const wa = target.workArea;
+  const spec = TOOL_SPEC[layout];
+  const wantH = layout === 'portrait'
+    ? Math.min(1280, Math.max(spec.min.height, wa.height - 40))
+    : spec.size.height;
+  const wantW = layout === 'portrait' ? Math.round((wantH * 9) / 16) : spec.size.width;
+  const sz = fitToolSize(wantW, wantH, layout, wa);
+  return {
+    x: wa.x + Math.max(0, Math.round((wa.width - sz.width) / 2)),
+    y: wa.y + Math.max(0, Math.round((wa.height - sz.height) / 2)),
+    width: sz.width,
+    height: sz.height,
+  };
+}
+
+function readToolStore() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(toolFile(), 'utf8'));
+    if (!raw || typeof raw !== 'object') return {};
+    if (Number.isFinite(raw.width) && Number.isFinite(raw.height)) {
+      return { landscape: raw };
+    }
+    return raw;
+  } catch {
+    return {};
+  }
+}
+
+function writeToolBounds(layout, b) {
+  try {
+    const store = readToolStore();
+    store[layout] = { x: b.x, y: b.y, width: b.width, height: b.height };
+    fs.writeFileSync(toolFile(), JSON.stringify(store));
+  } catch { /* ignore */ }
+}
 
 function miniUrl() {
   const url = new URL(pageUrl);
@@ -212,21 +275,23 @@ function openMini() {
   mini.loadURL(miniUrl());
 }
 
-function toolBounds() {
-  const fallback = { ...TOOL_SIZE };
+function toolBounds(layout = 'landscape', preferredDisplay = null) {
+  const mode = normalizeToolLayout(layout);
+  const fallback = defaultToolBounds(mode, preferredDisplay);
   try {
-    const saved = JSON.parse(fs.readFileSync(toolFile(), 'utf8'));
-    const bounds = {
-      x: saved.x, y: saved.y,
-      width: Math.max(TOOL_MIN.width, saved.width),
-      height: Math.max(TOOL_MIN.height, saved.height),
-    };
-    if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)) return fallback;
-    const { workArea } = screen.getDisplayMatching(bounds);
-    const seen = Math.min(bounds.x + bounds.width, workArea.x + workArea.width) - Math.max(bounds.x, workArea.x) >= 120
-      && bounds.y >= workArea.y - 8 && bounds.y < workArea.y + workArea.height - 60;
-    return seen ? bounds : fallback;
-  } catch { return fallback; }
+    const saved = readToolStore()[mode];
+    if (!saved || ![saved.x, saved.y, saved.width, saved.height].every(Number.isFinite)) return fallback;
+    const disp = preferredDisplay || screen.getDisplayMatching({
+      x: saved.x, y: saved.y, width: Math.max(100, saved.width), height: Math.max(100, saved.height),
+    });
+    const wa = disp.workArea;
+    const sz = fitToolSize(saved.width, saved.height, mode, wa);
+    const x = Math.min(Math.max(wa.x, Math.round(saved.x)), wa.x + Math.max(0, wa.width - sz.width));
+    const y = Math.min(Math.max(wa.y, Math.round(saved.y)), wa.y + Math.max(0, wa.height - sz.height));
+    return { x, y, width: sz.width, height: sz.height };
+  } catch {
+    return fallback;
+  }
 }
 
 function sendToolWindowStatus() {
@@ -237,8 +302,39 @@ function sendToolWindowStatus() {
     open,
     fullscreen: Boolean(open && toolBorderlessFs),
     key: open ? toolKey : '',
+    layout: open ? toolLayout : 'landscape',
     displays,
   });
+}
+
+function applyToolLayout(nextLayout) {
+  const mode = normalizeToolLayout(nextLayout);
+  const prev = toolLayout;
+  toolLayout = mode;
+  if (!toolWindow || toolWindow.isDestroyed()) {
+    sendToolWindowStatus();
+    return;
+  }
+  const spec = TOOL_SPEC[mode];
+  const curDisplay = screen.getDisplayMatching(toolWindow.getBounds());
+  const dispIsPortrait = curDisplay.bounds.height > curDisplay.bounds.width;
+  if (toolBorderlessFs && ((mode === 'portrait' && !dispIsPortrait) || (mode === 'landscape' && dispIsPortrait))) {
+    toolBorderlessFs = false;
+    toolWindow.setResizable(true);
+    toolWindow.webContents.send('tool-cmd', { type: 'set_fs', fullscreen: false });
+  }
+  toolWindow.setMinimumSize(spec.min.width, spec.min.height);
+  if (!toolBorderlessFs) {
+    toolWindow.setAspectRatio(spec.ratio);
+    const cur = toolWindow.getBounds();
+    const curRatio = cur.width / Math.max(1, cur.height);
+    if (prev !== mode || Math.abs(curRatio - spec.ratio) > 0.03) {
+      const nextBounds = toolBounds(mode, curDisplay);
+      toolWindow.setBounds(nextBounds);
+      toolSavedBounds = nextBounds;
+    }
+  }
+  sendToolWindowStatus();
 }
 
 function setToolBorderlessFs(on) {
@@ -250,12 +346,16 @@ function setToolBorderlessFs(on) {
     toolSavedBounds = toolWindow.getBounds();
     const display = screen.getDisplayMatching(toolSavedBounds);
     toolBorderlessFs = true;
+    toolWindow.setAspectRatio(0);
     toolWindow.setResizable(false);
     toolWindow.setBounds(display.bounds);
   } else {
     toolBorderlessFs = false;
+    const spec = TOOL_SPEC[toolLayout];
     toolWindow.setResizable(true);
-    toolWindow.setBounds(toolSavedBounds || toolBounds());
+    toolWindow.setMinimumSize(spec.min.width, spec.min.height);
+    toolWindow.setAspectRatio(spec.ratio);
+    toolWindow.setBounds(toolSavedBounds || toolBounds(toolLayout));
   }
   toolWindow.webContents.send('tool-cmd', { type: 'set_fs', fullscreen: toolBorderlessFs });
   sendToolWindowStatus();
@@ -273,17 +373,16 @@ function moveToolNextScreen() {
   if (toolBorderlessFs) {
     toolWindow.setBounds(target.bounds);
   } else {
-    const w = Math.min(curBounds.width, target.workArea.width);
-    const h = Math.min(curBounds.height, target.workArea.height);
-    const x = target.workArea.x + Math.round((target.workArea.width - w) / 2);
-    const y = target.workArea.y + Math.round((target.workArea.height - h) / 2);
-    toolWindow.setBounds({ x, y, width: w, height: h });
-    toolSavedBounds = { x, y, width: w, height: h };
+    const sz = fitToolSize(curBounds.width, curBounds.height, toolLayout, target.workArea);
+    const x = target.workArea.x + Math.round((target.workArea.width - sz.width) / 2);
+    const y = target.workArea.y + Math.round((target.workArea.height - sz.height) / 2);
+    toolWindow.setBounds({ x, y, width: sz.width, height: sz.height });
+    toolSavedBounds = { x, y, width: sz.width, height: sz.height };
   }
   sendToolWindowStatus();
 }
 
-function openTool(rawUrl, title, key = '', reload = false) {
+function openTool(rawUrl, title, key = '', reload = false, layout = 'landscape') {
   let parsed;
   try {
     parsed = new URL(String(rawUrl || ''));
@@ -294,9 +393,11 @@ function openTool(rawUrl, title, key = '', reload = false) {
   const toolOrigin = parsed.origin;
   const winTitle = String(title || '工作台').slice(0, 40);
   const nextKey = String(key || '');
+  const nextLayout = normalizeToolLayout(layout);
   if (toolWindow && !toolWindow.isDestroyed()) {
     if (toolWindow.isMinimized()) toolWindow.restore();
     const switched = Boolean(nextKey && toolKey && nextKey !== toolKey);
+    if (layout) applyToolLayout(nextLayout);
     if (reload || switched) {
       if (nextKey) toolKey = nextKey;
       toolWindow.setTitle(winTitle);
@@ -312,13 +413,15 @@ function openTool(rawUrl, title, key = '', reload = false) {
     return;
   }
   toolKey = nextKey;
+  toolLayout = nextLayout;
   toolBorderlessFs = false;
   toolSavedBounds = null;
-  const bounds = toolBounds();
-  // Frameless normal window (no Windows native exclusive fullscreen, no autoHideMenuBar Alt-trap):
-  // keeps Alt+Tab 100% responsive and gives zero-titlebar pure 16:9 for window capture or 4K borderless fill.
+  const spec = TOOL_SPEC[toolLayout];
+  const bounds = toolBounds(toolLayout);
+  // Frameless normal window locked to the active 16:9 or 9:16 aspect ratio:
+  // keeps Alt+Tab 100% responsive and gives zero-letterbox window capture without manual cropping.
   toolWindow = new BrowserWindow({
-    ...bounds, minWidth: TOOL_MIN.width, minHeight: TOOL_MIN.height, title: winTitle, icon,
+    ...bounds, minWidth: spec.min.width, minHeight: spec.min.height, title: winTitle, icon,
     frame: false, show: false, fullscreenable: false, backgroundColor: '#040404',
     webPreferences: {
       contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, devTools: false,
@@ -326,6 +429,7 @@ function openTool(rawUrl, title, key = '', reload = false) {
       preload: path.join(__dirname, 'window-preload.js'),
     },
   });
+  toolWindow.setAspectRatio(spec.ratio);
   const toolSess = toolWindow.webContents.session;
   const toolAllowed = new Set(['clipboard-sanitized-write']);
   toolSess.setPermissionRequestHandler((_c, perm, cb) => cb(toolAllowed.has(perm)));
@@ -373,7 +477,7 @@ function openTool(rawUrl, title, key = '', reload = false) {
     saving = setTimeout(() => {
       if (!toolWindow || toolWindow.isDestroyed() || toolWindow.isMinimized() || toolBorderlessFs) return;
       const b = toolWindow.getBounds();
-      try { fs.writeFileSync(toolFile(), JSON.stringify({ x: b.x, y: b.y, width: b.width, height: b.height })); } catch { /* ignore */ }
+      writeToolBounds(toolLayout, b);
     }, 500);
   };
   toolWindow.on('moved', save);
@@ -470,8 +574,8 @@ if (pageUrl && !app.requestSingleInstanceLock()) {
     banner.showInactive();
   });
   ipcMain.on('mini-open', (event) => { if (window && event.sender === window.webContents) openMini(); });
-  ipcMain.on('tool-open', (event, url, title, key, reload) => {
-    if (window && event.sender === window.webContents) openTool(url, title, key, Boolean(reload));
+  ipcMain.on('tool-open', (event, url, title, key, reload, layout) => {
+    if (window && event.sender === window.webContents) openTool(url, title, key, Boolean(reload), layout);
   });
   ipcMain.on('tool-control', (event, action) => { if (window && event.sender === window.webContents) controlTool(String(action || '')); });
   ipcMain.on('tool-cmd', (event, cmd) => {
@@ -482,6 +586,9 @@ if (pageUrl && !app.requestSingleInstanceLock()) {
   ipcMain.on('tool-state', (event, state) => {
     if (toolWindow && !toolWindow.isDestroyed() && event.sender === toolWindow.webContents
         && window && !window.isDestroyed() && state && typeof state === 'object') {
+      if (state.layout === 'portrait' || state.layout === 'landscape') {
+        if (state.layout !== toolLayout) applyToolLayout(state.layout);
+      }
       window.webContents.send('tool-state', state);
     }
   });

@@ -146,6 +146,7 @@ const S = {
     start: '18:00', dur: 180, key: '',
     winOpen: false, winFull: false, winKey: '', displays: 1, remote: null,
     queueTab: 'waiting', showPendingFriends: false, friendFilter: '',
+    layout: store.get('coachLayout', 'landscape') === 'portrait' ? 'portrait' : 'landscape',
     confirmReset: false, confirmClear: false, confirmTimer: null,
   },
   openRows: new Set(),  // the notice rows opened to their lineups (noticeTable)
@@ -3295,6 +3296,10 @@ if (!MINI && window.warroomWindow) {
     const st = S.liveCoach;
     st.remote = snapshot;
     st.winOpen = true;
+    if (snapshot.layout === 'portrait' || snapshot.layout === 'landscape') {
+      st.layout = snapshot.layout;
+      store.set('coachLayout', snapshot.layout);
+    }
     if (S.page === 'live_coach') renderLiveCoach(S.data);
   });
   window.warroomWindow.onToolToast?.((msg) => {
@@ -3520,6 +3525,7 @@ function lcRenderRemoteDeck(st) {
           <button type="button" class="${r.top === 4 ? 'active' : ''}" data-lc-cmd="top_4">4队</button>
           <button type="button" class="${r.top === 3 ? 'active' : ''}" data-lc-cmd="top_3">3队</button>
         </div>
+        <button type="button" class="btn ghost lc-toggle-btn${r.layout === 'portrait' ? ' is-on' : ''}" data-lc-cmd="toggle_layout">${r.layout === 'portrait' ? '竖屏 9:16 (V)' : '横屏 16:9 (V)'}</button>
         <button type="button" class="btn ghost lc-toggle-btn${r.wander ? ' is-on' : ''}" data-lc-cmd="toggle_wander">${r.wander ? '流浪军' : '常规'}</button>
         <button type="button" class="btn ghost lc-toggle-btn${r.maskName ? ' is-on' : ''}" data-lc-cmd="toggle_mask">${r.maskName ? '已隐名' : '显名'}</button>
         <button type="button" class="btn ghost lc-toggle-btn${r.pureMode ? ' is-on' : ''}" data-lc-cmd="toggle_pure">${r.pureMode ? '显示队列 (H)' : '隐藏队列 (H)'}</button>
@@ -3700,16 +3706,17 @@ function renderLiveCoach(d = S.data) {
             <span><kbd>Enter</kbd> 完成并下一位</span>
             <span><kbd>K</kbd> 确认已截完</span>
             <span><kbd>R</kbd> 刷新 / 切下一位</span>
-            <span><kbd>H</kbd> 隐藏右侧队列</span>
+            <span><kbd>H</kbd> 隐藏排队栏</span>
+            <span><kbd>V</kbd> 切换横/竖屏</span>
             <span><kbd>F11</kbd> 切换画布全屏</span>
           </div>
         </div>
         <div>
           <p class="lc-section-label">两种推流方式（任选其一，无需框选）</p>
           <ol class="lc-steps">
-            <li><strong>窗口采集（单屏可用）</strong>：打开画布后，在直播伴侣 / OBS 中直接选择该应用窗口采集。</li>
-            <li><strong>整屏采集（双屏 / 4K 推荐）</strong>：把画布拖到副屏后点「画布全屏」或按 F11，自动纯 16:9 铺满整屏。</li>
-            <li>开播后焦点留在主屏本页和游戏即可，切人、调队数、看队列全部在本页完成。</li>
+            <li><strong>窗口采集（单屏推荐）</strong>：打开画布后窗口自动匹配 16:9 横屏或 9:16 竖屏比例，在直播伴侣 / OBS 直接选该窗口即可免框选。</li>
+            <li><strong>整屏采集（双屏 / 4K 推荐）</strong>：把画布拖到副屏后点「画布全屏」或按 F11，自动无边框铺满整屏。</li>
+            <li>开播后焦点留在主屏本页和游戏即可，切人、调队数、切横竖屏、看队列全部在本页完成。</li>
           </ol>
         </div>
       </div>
@@ -3757,7 +3764,11 @@ function renderLiveCoach(d = S.data) {
         <div class="lc-acct-bar">
           <span>当前直播账号</span>
           ${acctControl}
-          <span class="lc-acct-meta">${list.length > 1 ? `本机共有 ${list.length} 个账号已开通，切换后立即同步` : '独立纯 16:9 画布 · 支持窗口采集与 F11 无边框全屏'}</span>
+          <div class="lc-seg" id="lc-layout-pick" role="group" aria-label="画布方向">
+            <button type="button" class="${st.layout !== 'portrait' ? 'active' : ''}" data-lc-layout="landscape">横屏 16:9</button>
+            <button type="button" class="${st.layout === 'portrait' ? 'active' : ''}" data-lc-layout="portrait">竖屏 9:16</button>
+          </div>
+          <span class="lc-acct-meta">${list.length > 1 ? `本机共有 ${list.length} 个账号已开通，切换后立即同步` : '开窗自动匹配所选比例 · 支持免框选窗口采集与 F11 全屏'}</span>
         </div>
       </div>
     `;
@@ -3791,6 +3802,16 @@ function renderLiveCoach(d = S.data) {
     st.data = null;
     st.loadedIndex = null;
     loadLiveCoach(nextIdx, { force: true });
+  });
+  root.querySelectorAll('[data-lc-layout]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.lcLayout === 'portrait' ? 'portrait' : 'landscape';
+      if (next === st.layout) return;
+      st.layout = next;
+      store.set('coachLayout', next);
+      st.key = '';
+      renderLiveCoach(S.data);
+    });
   });
   $('lc-refresh-btn')?.addEventListener('click', () => loadLiveCoach(picked.index, { force: true }));
   $('lc-win-screen')?.addEventListener('click', (e) => { e.currentTarget.blur(); window.warroomWindow?.toolControl?.('next_screen'); });
@@ -3848,11 +3869,18 @@ function renderLiveCoach(d = S.data) {
     try {
       const res = await act('live_coach_open', { index: picked.index });
       if (res && typeof res.url === 'string' && res.url.startsWith('https://')) {
+        const chosenLayout = st.layout === 'portrait' ? 'portrait' : 'landscape';
+        let launchUrl = res.url;
+        try {
+          const u = new URL(res.url);
+          u.searchParams.set('layout', chosenLayout);
+          launchUrl = u.href;
+        } catch { /* keep raw url */ }
         if (window.warroomWindow?.openTool) {
           st.remote = null;
-          window.warroomWindow.openTool(res.url, res.title || '工作台', res.key || '', reload);
+          window.warroomWindow.openTool(launchUrl, res.title || '工作台', res.key || '', reload, chosenLayout);
         } else {
-          window.open(res.url, '_blank', 'noopener');
+          window.open(launchUrl, '_blank', 'noopener');
         }
       }
     } catch { /* act shows toast */ } finally {
@@ -3919,6 +3947,7 @@ function renderLiveCoach(d = S.data) {
         top_5: { type: 'set_top', top: 5 },
         top_4: { type: 'set_top', top: 4 },
         top_3: { type: 'set_top', top: 3 },
+        toggle_layout: { type: 'toggle_layout' },
         toggle_wander: { type: 'toggle_wander' },
         toggle_mask: { type: 'toggle_mask' },
         toggle_pure: { type: 'toggle_pure' },
@@ -3971,6 +4000,9 @@ if (!MINI) {
     } else if (k === 'h' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
       ev.preventDefault();
       lcSendCmd({ type: 'toggle_pure' });
+    } else if (k === 'v' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      ev.preventDefault();
+      lcSendCmd({ type: 'toggle_layout' });
     } else if (k === 'c' && r.allowCopy && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
       ev.preventDefault();
       lcSendCmd({ type: 'copy' });

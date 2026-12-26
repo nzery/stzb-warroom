@@ -1311,7 +1311,8 @@ class App:
             raise ValueError("服务返回异常，请稍后再试")
         title = value.get("title") if isinstance(value.get("title"), str) else "工作台"
         key = value.get("key") if isinstance(value.get("key"), str) else ""
-        return {"url": url, "title": title, "key": key}
+        layout = value.get("layout") if value.get("layout") in ("portrait", "landscape") else "landscape"
+        return {"url": url, "title": title, "key": key, "layout": layout}
 
     def live_coach_info(self, index):
         """Fetch tool status and daily schedule for an enabled account."""

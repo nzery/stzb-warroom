@@ -2452,7 +2452,7 @@ class PageServerTests(unittest.TestCase):
                 return {"name": "主播A", "friend_name": "主播A（备战区）", "live_window": "19:00 - 22:00", "slots": []}
             if path == "/v1/client/live-coach/window":
                 return {"name": "主播A", "live_window": f"{body['live_start']} - {body['live_end']}", "slots": []}
-            return {"ok": True, "url": "https://stzb.nzery.dev/live#o=lco_" + "x" * 36, "title": "工作台", "key": "lc:1"}
+            return {"ok": True, "url": "https://stzb.nzery.dev/live#o=lco_" + "x" * 36, "title": "工作台", "key": "lc:1", "layout": "portrait"}
 
         self.app.server.json = fake_json
         with self.assertRaisesRegex(ValueError, "未开通"):
@@ -2469,6 +2469,7 @@ class PageServerTests(unittest.TestCase):
         ])
         self.assertTrue(res["url"].startswith("https://stzb.nzery.dev/live#o=lco_"))
         self.assertEqual(res["key"], "lc:1")
+        self.assertEqual(res["layout"], "portrait")
 
 
 if __name__ == "__main__":
