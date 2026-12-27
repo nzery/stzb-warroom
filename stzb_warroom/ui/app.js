@@ -3503,7 +3503,7 @@ function lcRenderFriendRows(friendList, st) {
             ${item.douyin ? `<span class="lc-douyin-hi">${esc(item.douyin)}</span>` : ''}
             <span>${esc(item.name)}</span>
           </div>
-          <div class="lc-qitem-meta">申请 ${esc(item.time || '—')}${item.age ? ` (${esc(item.age)})` : ''}${item.douyin ? '' : ' · 未备注抖音名'}</div>
+          <div class="lc-qitem-meta">申请 ${esc(item.time || '—')}${item.age ? ` (${esc(item.age)})` : ''}${item.douyin ? '' : ' · 未填抖音名'}</div>
         </div>
         <div class="lc-qitem-btns">
           <button type="button" class="btn ghost" data-lc-cmd="remove_friend" data-lc-char="${esc(item.char_id)}">移除</button>
@@ -3605,7 +3605,7 @@ function lcRenderRemoteDeck(st) {
     ? `
       <div class="lc-qtools">
         <div class="lc-search-bar">
-          <input type="text" id="lc-friend-search" value="${esc(st.friendFilter || '')}" placeholder="搜抖音备注或游戏名…">
+          <input type="text" id="lc-friend-search" value="${esc(st.friendFilter || '')}" placeholder="搜抖音名或游戏名…">
           <kbd class="lc-input-kbd" title="按 / 键快速聚焦搜索，按 Esc 退出">/</kbd>
         </div>
         <button type="button" class="btn ghost small lc-kbd-btn${st.showPendingFriends ? ' is-on' : ''}" id="lc-toggle-pending" title="切换是否显示未同意好友（快捷键 P）">
@@ -3840,7 +3840,7 @@ function renderLiveCoach(d = S.data) {
       <div class="ov-stat">
         <span>${icon('chat')}观众加好友名</span>
         <b>${esc(info ? info.friend_name : '—')}</b>
-        <small>画布排队指南动态展示 · 观众需备注抖音名</small>
+        <small>画布排队指南动态展示 · 观众验证信息需填抖音名</small>
       </div>
       <div class="ov-stat${info && info.configured && !info.in_window ? ' warn' : ''}">
         <span>${icon('clock')}直播时段</span>

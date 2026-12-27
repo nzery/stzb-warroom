@@ -8,6 +8,7 @@
 // it is closed, and a notice is wanted most while playing.
 
 const { app, BrowserWindow, clipboard, Menu, ipcMain, screen, shell } = require('electron');
+const { spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
@@ -15,7 +16,10 @@ const PAGE = /^http:\/\/127\.0\.0\.1:\d+\//;
 const BANNER_WIDTH = 640;  // with the room for the shadow (2026-11-02 user: 440 was too narrow for the text)
 const args = process.argv.slice(1);
 let pageUrl = args.find((arg) => PAGE.test(arg));
+const toolOnly = args.includes('--tool-only');
 const profile = (args.find((arg) => arg.startsWith('--profile=')) || '').slice('--profile='.length);
+const toolProfile = (args.find((arg) => arg.startsWith('--tool-profile=')) || '').slice('--tool-profile='.length);
+const toolStorePath = (args.find((arg) => arg.startsWith('--tool-store=')) || '').slice('--tool-store='.length);
 const diagLog = (args.find((arg) => arg.startsWith('--diag-log=')) || '').slice('--diag-log='.length);
 const bannerOnly = args.includes('--banner-only');
 
@@ -38,7 +42,7 @@ function trace(message) {
   }
 }
 
-trace(`boot pid=${process.pid} electron=${process.versions.electron || '-'} chrome=${process.versions.chrome || '-'} banner=${bannerOnly ? 1 : 0} profile=${profile ? 1 : 0}`);
+trace(`boot pid=${process.pid} electron=${process.versions.electron || '-'} chrome=${process.versions.chrome || '-'} banner=${bannerOnly ? 1 : 0} tool=${toolOnly ? 1 : 0} profile=${profile ? 1 : 0}`);
 
 process.on('uncaughtException', (err) => {
   const detail = err && (err.stack || err.message) ? (err.stack || err.message) : String(err);
@@ -53,11 +57,12 @@ process.on('unhandledRejection', (reason) => {
   console.error(`unhandledRejection: ${sanitizeDiag(detail)}`);
 });
 
-if (!pageUrl) {
+if (!pageUrl && !toolOnly) {
   trace('exit: missing pageUrl');
   app.exit(2);
 }
-if (profile) app.setPath('userData', profile);
+if (toolOnly && toolProfile) app.setPath('userData', toolProfile);
+else if (profile) app.setPath('userData', profile);
 let origin = pageUrl && new URL(pageUrl).origin;  // the program's, which a restart changes
 const icon = process.platform === 'win32'
   ? [path.join(__dirname, 'icon.ico'), path.join(__dirname, '..', 'stzb_warroom', 'ui', 'icon.ico')]
@@ -72,6 +77,12 @@ let toolKey = '';
 let toolLayout = 'landscape';
 let toolBorderlessFs = false;
 let toolSavedBounds = null;
+// In main process: isolated child Electron process hosting the livestream canvas so its GPU/Viz
+// compositor and Windows DWM VSync never block or stall the main window across dual displays.
+let toolProc = null;
+let toolProcReady = false;
+let toolPending = [];
+let toolLastStatus = { open: false, fullscreen: false, key: '', layout: 'landscape', displays: 1 };
 
 function openOutside(url) {
   if (/^https?:\/\//.test(url)) shell.openExternal(url);
@@ -153,7 +164,7 @@ const TOOL_SPEC = {
   landscape: { size: { width: 1280, height: 720 }, min: { width: 960, height: 540 }, ratio: 16 / 9 },
   portrait: { size: { width: 540, height: 960 }, min: { width: 360, height: 640 }, ratio: 9 / 16 },
 };
-const toolFile = () => path.join(app.getPath('userData'), 'tool-window.json');
+const toolFile = () => toolStorePath || path.join(app.getPath('userData'), 'tool-window.json');
 
 function normalizeToolLayout(raw) {
   return String(raw || '').trim().toLowerCase() === 'portrait' ? 'portrait' : 'landscape';
@@ -328,16 +339,159 @@ function toolBounds(layout = 'landscape', preferredDisplay = null) {
 }
 
 function sendToolWindowStatus() {
-  if (!window || window.isDestroyed()) return;
-  const open = Boolean(toolWindow && !toolWindow.isDestroyed());
   const displays = screen.getAllDisplays().length;
+  if (toolOnly) {
+    const open = Boolean(toolWindow && !toolWindow.isDestroyed());
+    const status = {
+      open,
+      fullscreen: Boolean(open && toolBorderlessFs),
+      key: open ? toolKey : '',
+      layout: open ? toolLayout : 'landscape',
+      displays,
+    };
+    if (typeof process.send === 'function' && process.connected) {
+      try { process.send({ type: 'status', status }); } catch { /* parent gone */ }
+    }
+    return;
+  }
+  if (!window || window.isDestroyed()) return;
+  const alive = Boolean(toolProc && !toolProc.killed && toolProc.exitCode === null);
+  const open = alive && Boolean(toolLastStatus.open);
   window.webContents.send('tool-window-status', {
     open,
-    fullscreen: Boolean(open && toolBorderlessFs),
-    key: open ? toolKey : '',
-    layout: open ? toolLayout : 'landscape',
+    fullscreen: Boolean(open && toolLastStatus.fullscreen),
+    key: open ? String(toolLastStatus.key || '') : '',
+    layout: open ? normalizeToolLayout(toolLastStatus.layout) : 'landscape',
     displays,
   });
+}
+
+function sendToToolProc(msg) {
+  if (!toolProc || toolProc.killed || toolProc.exitCode !== null) return false;
+  if (!toolProcReady) {
+    if (msg.type === 'open') {
+      toolPending = toolPending.filter((item) => item.type !== 'open');
+    }
+    if (toolPending.length < 32) toolPending.push(msg);
+    return true;
+  }
+  try {
+    toolProc.send(msg);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function stopToolProc() {
+  const proc = toolProc;
+  toolProc = null;
+  toolProcReady = false;
+  toolPending = [];
+  toolLastStatus = { open: false, fullscreen: false, key: '', layout: 'landscape', displays: 1 };
+  if (!proc || proc.killed || proc.exitCode !== null) return;
+  try { proc.send({ type: 'quit' }); } catch { /* ignore */ }
+  setTimeout(() => {
+    try {
+      if (!proc.killed && proc.exitCode === null) proc.kill();
+    } catch { /* ignore */ }
+  }, 600);
+}
+
+function ensureToolProc() {
+  if (toolProc && !toolProc.killed && toolProc.exitCode === null) return toolProc;
+  const entryArgs = app.isPackaged ? [] : [process.argv[1] || __filename];
+  const toolUserDir = path.join(app.getPath('userData'), 'tool-profile');
+  const childArgs = [
+    ...entryArgs,
+    '--tool-only',
+    `--tool-profile=${toolUserDir}`,
+    `--tool-store=${toolFile()}`,
+  ];
+  if (diagLog) childArgs.push(`--diag-log=${diagLog}`);
+  toolProcReady = false;
+  toolPending = [];
+  trace('spawn-tool-proc');
+  const child = spawn(process.execPath, childArgs, {
+    stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    env: { ...process.env },
+    windowsHide: false,
+  });
+  toolProc = child;
+  child.on('message', (msg) => {
+    if (toolProc !== child || !msg || typeof msg !== 'object') return;
+    if (msg.type === 'ready') {
+      toolProcReady = true;
+      const queued = toolPending;
+      toolPending = [];
+      for (const item of queued) sendToToolProc(item);
+      return;
+    }
+    if (msg.type === 'status' && msg.status && typeof msg.status === 'object') {
+      toolLastStatus = {
+        open: Boolean(msg.status.open),
+        fullscreen: Boolean(msg.status.fullscreen),
+        key: String(msg.status.key || ''),
+        layout: normalizeToolLayout(msg.status.layout),
+        displays: Number(msg.status.displays) || screen.getAllDisplays().length,
+      };
+      sendToolWindowStatus();
+    } else if (msg.type === 'state' && msg.state && typeof msg.state === 'object') {
+      if (window && !window.isDestroyed()) window.webContents.send('tool-state', msg.state);
+    } else if (msg.type === 'toast' && typeof msg.msg === 'string' && msg.msg.trim()) {
+      if (window && !window.isDestroyed()) window.webContents.send('tool-toast', msg.msg.trim().slice(0, 160));
+    }
+  });
+  child.on('error', (err) => {
+    trace(`tool-proc-error: ${err && err.message ? err.message : String(err)}`);
+    if (toolProc === child) {
+      toolProc = null;
+      toolProcReady = false;
+      toolPending = [];
+      toolLastStatus = { open: false, fullscreen: false, key: '', layout: 'landscape', displays: 1 };
+      sendToolWindowStatus();
+    }
+  });
+  child.on('exit', (code, signal) => {
+    trace(`tool-proc-exit code=${code} signal=${signal || '-'}`);
+    if (toolProc === child) {
+      toolProc = null;
+      toolProcReady = false;
+      toolPending = [];
+      toolLastStatus = { open: false, fullscreen: false, key: '', layout: 'landscape', displays: 1 };
+      sendToolWindowStatus();
+    }
+  });
+  return child;
+}
+
+function openToolInMain(rawUrl, title, key = '', reload = false, layout = 'landscape') {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || ''));
+  } catch {
+    return;
+  }
+  if (parsed.protocol !== 'https:' || parsed.pathname !== '/live') return;
+  ensureToolProc();
+  sendToToolProc({
+    type: 'open',
+    url: parsed.href,
+    title: String(title || '工作台').slice(0, 40),
+    key: String(key || ''),
+    reload: Boolean(reload),
+    layout: normalizeToolLayout(layout),
+  });
+}
+
+function controlToolInMain(action) {
+  const act = String(action || '');
+  if (!toolProc || toolProc.killed || toolProc.exitCode !== null) {
+    toolLastStatus = { open: false, fullscreen: false, key: '', layout: 'landscape', displays: 1 };
+    sendToolWindowStatus();
+    return;
+  }
+  sendToToolProc({ type: 'control', action: act });
 }
 
 function applyToolLayout(nextLayout) {
@@ -532,6 +686,7 @@ function openTool(rawUrl, title, key = '', reload = false, layout = 'landscape')
     toolBorderlessFs = false;
     toolSavedBounds = null;
     sendToolWindowStatus();
+    if (toolOnly) app.quit();
   });
   toolWindow.loadURL(parsed.href);
   sendToolWindowStatus();
@@ -547,6 +702,7 @@ function controlTool(action) {
   }
   if (!toolWindow || toolWindow.isDestroyed()) {
     sendToolWindowStatus();
+    if (toolOnly && action === 'close') app.quit();
     return;
   }
   if (action === 'fullscreen') {
@@ -577,7 +733,59 @@ function showWindow() {
   window.setAlwaysOnTop(false);
 }
 
-if (pageUrl && !app.requestSingleInstanceLock()) {
+if (toolOnly) {
+  // Isolated Electron process dedicated exclusively to the livestream canvas window.
+  // Exits automatically if the parent IPC channel disconnects so no orphan process remains.
+  process.on('disconnect', () => { app.quit(); });
+  app.on('window-all-closed', () => app.quit());
+  ipcMain.on('tool-state', (event, state) => {
+    if (toolWindow && !toolWindow.isDestroyed() && event.sender === toolWindow.webContents
+        && state && typeof state === 'object') {
+      if (state.layout === 'portrait' || state.layout === 'landscape') {
+        if (state.layout !== toolLayout) applyToolLayout(state.layout);
+      }
+      if (typeof process.send === 'function' && process.connected) {
+        try { process.send({ type: 'state', state }); } catch { /* parent gone */ }
+      }
+    }
+  });
+  ipcMain.on('tool-toast', (event, msg) => {
+    if (toolWindow && !toolWindow.isDestroyed() && event.sender === toolWindow.webContents
+        && typeof msg === 'string' && msg.trim()) {
+      if (typeof process.send === 'function' && process.connected) {
+        try { process.send({ type: 'toast', msg: msg.trim().slice(0, 160) }); } catch { /* parent gone */ }
+      }
+    }
+  });
+  ipcMain.on('tool-copy', (event, text) => {
+    if (toolWindow && !toolWindow.isDestroyed() && event.sender === toolWindow.webContents
+        && toolKey === 'lc:official' && typeof text === 'string' && text) {
+      clipboard.writeText(text.slice(0, 8192));
+    }
+  });
+  app.whenReady().then(() => {
+    trace('tool-proc-ready');
+    Menu.setApplicationMenu(null);
+    process.on('message', (msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'open') {
+        openTool(msg.url, msg.title, msg.key, Boolean(msg.reload), msg.layout);
+      } else if (msg.type === 'control') {
+        controlTool(String(msg.action || ''));
+      } else if (msg.type === 'cmd' && msg.cmd && typeof msg.cmd === 'object') {
+        if (toolWindow && !toolWindow.isDestroyed()) {
+          toolWindow.webContents.send('tool-cmd', msg.cmd);
+        }
+      } else if (msg.type === 'quit') {
+        if (toolWindow && !toolWindow.isDestroyed()) toolWindow.destroy();
+        app.quit();
+      }
+    });
+    if (typeof process.send === 'function' && process.connected) {
+      try { process.send({ type: 'ready' }); } catch { /* parent gone */ }
+    }
+  });
+} else if (pageUrl && !app.requestSingleInstanceLock()) {
   trace('single-instance-denied');
   app.exit(0);
 } else if (pageUrl) {
@@ -604,7 +812,8 @@ if (pageUrl && !app.requestSingleInstanceLock()) {
     trace(msg);
     console.error(msg);
   });
-  app.on('window-all-closed', () => app.quit());
+  app.on('before-quit', () => { stopToolProc(); });
+  app.on('window-all-closed', () => { stopToolProc(); app.quit(); });
   ipcMain.handle('banner-fit', (event, height) => {
     if (!fromBanner(event)) return;
     // On the screen the player is at (the game's, when there are several).
@@ -618,33 +827,12 @@ if (pageUrl && !app.requestSingleInstanceLock()) {
   });
   ipcMain.on('mini-open', (event) => { if (window && event.sender === window.webContents) openMini(); });
   ipcMain.on('tool-open', (event, url, title, key, reload, layout) => {
-    if (window && event.sender === window.webContents) openTool(url, title, key, Boolean(reload), layout);
+    if (window && event.sender === window.webContents) openToolInMain(url, title, key, Boolean(reload), layout);
   });
-  ipcMain.on('tool-control', (event, action) => { if (window && event.sender === window.webContents) controlTool(String(action || '')); });
+  ipcMain.on('tool-control', (event, action) => { if (window && event.sender === window.webContents) controlToolInMain(String(action || '')); });
   ipcMain.on('tool-cmd', (event, cmd) => {
-    if (window && event.sender === window.webContents && toolWindow && !toolWindow.isDestroyed() && cmd && typeof cmd === 'object') {
-      toolWindow.webContents.send('tool-cmd', cmd);
-    }
-  });
-  ipcMain.on('tool-state', (event, state) => {
-    if (toolWindow && !toolWindow.isDestroyed() && event.sender === toolWindow.webContents
-        && window && !window.isDestroyed() && state && typeof state === 'object') {
-      if (state.layout === 'portrait' || state.layout === 'landscape') {
-        if (state.layout !== toolLayout) applyToolLayout(state.layout);
-      }
-      window.webContents.send('tool-state', state);
-    }
-  });
-  ipcMain.on('tool-toast', (event, msg) => {
-    if (toolWindow && !toolWindow.isDestroyed() && event.sender === toolWindow.webContents
-        && window && !window.isDestroyed() && typeof msg === 'string' && msg.trim()) {
-      window.webContents.send('tool-toast', msg.trim().slice(0, 160));
-    }
-  });
-  ipcMain.on('tool-copy', (event, text) => {
-    if (toolWindow && !toolWindow.isDestroyed() && event.sender === toolWindow.webContents
-        && toolKey === 'lc:official' && typeof text === 'string' && text) {
-      clipboard.writeText(text.slice(0, 8192));
+    if (window && event.sender === window.webContents && cmd && typeof cmd === 'object') {
+      sendToToolProc({ type: 'cmd', cmd });
     }
   });
   ipcMain.on('banner-hide', (event) => { if (fromBanner(event)) banner.hide(); });
