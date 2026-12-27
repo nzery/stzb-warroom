@@ -644,17 +644,27 @@ async function checkLiveTool(browser) {
       // Schedule/booking block must be hidden once canvas is running
       assert.equal(await page.locator('#lc-start-select').count(), 0);
       assert.equal(await page.locator('.lc-slots').count(), 0);
-      // Wide viewport places queue rail to the right of the control deck (mirroring broadcast canvas)
+      // Wide viewport fills full window height with zero outer scrollbar and places tabbed queue rail on the right
       if (width >= 1000) {
         const boxes = await page.evaluate(() => {
+          const main = document.querySelector('.main');
           const deck = document.querySelector('.lc-remote-card')?.getBoundingClientRect();
           const rail = document.querySelector('.lc-queue-rail')?.getBoundingClientRect();
-          const waitCard = document.querySelector('.lc-qcard-wait')?.getBoundingClientRect();
-          const friendCard = document.querySelector('.lc-qcard-friend')?.getBoundingClientRect();
-          return { deck, rail, waitCard, friendCard };
+          const topOps = document.querySelector('.lc-live-ops');
+          return {
+            mainScrollH: main.scrollHeight,
+            mainClientH: main.clientHeight,
+            deck,
+            rail,
+            hasTopReset: Boolean(topOps?.querySelector('[data-lc-cmd="reset_session"]')),
+            hasTopClear: Boolean(topOps?.querySelector('[data-lc-cmd="clear_all"]')),
+          };
         });
+        assert.ok(boxes.mainScrollH <= boxes.mainClientH + 2, `Main pane should not scroll vertically: ${boxes.mainScrollH} > ${boxes.mainClientH}`);
         assert.ok(boxes.rail.left >= boxes.deck.right - 2, 'Queue rail should sit to the right of the remote deck');
-        assert.ok(boxes.friendCard.top >= boxes.waitCard.bottom - 2, 'Friend queue should stack below waiting queue');
+        assert.ok(boxes.rail.height >= 420, `Queue rail should fill full viewport height, got ${boxes.rail.height}`);
+        assert.equal(boxes.hasTopReset, true, '新场次 should sit in top bar next to 关闭画布');
+        assert.equal(boxes.hasTopClear, true, '清空 should sit in top bar next to 关闭画布');
       }
       if (width === 1036) await shot(`live-coach-remote-${theme}`);
 
@@ -670,11 +680,10 @@ async function checkLiveTool(browser) {
       await page.evaluate(() => window.__emitToolToast('已复制配将方案'));
       await page.locator('#toasts .toast', { hasText: '已复制配将方案' }).waitFor();
 
-      // Clicking main deck buttons & fullscreen button sends IPC commands without touching canvas window
+      // Default right-hand tab is "待发请求" and shows friend queue + search immediately
       await page.click('#lc-win-full');
       await page.click('[data-lc-cmd="next"]');
       await page.click('[data-lc-cmd="top_4"]');
-      // Right-hand "待发配将请求" is visible without switching tabs
       await page.locator('#lc-friend-list', { hasText: '江东少年' }).waitFor();
       await page.fill('#lc-friend-search', '小周');
       await page.locator('#lc-friend-list', { hasText: '江东少年' }).waitFor();
@@ -687,7 +696,33 @@ async function checkLiveTool(browser) {
       await page.fill('#lc-friend-search', '');
       await page.keyboard.press('Escape');
 
-      // Keyboard shortcuts: Space toggles roster <-> gap, 3/5 top, W/M/J/G/-/+/F/L/P/slash
+      // Q cycles right-hand tabs: friends -> waiting -> history -> friends
+      await page.keyboard.press('q');
+      await page.locator('#lc-wait-list', { hasText: '益州先锋' }).waitFor();
+      await page.keyboard.press('q');
+      await page.locator('#lc-history-search').waitFor();
+      await page.fill('#lc-history-search', '阿飞');
+      await page.locator('#lc-wait-list', { hasText: '凉州铁骑' }).waitFor();
+      assert.equal(await page.locator('#lc-wait-list', { hasText: '幽州老将' }).count(), 0);
+      await page.locator('#lc-wait-list [data-lc-cmd="select_history"]').click();
+      await page.fill('#lc-history-search', '');
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('q');
+      await page.locator('#lc-friend-list', { hasText: '江东少年' }).waitFor();
+
+      // 清空 requires explicit modal confirmation (cancel does nothing; confirm sends clear_all)
+      const beforeClearCnt = await page.evaluate(() => window.__toolCmds.length);
+      await page.click('.lc-live-ops [data-lc-cmd="clear_all"]');
+      await page.locator('#lc-confirm-modal:not([hidden])').waitFor();
+      await page.click('#lc-confirm-cancel');
+      assert.equal(await page.locator('#lc-confirm-modal').isHidden(), true);
+      assert.equal(await page.evaluate(() => window.__toolCmds.length), beforeClearCnt);
+      await page.click('.lc-live-ops [data-lc-cmd="clear_all"]');
+      await page.locator('#lc-confirm-modal:not([hidden])').waitFor();
+      await page.click('#lc-confirm-ok');
+      assert.equal(await page.locator('#lc-confirm-modal').isHidden(), true);
+
+      // Keyboard shortcuts: Space toggles roster <-> gap, 3/5 top, W/M/J/G/-/+/F
       await page.keyboard.press('Space');
       await page.keyboard.press('3');
       await page.keyboard.press('w');
@@ -697,16 +732,6 @@ async function checkLiveTool(browser) {
       await page.keyboard.press('-');
       await page.keyboard.press('+');
       await page.keyboard.press('f');
-      // Switch to history via L shortcut and test history search + replay button
-      await page.keyboard.press('l');
-      await page.locator('#lc-history-search').waitFor();
-      await page.fill('#lc-history-search', '阿飞');
-      await page.locator('#lc-wait-list', { hasText: '凉州铁骑' }).waitFor();
-      assert.equal(await page.locator('#lc-wait-list', { hasText: '幽州老将' }).count(), 0);
-      await page.locator('#lc-wait-list [data-lc-cmd="select_history"]').click();
-      await page.fill('#lc-history-search', '');
-      await page.keyboard.press('Escape');
-      await page.keyboard.press('l');
 
       // Space during analyzing sends skip_ceremony; gap phase renders auto badge cleanly
       await page.evaluate(() => {
@@ -735,6 +760,7 @@ async function checkLiveTool(browser) {
       assert.ok(cmds.cmds.some((c) => c.type === 'goal_delta' && c.delta === -10));
       assert.ok(cmds.cmds.some((c) => c.type === 'goal_delta' && c.delta === 10));
       assert.ok(cmds.cmds.some((c) => c.type === 'select_card' && c.id === 'c9' && c.isHistory === true));
+      assert.ok(cmds.cmds.some((c) => c.type === 'clear_all'));
 
       // Unauthorized state offers one-click in-place reconnect (reload=true)
       await page.evaluate(() => window.__emitToolState({
