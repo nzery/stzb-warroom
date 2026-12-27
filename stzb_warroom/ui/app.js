@@ -145,7 +145,7 @@ const S = {
     index: null, loadedIndex: null, data: null, error: '', loading: false, saving: false, opening: false,
     start: '18:00', dur: 180, key: '',
     winOpen: false, winFull: false, winKey: '', displays: 1, remote: null,
-    queueTab: 'waiting', showPendingFriends: false, friendFilter: '',
+    queueTab: 'waiting', showPendingFriends: false, friendFilter: '', historyFilter: '', composing: false,
     layout: store.get('coachLayout', 'landscape') === 'portrait' ? 'portrait' : 'landscape',
     confirmReset: false, confirmClear: false, confirmTimer: null,
   },
@@ -3341,6 +3341,34 @@ function lcRenderBookingInner(info, startOptions, durOptions, slotsHtml, ev, edi
   `;
 }
 
+function lcRenderHistoryRows(histList, st) {
+  const kw = String(st.historyFilter || '').trim().toLowerCase();
+  const filtered = kw
+    ? histList.filter((item) => (item.douyin || '').toLowerCase().includes(kw) || (item.name || '').toLowerCase().includes(kw))
+    : histList;
+  if (!filtered.length) {
+    if (kw) return `<div class="empty">未在历史记录中匹配到「${esc(kw)}」。</div>`;
+    return '<div class="empty">暂无今日已完成记录。</div>';
+  }
+  return filtered.map((item) => `
+    <div class="lc-qitem${item.active ? ' is-active' : ''}">
+      <div class="lc-qitem-main">
+        <div class="lc-qitem-title">
+          <span>${esc(item.name)}</span>
+          ${item.status === 'skipped' ? '<span class="tag">已跳过</span>' : ''}
+          ${item.douyin ? `<span class="lc-douyin-hi">${esc(item.douyin)}</span>` : ''}
+        </div>
+        <div class="lc-qitem-meta">${item.hero_count} 将 · ${item.five_red_count} 满红${item.time ? ` · ${esc(item.time)}` : ''}</div>
+      </div>
+      <div class="lc-qitem-btns">
+        <button type="button" class="btn ghost" data-lc-cmd="select_history" data-lc-id="${esc(item.id)}">回看补截</button>
+        <button type="button" class="btn ghost" data-lc-cmd="promote_card" data-lc-id="${esc(item.id)}">重入队</button>
+        <button type="button" class="btn ghost" data-lc-cmd="delete_card" data-lc-id="${esc(item.id)}">删除</button>
+      </div>
+    </div>
+  `).join('');
+}
+
 function lcRenderFriendRows(friendList, st) {
   const activeOnly = friendList.filter((item) => item.stage === 'card_sent' || item.stage === 'accepted');
   const pool = st.showPendingFriends ? friendList : activeOnly;
@@ -3466,23 +3494,7 @@ function lcRenderRemoteDeck(st) {
         </div>
       </div>
     `).join('') : '<div class="empty">待配队列为空，手机点开观众配将请求后会自动按好友申请时间排入。</div>')
-    : (histList.length ? histList.map((item) => `
-      <div class="lc-qitem${item.active ? ' is-active' : ''}">
-        <div class="lc-qitem-main">
-          <div class="lc-qitem-title">
-            <span>${esc(item.name)}</span>
-            ${item.status === 'skipped' ? '<span class="tag">已跳过</span>' : ''}
-            ${item.douyin ? `<span class="lc-douyin-hi">${esc(item.douyin)}</span>` : ''}
-          </div>
-          <div class="lc-qitem-meta">${item.hero_count} 将 · ${item.five_red_count} 满红${item.time ? ` · ${esc(item.time)}` : ''}</div>
-        </div>
-        <div class="lc-qitem-btns">
-          <button type="button" class="btn ghost" data-lc-cmd="select_history" data-lc-id="${esc(item.id)}">回看补截</button>
-          <button type="button" class="btn ghost" data-lc-cmd="promote_card" data-lc-id="${esc(item.id)}">重入队</button>
-          <button type="button" class="btn ghost" data-lc-cmd="delete_card" data-lc-id="${esc(item.id)}">删除</button>
-        </div>
-      </div>
-    `).join('') : '<div class="empty">暂无今日已完成记录。</div>');
+    : lcRenderHistoryRows(histList, st);
 
   const friendRows = lcRenderFriendRows(friendList, st);
   const autoOn = Boolean(r.autoMode);
@@ -3492,90 +3504,105 @@ function lcRenderRemoteDeck(st) {
     analyzing: '自动·推演中',
     preview: autoRem ? `自动·展示 ${autoRem}s` : '自动·展示',
     pure: autoRem ? `自动·截屏 ${autoRem}s` : '自动·截屏',
+    gap: autoRem ? `自动·补强 ${autoRem}s` : '自动·补强',
     standby: autoRem ? `自动·引导 ${autoRem}s` : '自动·引导',
   }[r.autoPhase] || '自动运行中';
 
   return `
-    <div class="card lc-remote-card">
-      <div class="lc-remote-top">
-        <div class="lc-now-main">${nowHtml}</div>
-        <div class="lc-now-progress">
-          ${autoOn ? `<span class="tag lc-auto-badge">${esc(autoPhaseLabel)}</span>` : ''}
-          ${r.analyzing ? '<button type="button" class="btn ghost small" data-lc-cmd="skip_ceremony">跳过动画 (Space)</button>' : ''}
-          <div class="lc-goal-box">
-            <div class="lc-goal-row"><span>本场进度</span><strong>${done} / ${goal}</strong></div>
-            <div class="lc-goal-track"><div class="lc-goal-fill" data-pct="${pct}"></div></div>
-          </div>
-          <div class="lc-goal-step">
-            <button type="button" class="btn ghost" data-lc-cmd="goal_minus" title="今日目标 -10">-10</button>
-            <button type="button" class="btn ghost" data-lc-cmd="goal_plus" title="今日目标 +10">+10</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="lc-flow-actions">
-        <button type="button" class="btn primary" data-lc-cmd="next"${(!hasCard && !waitList.length) || r.advancing ? ' disabled' : ''}>
-          <i>${icon(hasCard ? 'check' : 'play')}</i>${hasCard ? (r.viewingHistory ? '返回队列下一位' : '完成并下一位') : (waitList.length ? '下一位上屏' : '等待观众发请求')}<kbd>Enter</kbd>
-        </button>
-        <button type="button" class="btn ghost${autoOn ? ' is-auto-on' : ''}" data-lc-cmd="toggle_auto" title="按账号强弱自动轮播：推演 → 展示 → 隐藏队列截屏 → 主界面引导 → 下一位（均约25秒/人）">
-          <i>${icon(autoOn ? 'pause' : 'play')}</i>${autoOn ? `${esc(autoPhaseLabel)} · 停止` : '开启自动轮播'}<kbd>A</kbd>
-        </button>
-        <button type="button" class="btn ghost${r.confirmedDone ? ' is-armed' : ''}" data-lc-cmd="confirm"${!hasCard ? ' disabled' : ''}>
-          ${r.confirmedDone ? '已确认截完' : '确认已截完'}<kbd>K</kbd>
-        </button>
-        <button type="button" class="btn ghost${(r.confirmedDone || r.hasPendingNew) ? ' is-has-new' : ''}" data-lc-cmd="refresh"${r.loading ? ' disabled' : ''}>
-          <i>${icon('refresh')}</i>${r.confirmedDone ? '刷新进下一位' : (r.hasPendingNew ? '有新待配 · 刷新' : '刷新队列')}<kbd>R</kbd>
-        </button>
-      </div>
-
-      <div class="lc-param-bar">
-        <div class="lc-seg" role="group" aria-label="视图">
-          <button type="button" class="${r.view !== 'gap' ? 'active' : ''}" data-lc-cmd="view_roster">主五</button>
-          <button type="button" class="${r.view === 'gap' ? 'active' : ''}" data-lc-cmd="view_gap">补强</button>
-        </div>
-        <div class="lc-seg" role="group" aria-label="出队数">
-          <button type="button" class="${r.top === 5 ? 'active' : ''}" data-lc-cmd="top_5">5队</button>
-          <button type="button" class="${r.top === 4 ? 'active' : ''}" data-lc-cmd="top_4">4队</button>
-          <button type="button" class="${r.top === 3 ? 'active' : ''}" data-lc-cmd="top_3">3队</button>
-        </div>
-        <button type="button" class="btn ghost lc-toggle-btn${r.layout === 'portrait' ? ' is-on' : ''}" data-lc-cmd="toggle_layout">${r.layout === 'portrait' ? '竖屏 9:16 (V)' : '横屏 16:9 (V)'}</button>
-        <button type="button" class="btn ghost lc-toggle-btn${r.wander ? ' is-on' : ''}" data-lc-cmd="toggle_wander">${r.wander ? '流浪军' : '常规'}</button>
-        <button type="button" class="btn ghost lc-toggle-btn${r.maskName ? ' is-on' : ''}" data-lc-cmd="toggle_mask">${r.maskName ? '已隐名' : '显名'}</button>
-        <button type="button" class="btn ghost lc-toggle-btn${r.pureMode ? ' is-on' : ''}" data-lc-cmd="toggle_pure">${r.pureMode ? '显示队列 (H)' : '隐藏队列 (H)'}</button>
-        <button type="button" class="btn ghost lc-toggle-btn${r.cutoffActive ? ' is-warn' : ''}" data-lc-cmd="toggle_cutoff">${r.cutoffActive ? '已截单' : '截单'}</button>
-        <button type="button" class="btn ghost lc-toggle-btn${r.showGuide ? ' is-warn' : ''}" data-lc-cmd="toggle_guide">${r.showGuide ? '关闭红框' : '选区红框'}</button>
-        ${r.allowCopy ? `<button type="button" class="btn ghost lc-toggle-btn" data-lc-cmd="copy"><i>${icon('copy')}</i>复制方案 (C)</button>` : ''}
-      </div>
-    </div>
-
-    <div class="lc-split-queues">
-      <div class="card">
-        <div class="lc-col-head">
-          <div class="lc-qtabs" role="tablist">
-            <button type="button" class="lc-qtab${leftTab === 'waiting' ? ' active' : ''}" data-lc-qtab="waiting">待配队列<span class="cnt">${waitList.length}</span></button>
-            <button type="button" class="lc-qtab${leftTab === 'history' ? ' active' : ''}" data-lc-qtab="history">历史<span class="cnt">${histList.length}</span></button>
-          </div>
-          <div class="lc-qops">
-            <button type="button" class="btn ghost small${st.confirmReset ? ' is-warn' : ''}" data-lc-cmd="reset_session">${st.confirmReset ? '再点确认' : '新场次'}</button>
-            <button type="button" class="btn ghost small${st.confirmClear ? ' is-warn' : ''}" data-lc-cmd="clear_all">${st.confirmClear ? '再点清空' : '清空'}</button>
+    <div class="lc-workspace">
+      <div class="card lc-remote-card">
+        <div class="lc-remote-top">
+          <div class="lc-now-main">${nowHtml}</div>
+          <div class="lc-now-progress">
+            ${autoOn ? `<span class="tag lc-auto-badge">${esc(autoPhaseLabel)}</span>` : ''}
+            ${r.analyzing ? '<button type="button" class="btn ghost small lc-kbd-btn" data-lc-cmd="skip_ceremony">跳过动画<kbd>Space</kbd></button>' : ''}
+            <div class="lc-goal-box">
+              <div class="lc-goal-row"><span>本场进度</span><strong>${done} / ${goal}</strong></div>
+              <div class="lc-goal-track"><div class="lc-goal-fill" data-pct="${pct}"></div></div>
+            </div>
+            <div class="lc-goal-step">
+              <button type="button" class="btn ghost lc-kbd-btn" data-lc-cmd="goal_minus" title="今日目标 -10（快捷键 -）">-10<kbd>-</kbd></button>
+              <button type="button" class="btn ghost lc-kbd-btn" data-lc-cmd="goal_plus" title="今日目标 +10（快捷键 +）">+10<kbd>+</kbd></button>
+            </div>
           </div>
         </div>
-        <p class="lc-order-hint">按好友申请时间顺序排队，不因手机点卡顺序错乱</p>
-        <div class="lc-qlist" id="lc-wait-list">${leftRows}</div>
-      </div>
 
-      <div class="card">
-        <div class="lc-col-head">
-          <span class="lc-col-title">待发配将请求<span class="cnt">${cardWaitCount}</span></span>
-          <button type="button" class="btn ghost small${st.showPendingFriends ? ' is-on' : ''}" id="lc-toggle-pending">
-            ${st.showPendingFriends ? '仅看待发请求' : `含未同意 (${pendingFriendCount})`}
+        <div class="lc-flow-actions">
+          <button type="button" class="btn primary lc-kbd-btn" data-lc-cmd="next"${(!hasCard && !waitList.length) || r.advancing ? ' disabled' : ''}>
+            <i>${icon(hasCard ? 'check' : 'play')}</i><span>${hasCard ? (r.viewingHistory ? '返回队列下一位' : '完成并下一位') : (waitList.length ? '下一位上屏' : '等待观众发请求')}</span><kbd>Enter</kbd>
+          </button>
+          <button type="button" class="btn ghost lc-kbd-btn${autoOn ? ' is-auto-on' : ''}" data-lc-cmd="toggle_auto" title="按账号强弱自动轮播：推演 → 主五展示 → 主五截屏 → 补强展示 → 主界面引导 → 下一位（均约30秒/人，快捷键 A）">
+            <i>${icon(autoOn ? 'pause' : 'play')}</i><span>${autoOn ? `${esc(autoPhaseLabel)} · 停止` : '开启自动轮播'}</span><kbd>A</kbd>
+          </button>
+          <button type="button" class="btn ghost lc-kbd-btn${r.confirmedDone ? ' is-armed' : ''}" data-lc-cmd="confirm"${!hasCard ? ' disabled' : ''}>
+            <span>${r.confirmedDone ? '已确认截完' : '确认已截完'}</span><kbd>K</kbd>
+          </button>
+          <button type="button" class="btn ghost lc-kbd-btn${(r.confirmedDone || r.hasPendingNew) ? ' is-has-new' : ''}" data-lc-cmd="refresh"${r.loading ? ' disabled' : ''}>
+            <i>${icon('refresh')}</i><span>${r.confirmedDone ? '刷新进下一位' : (r.hasPendingNew ? '有新待配 · 刷新' : '刷新队列')}</span><kbd>R</kbd>
           </button>
         </div>
-        <div class="lc-search-bar">
-          <input type="text" id="lc-friend-search" value="${esc(st.friendFilter || '')}" placeholder="输抖音备注或游戏名，秒查排第几…">
+
+        <div class="lc-param-stack">
+          <div class="lc-param-row">
+            <div class="lc-seg" role="group" aria-label="视图（空格切换主五与补强）" title="按 Space 在主五与补强之间切换（推演中按 Space 跳过动画）">
+              <button type="button" class="${r.view !== 'gap' ? 'active' : ''}" data-lc-cmd="view_roster">主五</button>
+              <button type="button" class="${r.view === 'gap' ? 'active' : ''}" data-lc-cmd="view_gap">补强</button>
+              <kbd class="lc-seg-kbd">Space</kbd>
+            </div>
+            <div class="lc-seg" role="group" aria-label="出队数（按 5 / 4 / 3 切换）" title="按数字键 5 / 4 / 3 切换出队数">
+              <button type="button" class="${r.top === 5 ? 'active' : ''}" data-lc-cmd="top_5">5队</button>
+              <button type="button" class="${r.top === 4 ? 'active' : ''}" data-lc-cmd="top_4">4队</button>
+              <button type="button" class="${r.top === 3 ? 'active' : ''}" data-lc-cmd="top_3">3队</button>
+              <kbd class="lc-seg-kbd">5/4/3</kbd>
+            </div>
+            ${r.allowCopy ? `<button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn lc-copy-btn" data-lc-cmd="copy" title="复制配将方案（快捷键 C）"><i>${icon('copy')}</i><span>复制方案</span><kbd>C</kbd></button>` : ''}
+          </div>
+          <div class="lc-toggle-grid">
+            <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.layout === 'portrait' ? ' is-on' : ''}" data-lc-cmd="toggle_layout" title="切换横屏 16:9 / 竖屏 9:16（快捷键 V）"><span>${r.layout === 'portrait' ? '竖屏 9:16' : '横屏 16:9'}</span><kbd>V</kbd></button>
+            <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.pureMode ? ' is-on' : ''}" data-lc-cmd="toggle_pure" title="隐藏或显示画布排队栏（快捷键 H）"><span>${r.pureMode ? '显示队列' : '隐藏队列'}</span><kbd>H</kbd></button>
+            <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.wander ? ' is-on' : ''}" data-lc-cmd="toggle_wander" title="切换常规 / 流浪军模式（快捷键 W）"><span>${r.wander ? '流浪军' : '常规'}</span><kbd>W</kbd></button>
+            <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.maskName ? ' is-on' : ''}" data-lc-cmd="toggle_mask" title="切换显名 / 隐名保护（快捷键 M）"><span>${r.maskName ? '已隐名' : '显名'}</span><kbd>M</kbd></button>
+            <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.cutoffActive ? ' is-warn' : ''}" data-lc-cmd="toggle_cutoff" title="切换截单提示（快捷键 J）"><span>${r.cutoffActive ? '已截单' : '截单'}</span><kbd>J</kbd></button>
+            <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.showGuide ? ' is-warn' : ''}" data-lc-cmd="toggle_guide" title="开关直播选区红框（快捷键 G）"><span>${r.showGuide ? '关闭红框' : '选区红框'}</span><kbd>G</kbd></button>
+          </div>
         </div>
-        <div class="lc-qlist" id="lc-friend-list">${friendRows}</div>
       </div>
+
+      <aside class="lc-queue-rail" aria-label="直播配将排队管理">
+        <div class="card lc-qcard lc-qcard-wait">
+          <div class="lc-col-head">
+            <div class="lc-col-title-wrap">
+              <span class="lc-qdot is-wait" aria-hidden="true"></span>
+              <div class="lc-qtabs" role="tablist">
+                <button type="button" class="lc-qtab${leftTab === 'waiting' ? ' active' : ''}" data-lc-qtab="waiting">待配队列<span class="cnt">${waitList.length}</span></button>
+                <button type="button" class="lc-qtab${leftTab === 'history' ? ' active' : ''}" data-lc-qtab="history" title="切换待配队列 / 历史（快捷键 L）">历史<span class="cnt">${histList.length}</span><kbd>L</kbd></button>
+              </div>
+            </div>
+            <div class="lc-qops">
+              <button type="button" class="btn ghost small${st.confirmReset ? ' is-warn' : ''}" data-lc-cmd="reset_session">${st.confirmReset ? '再点确认' : '新场次'}</button>
+              <button type="button" class="btn ghost small${st.confirmClear ? ' is-warn' : ''}" data-lc-cmd="clear_all">${st.confirmClear ? '再点清空' : '清空'}</button>
+            </div>
+          </div>
+          ${leftTab === 'history'
+            ? `<div class="lc-search-bar"><input type="text" id="lc-history-search" value="${esc(st.historyFilter || '')}" placeholder="搜历史记录：输抖音名或游戏名，快速回看补截…"><kbd class="lc-input-kbd" title="按 / 键快速聚焦搜索，按 Esc 退出">/</kbd></div>`
+            : '<p class="lc-order-hint">按好友申请时间顺序排队，不因手机点卡顺序错乱</p>'}
+          <div class="lc-qlist" id="lc-wait-list">${leftRows}</div>
+        </div>
+
+        <div class="card lc-qcard lc-qcard-friend">
+          <div class="lc-col-head">
+            <span class="lc-col-title"><span class="lc-qdot is-friend" aria-hidden="true"></span>待发配将请求<span class="cnt">${cardWaitCount}</span></span>
+            <button type="button" class="btn ghost small lc-kbd-btn${st.showPendingFriends ? ' is-on' : ''}" id="lc-toggle-pending" title="切换是否显示未同意好友（快捷键 P）">
+              <span>${st.showPendingFriends ? '仅看待发' : `含未同意 (${pendingFriendCount})`}</span><kbd>P</kbd>
+            </button>
+          </div>
+          <div class="lc-search-bar">
+            <input type="text" id="lc-friend-search" value="${esc(st.friendFilter || '')}" placeholder="输抖音备注或游戏名，秒查排第几…">
+            <kbd class="lc-input-kbd" title="按 / 键快速聚焦搜索，按 Esc 退出">/</kbd>
+          </div>
+          <div class="lc-qlist" id="lc-friend-list">${friendRows}</div>
+        </div>
+      </aside>
     </div>
   `;
 }
@@ -3590,6 +3617,7 @@ function renderLiveCoach(d = S.data) {
   }
   const picked = liveCoachChoice(d);
   const st = S.liveCoach;
+  if (st.composing) return;
   if (st.loadedIndex !== picked.index && !st.loading && !st.error) {
     loadLiveCoach(picked.index);
   }
@@ -3717,11 +3745,24 @@ function renderLiveCoach(d = S.data) {
           <p class="lc-section-label">主屏快捷键（停在本页即可直接触发）</p>
           <div class="lc-keys">
             <span><kbd>Enter</kbd> 完成并下一位</span>
+            <span><kbd>Space</kbd> 切换主五/补强（推演中跳过）</span>
+            <span><kbd>A</kbd> 自动轮播</span>
             <span><kbd>K</kbd> 确认已截完</span>
             <span><kbd>R</kbd> 刷新 / 切下一位</span>
-            <span><kbd>H</kbd> 隐藏排队栏</span>
+            <span><kbd>5</kbd><kbd>4</kbd><kbd>3</kbd> 切换出队数</span>
             <span><kbd>V</kbd> 切换横/竖屏</span>
-            <span><kbd>F11</kbd> 切换画布全屏</span>
+            <span><kbd>H</kbd> 隐藏排队栏</span>
+            <span><kbd>W</kbd> 常规 / 流浪军</span>
+            <span><kbd>M</kbd> 显名 / 隐名</span>
+            <span><kbd>J</kbd> 截单提示</span>
+            <span><kbd>G</kbd> 选区红框</span>
+            <span><kbd>-</kbd><kbd>+</kbd> 目标 -10 / +10</span>
+            <span><kbd>L</kbd> 待配 / 历史</span>
+            <span><kbd>P</kbd> 含未同意好友</span>
+            <span><kbd>/</kbd> 搜排队观众</span>
+            <span><kbd>F11</kbd> 画布全屏</span>
+            <span><kbd>F</kbd> 前置画布</span>
+            <span><kbd>S</kbd> 移至下块屏</span>
           </div>
         </div>
         <div>
@@ -3738,8 +3779,9 @@ function renderLiveCoach(d = S.data) {
 
   const prevWaitScroll = root.querySelector('#lc-wait-list')?.scrollTop || 0;
   const prevFriendScroll = root.querySelector('#lc-friend-list')?.scrollTop || 0;
-  const searchFocused = document.activeElement?.id === 'lc-friend-search';
-  const searchSel = searchFocused ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
+  const focusedId = document.activeElement?.id;
+  const focusedSearchId = (focusedId === 'lc-friend-search' || focusedId === 'lc-history-search') ? focusedId : '';
+  const searchSel = focusedSearchId ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
   const fc = st.remote && typeof st.remote.friendCount === 'number' ? st.remote.friendCount : null;
   const fcCls = fc !== null ? (fc >= 98 ? ' full' : fc >= 90 ? ' warn' : '') : '';
 
@@ -3753,9 +3795,9 @@ function renderLiveCoach(d = S.data) {
           ${list.length > 1 ? acctControl : ''}
         </div>
         <div class="lc-live-ops">
-          ${st.displays > 1 ? '<button type="button" class="btn ghost" id="lc-win-screen">移至下块屏</button>' : ''}
-          <button type="button" class="btn ghost" id="lc-win-full">${st.winFull ? '退出全屏 (F11)' : '画布全屏 (F11)'}</button>
-          <button type="button" class="btn ghost" id="lc-win-focus">前置画布</button>
+          ${st.displays > 1 ? '<button type="button" class="btn ghost lc-kbd-btn" id="lc-win-screen" title="将画布移至下一块屏幕（快捷键 S）"><span>移至下块屏</span><kbd>S</kbd></button>' : ''}
+          <button type="button" class="btn ghost lc-kbd-btn" id="lc-win-full" title="切换画布全屏（快捷键 F11）"><span>${st.winFull ? '退出全屏' : '画布全屏'}</span><kbd>F11</kbd></button>
+          <button type="button" class="btn ghost lc-kbd-btn" id="lc-win-focus" title="将画布窗口置顶前置（快捷键 F）"><span>前置画布</span><kbd>F</kbd></button>
           <button type="button" class="btn ghost" id="lc-win-close">关闭画布</button>
         </div>
       </div>
@@ -3800,8 +3842,8 @@ function renderLiveCoach(d = S.data) {
   if (nextWaitList && prevWaitScroll > 0) nextWaitList.scrollTop = prevWaitScroll;
   const nextFriendList = root.querySelector('#lc-friend-list');
   if (nextFriendList && prevFriendScroll > 0) nextFriendList.scrollTop = prevFriendScroll;
-  if (searchFocused) {
-    const inp = $('lc-friend-search');
+  if (focusedSearchId) {
+    const inp = $(focusedSearchId);
     if (inp) {
       inp.focus();
       if (searchSel && typeof searchSel[0] === 'number') inp.setSelectionRange(searchSel[0], searchSel[1]);
@@ -3837,6 +3879,12 @@ function renderLiveCoach(d = S.data) {
     st.key = '';
     renderLiveCoach(S.data);
   });
+  for (const sid of ['lc-friend-search', 'lc-history-search']) {
+    const inp = $(sid);
+    if (!inp) continue;
+    inp.addEventListener('compositionstart', () => { st.composing = true; });
+    inp.addEventListener('compositionend', () => { st.composing = false; });
+  }
   $('lc-friend-search')?.addEventListener('input', (e) => {
     st.friendFilter = e.target.value;
     const box = $('lc-friend-list');
@@ -3844,6 +3892,23 @@ function renderLiveCoach(d = S.data) {
       box.innerHTML = lcRenderFriendRows(Array.isArray(st.remote.friendQueue) ? st.remote.friendQueue : [], st);
       box.querySelectorAll('[data-lc-cmd="remove_friend"]').forEach((b) => {
         b.addEventListener('click', () => { b.blur(); lcSendCmd({ type: 'remove_friend', char_id: b.dataset.lcChar || '' }); });
+      });
+    }
+  });
+  $('lc-history-search')?.addEventListener('input', (e) => {
+    st.historyFilter = e.target.value;
+    const box = $('lc-wait-list');
+    if (box && st.remote && st.queueTab === 'history') {
+      box.innerHTML = lcRenderHistoryRows(Array.isArray(st.remote.history) ? st.remote.history : [], st);
+      box.querySelectorAll('[data-lc-cmd]').forEach((b) => {
+        b.addEventListener('click', () => {
+          b.blur();
+          const cmd = b.dataset.lcCmd;
+          const id = b.dataset.lcId || '';
+          if (cmd === 'select_history') lcSendCmd({ type: 'select_card', id, isHistory: true });
+          else if (cmd === 'promote_card') lcSendCmd({ type: 'promote_card', id });
+          else if (cmd === 'delete_card') lcSendCmd({ type: 'delete_card', id });
+        });
       });
     }
   });
@@ -3986,44 +4051,110 @@ function renderLiveCoach(d = S.data) {
 if (!MINI) {
   document.addEventListener('keydown', (ev) => {
     if (S.page !== 'live_coach' || !S.liveCoach.winOpen) return;
-    if (isEditableTarget(ev.target) || ev.target?.tagName === 'SELECT') return;
+    if (ev.isComposing || ev.keyCode === 229) return;
     if (document.querySelector('.modal-mask:not([hidden])')) return;
+    if ((ev.target?.id === 'lc-friend-search' || ev.target?.id === 'lc-history-search') && ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      ev.target.blur();
+      return;
+    }
+    if (isEditableTarget(ev.target) || ev.target?.tagName === 'SELECT') return;
     const k = String(ev.key || '').toLowerCase();
+    const noMod = !ev.ctrlKey && !ev.metaKey && !ev.altKey;
     if (k === 'f11') {
       ev.preventDefault();
       ev.stopPropagation();
       window.warroomWindow?.toolControl?.('fullscreen');
       return;
     }
+    if (noMod && k === 'f') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      window.warroomWindow?.toolControl?.('focus');
+      return;
+    }
+    if (noMod && k === 's' && S.liveCoach.displays > 1) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      window.warroomWindow?.toolControl?.('next_screen');
+      return;
+    }
     const r = S.liveCoach.remote;
     if (!r || r.unauthorized || r.standby) return;
-    if (ev.code === 'Space' && r.analyzing) {
+    const hasCard = Boolean(r.current);
+    const waitList = Array.isArray(r.waitingQueue) ? r.waitingQueue : [];
+    if (noMod && ev.code === 'Space') {
       ev.preventDefault();
       ev.stopPropagation();
-      lcSendCmd({ type: 'skip_ceremony' });
-    } else if (ev.key === 'Enter' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      if (r.analyzing) {
+        lcSendCmd({ type: 'skip_ceremony' });
+      } else {
+        lcSendCmd({ type: 'set_view', view: r.view === 'gap' ? 'roster' : 'gap' });
+      }
+    } else if (noMod && ev.key === 'Enter') {
       ev.preventDefault();
       ev.stopPropagation();
-      lcSendCmd({ type: 'next' });
-    } else if (k === 'k' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      if ((hasCard || waitList.length) && !r.advancing) lcSendCmd({ type: 'next' });
+    } else if (noMod && k === 'k') {
       ev.preventDefault();
-      lcSendCmd({ type: 'confirm' });
-    } else if (k === 'r' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      if (hasCard) lcSendCmd({ type: 'confirm' });
+    } else if (noMod && k === 'r') {
       ev.preventDefault();
-      lcSendCmd({ type: 'refresh', force: Boolean(ev.shiftKey) });
-    } else if (k === 'h' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      if (!r.loading) lcSendCmd({ type: 'refresh', force: Boolean(ev.shiftKey) });
+    } else if (noMod && k === 'h') {
       ev.preventDefault();
       lcSendCmd({ type: 'toggle_pure' });
-    } else if (k === 'a' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+    } else if (noMod && k === 'a') {
       ev.preventDefault();
       ev.stopPropagation();
       lcSendCmd({ type: 'toggle_auto' });
-    } else if (k === 'v' && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+    } else if (noMod && k === 'v') {
       ev.preventDefault();
       lcSendCmd({ type: 'toggle_layout' });
-    } else if (k === 'c' && r.allowCopy && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+    } else if (noMod && k === 'w') {
+      ev.preventDefault();
+      lcSendCmd({ type: 'toggle_wander' });
+    } else if (noMod && k === 'm') {
+      ev.preventDefault();
+      lcSendCmd({ type: 'toggle_mask' });
+    } else if (noMod && k === 'j') {
+      ev.preventDefault();
+      lcSendCmd({ type: 'toggle_cutoff' });
+    } else if (noMod && k === 'g') {
+      ev.preventDefault();
+      lcSendCmd({ type: 'toggle_guide' });
+    } else if (noMod && (ev.key === '5' || ev.key === '4' || ev.key === '3')) {
+      ev.preventDefault();
+      lcSendCmd({ type: 'set_top', top: Number(ev.key) });
+    } else if (noMod && (ev.key === '-' || ev.code === 'Minus' || ev.code === 'NumpadSubtract')) {
+      ev.preventDefault();
+      lcSendCmd({ type: 'goal_delta', delta: -10 });
+    } else if (noMod && (ev.key === '+' || ev.key === '=' || ev.code === 'Equal' || ev.code === 'NumpadAdd')) {
+      ev.preventDefault();
+      lcSendCmd({ type: 'goal_delta', delta: 10 });
+    } else if (noMod && k === 'c' && r.allowCopy) {
       ev.preventDefault();
       lcSendCmd({ type: 'copy' });
+    } else if (noMod && k === 'l') {
+      ev.preventDefault();
+      const st = S.liveCoach;
+      st.queueTab = st.queueTab === 'history' ? 'waiting' : 'history';
+      st.key = '';
+      renderLiveCoach(S.data);
+    } else if (noMod && k === 'p') {
+      ev.preventDefault();
+      const st = S.liveCoach;
+      st.showPendingFriends = !st.showPendingFriends;
+      st.key = '';
+      renderLiveCoach(S.data);
+    } else if (noMod && ev.key === '/') {
+      const inp = (S.liveCoach.queueTab === 'history' && $('lc-history-search')) || $('lc-friend-search');
+      if (inp) {
+        ev.preventDefault();
+        inp.focus();
+        inp.select();
+      }
     }
   }, true);
 }

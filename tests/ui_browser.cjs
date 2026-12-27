@@ -635,6 +635,7 @@ async function checkLiveTool(browser) {
           ],
           history: [
             { id: 'c0', name: '幽州老将', douyin: '大牛', hero_count: 75, five_red_count: 9, status: 'done', time: '20:55:10', active: false },
+            { id: 'c9', name: '凉州铁骑', douyin: '阿飞', hero_count: 68, five_red_count: 7, status: 'done', time: '20:42:18', active: false },
           ],
         };
         window.__emitToolState(window.__lastSnap);
@@ -643,6 +644,18 @@ async function checkLiveTool(browser) {
       // Schedule/booking block must be hidden once canvas is running
       assert.equal(await page.locator('#lc-start-select').count(), 0);
       assert.equal(await page.locator('.lc-slots').count(), 0);
+      // Wide viewport places queue rail to the right of the control deck (mirroring broadcast canvas)
+      if (width >= 1000) {
+        const boxes = await page.evaluate(() => {
+          const deck = document.querySelector('.lc-remote-card')?.getBoundingClientRect();
+          const rail = document.querySelector('.lc-queue-rail')?.getBoundingClientRect();
+          const waitCard = document.querySelector('.lc-qcard-wait')?.getBoundingClientRect();
+          const friendCard = document.querySelector('.lc-qcard-friend')?.getBoundingClientRect();
+          return { deck, rail, waitCard, friendCard };
+        });
+        assert.ok(boxes.rail.left >= boxes.deck.right - 2, 'Queue rail should sit to the right of the remote deck');
+        assert.ok(boxes.friendCard.top >= boxes.waitCard.bottom - 2, 'Friend queue should stack below waiting queue');
+      }
       if (width === 1036) await shot(`live-coach-remote-${theme}`);
 
       // Receiving identical state snapshot must NOT rebuild DOM
@@ -661,15 +674,67 @@ async function checkLiveTool(browser) {
       await page.click('#lc-win-full');
       await page.click('[data-lc-cmd="next"]');
       await page.click('[data-lc-cmd="top_4"]');
-      // Right-hand "待发卡队列" is visible side-by-side without switching tabs
+      // Right-hand "待发配将请求" is visible without switching tabs
       await page.locator('#lc-friend-list', { hasText: '江东少年' }).waitFor();
       await page.fill('#lc-friend-search', '小周');
       await page.locator('#lc-friend-list', { hasText: '江东少年' }).waitFor();
+      // Typing in search box must NOT fire single-key shortcuts; Esc blurs back to hotkeys
+      const beforeSearchCmds = await page.evaluate(() => window.__toolCmds.length);
+      await page.keyboard.press('Space');
+      await page.keyboard.press('w');
+      assert.equal(await page.evaluate(() => window.__toolCmds.length), beforeSearchCmds);
+      await page.keyboard.press('Escape');
       await page.fill('#lc-friend-search', '');
+      await page.keyboard.press('Escape');
+
+      // Keyboard shortcuts: Space toggles roster <-> gap, 3/5 top, W/M/J/G/-/+/F/L/P/slash
+      await page.keyboard.press('Space');
+      await page.keyboard.press('3');
+      await page.keyboard.press('w');
+      await page.keyboard.press('m');
+      await page.keyboard.press('j');
+      await page.keyboard.press('g');
+      await page.keyboard.press('-');
+      await page.keyboard.press('+');
+      await page.keyboard.press('f');
+      // Switch to history via L shortcut and test history search + replay button
+      await page.keyboard.press('l');
+      await page.locator('#lc-history-search').waitFor();
+      await page.fill('#lc-history-search', '阿飞');
+      await page.locator('#lc-wait-list', { hasText: '凉州铁骑' }).waitFor();
+      assert.equal(await page.locator('#lc-wait-list', { hasText: '幽州老将' }).count(), 0);
+      await page.locator('#lc-wait-list [data-lc-cmd="select_history"]').click();
+      await page.fill('#lc-history-search', '');
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('l');
+
+      // Space during analyzing sends skip_ceremony; gap phase renders auto badge cleanly
+      await page.evaluate(() => {
+        window.__emitToolState({ ...window.__lastSnap, analyzing: true, autoMode: true, autoPhase: 'gap', autoRemainSec: 6 });
+      });
+      await page.locator('.lc-auto-badge', { hasText: '自动·补强 6s' }).waitFor();
+      await page.keyboard.press('Space');
+      await page.evaluate(() => {
+        window.__emitToolState({ ...window.__lastSnap, view: 'gap', analyzing: false, autoMode: false });
+      });
+      await page.keyboard.press('Space');
+
       const cmds = await page.evaluate(() => ({ cmds: window.__toolCmds, ctrls: window.__toolControls }));
       assert.ok(cmds.ctrls.includes('fullscreen'));
+      assert.ok(cmds.ctrls.includes('focus'));
       assert.ok(cmds.cmds.some((c) => c.type === 'next'));
       assert.ok(cmds.cmds.some((c) => c.type === 'set_top' && c.top === 4));
+      assert.ok(cmds.cmds.some((c) => c.type === 'set_top' && c.top === 3));
+      assert.ok(cmds.cmds.some((c) => c.type === 'set_view' && c.view === 'gap'));
+      assert.ok(cmds.cmds.some((c) => c.type === 'set_view' && c.view === 'roster'));
+      assert.ok(cmds.cmds.some((c) => c.type === 'skip_ceremony'));
+      assert.ok(cmds.cmds.some((c) => c.type === 'toggle_wander'));
+      assert.ok(cmds.cmds.some((c) => c.type === 'toggle_mask'));
+      assert.ok(cmds.cmds.some((c) => c.type === 'toggle_cutoff'));
+      assert.ok(cmds.cmds.some((c) => c.type === 'toggle_guide'));
+      assert.ok(cmds.cmds.some((c) => c.type === 'goal_delta' && c.delta === -10));
+      assert.ok(cmds.cmds.some((c) => c.type === 'goal_delta' && c.delta === 10));
+      assert.ok(cmds.cmds.some((c) => c.type === 'select_card' && c.id === 'c9' && c.isHistory === true));
 
       // Unauthorized state offers one-click in-place reconnect (reload=true)
       await page.evaluate(() => window.__emitToolState({
