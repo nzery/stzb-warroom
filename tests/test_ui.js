@@ -1018,6 +1018,28 @@ async function main() {
   assert.ok(scHtml2.includes('已解锁战法'), scHtml2);
   assert.ok(recToasts.some(([msg, err]) => !err && msg.includes('自动解锁') || msg.includes('全部解锁')));
 
+  // Must-include hero single-select popover: renders toolbar trigger + searchable grid with zero inline styles.
+  vm.runInContext(`(() => {
+    const d = S.personal.recommend.data;
+    d.showcase.must = {
+      selected: null,
+      selected_label: '',
+      options: [
+        { id: 100807, name: '司马懿', label: '司马懿(晋步)', country: '晋', unit: '步', red: 0, img: '' },
+        { id: 100024, name: '荀彧', label: '荀彧(魏骑)', country: '魏', unit: '骑', red: 5, img: '' },
+      ],
+    };
+    S.personal.recommend.mustOpen = true;
+    S.personal.recommend.mustFilter = '';
+    S.personal.recommend.key = '';
+    renderPersonal('recommend');
+  })()`, context);
+  const mustHtml = nodes.get('personal-recommend').innerHTML;
+  assert.ok(mustHtml.includes('data-must-toggle="1"') && mustHtml.includes('司马懿(晋步)') && mustHtml.includes('荀彧(魏骑)'), mustHtml);
+  assert.ok(!mustHtml.includes('style='), 'must picker HTML must have zero inline style attributes');
+  const filteredHtml = vm.runInContext(`renderMustHeroItems(S.personal.recommend.data.showcase.must.options, null, '司马')`, context);
+  assert.ok(filteredHtml.includes('司马懿(晋步)') && !filteredHtml.includes('荀彧(魏骑)'), filteredHtml);
+
   console.log('UI startup and refresh regression checks passed');
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

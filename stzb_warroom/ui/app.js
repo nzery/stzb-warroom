@@ -1614,6 +1614,45 @@ function selectPersonalRole(roleId) {
   else renderPersonal(S.page);
 }
 
+function renderMustHeroItems(options, selectedId, filterText) {
+  const kw = String(filterText || '').trim().toLowerCase();
+  const list = kw
+    ? options.filter((o) =>
+      `${o.name || ''} ${o.label || ''} ${o.country || ''} ${o.unit || ''}`.toLowerCase().includes(kw))
+    : options;
+  if (!list.length) return '<div class="must-empty">没有匹配的可选武将</div>';
+  return list.map((o) => {
+    const active = selectedId && Number(o.id) === Number(selectedId);
+    const meta = [o.country, o.unit].filter(Boolean).join('');
+    const redTxt = o.red > 0 ? `${o.red}红` : '白板';
+    const av = o.img ? `<img class="must-av" src="${esc(o.img)}" alt="" loading="lazy">` : '';
+    return `<button type="button" class="must-item${active ? ' active' : ''}" data-must-pick="${esc(o.id)}" title="${esc(o.label || o.name)}">${av}<span class="must-meta"><b>${esc(o.label || o.name)}</b><small>${esc(meta ? `${meta} · ${redTxt}` : redTxt)}</small></span></button>`;
+  }).join('');
+}
+
+function renderMustPicker(d, view) {
+  const sc = d?.showcase;
+  if (!sc || sc.mode !== 'roster' || !sc.must) return '';
+  const must = sc.must;
+  const options = Array.isArray(must.options) ? must.options : [];
+  const selectedId = must.selected ? Number(must.selected) : null;
+  if (!selectedId && !options.length) return '';
+  const open = Boolean(view.mustOpen);
+  const btnLabel = selectedId ? (must.selected_label || '已指定') : '自动最优';
+  const clearBtn = selectedId
+    ? '<button type="button" class="chip must-clear" data-must-clear="1" title="恢复自动最优" aria-label="恢复自动最优">×</button>'
+    : '';
+  const pop = open ? `<div class="must-pop" data-must-pop="1">
+    <div class="must-pop-head">
+      <input type="text" class="must-search" id="must-hero-search" autocomplete="off" spellcheck="false" placeholder="搜武将名、阵营或兵种…" value="${esc(view.mustFilter || '')}">
+      ${selectedId ? '<button type="button" class="btn ghost small" data-must-clear="1">恢复自动</button>' : ''}
+    </div>
+    <div class="must-pop-hint">按本号可配强度排序（单选 1 名核心武将）</div>
+    <div class="must-grid" id="must-hero-grid">${renderMustHeroItems(options, selectedId, view.mustFilter || '')}</div>
+  </div>` : '';
+  return `<div class="vfilter must-wrap"><span>必带</span><div class="chips"><button type="button" class="chip must-btn${selectedId ? ' active' : ''}" data-must-toggle="1" aria-expanded="${open ? 'true' : 'false'}">${esc(btnLabel)} ▾</button>${clearBtn}</div>${pop}</div>`;
+}
+
 function renderPersonal(page) {
   const view = S.personal[page];
   const choices = personalRoleChoices();
@@ -1625,7 +1664,7 @@ function renderPersonal(page) {
     if (view.key !== html) { view.key = html; box.innerHTML = html; }
     return;
   }
-  const key = JSON.stringify([view.data, view.error, view.loading, view.query, S.exporting, choices.map((c) => [c.roleId, c.chip]), choice.roleId]);
+  const key = JSON.stringify([view.data, view.error, view.loading, view.query, Boolean(view.mustOpen), S.exporting, choices.map((c) => [c.roleId, c.chip]), choice.roleId]);
   if (key === view.key) return;
   view.key = key;
   const d = view.role === choice.roleId ? view.data : null;
@@ -1641,7 +1680,7 @@ function renderPersonal(page) {
       : `<div class="chips">${f.options.map((o) =>
         `<button class="chip${o.value === value ? ' active' : ''}" data-pfilter="${esc(f.key)}" data-value="${esc(o.value)}">${esc(o.label)}</button>`).join('')}</div>`;
     return `<div class="vfilter"><span>${esc(f.label)}</span>${control}</div>`;
-  }).join('');
+  }).join('') + (page === 'recommend' ? renderMustPicker(d, view) : '');
   const asked = personalAsked(view);
   const refresh = !asked || view.error ? '' : `<button class="btn ghost small" data-prefresh="1"${view.loading ? ' disabled' : ''}>${view.loading ? '<span class="spin"></span>读取中' : `${icon('refresh').replace('<svg', '<svg width="14" height="14"')}刷新`}</button>`;
   // A page with a box to type in (玩家信息: the name); what is typed goes as the server's `search.key`.
@@ -1681,6 +1720,9 @@ function renderPersonal(page) {
     const next = box.querySelector('[data-psearch] input');
     next?.focus({ preventScroll: true });
     next?.setSelectionRange(input.selectionStart, input.selectionEnd);
+  } else if (page === 'recommend' && view.mustOpen) {
+    const ms = box.querySelector('#must-hero-search');
+    ms?.focus({ preventScroll: true });
   }
 }
 
@@ -1705,6 +1747,37 @@ async function exportFile(page, kind) {
 function personalClick(event) {
   if (!PERSONAL.has(S.page)) return false;
   const view = S.personal[S.page];
+  const mustToggle = event.target.closest('[data-must-toggle]');
+  const mustPick = event.target.closest('[data-must-pick]');
+  const mustClear = event.target.closest('[data-must-clear]');
+  if (mustToggle) {
+    view.mustOpen = !view.mustOpen;
+    if (!view.mustOpen) view.mustFilter = '';
+    renderPersonal(S.page);
+    return true;
+  }
+  if (mustPick) {
+    const id = String(mustPick.dataset.mustPick || '');
+    view.mustOpen = false;
+    view.mustFilter = '';
+    view.query = { ...view.query, must: id, page: 1 };
+    loadPersonal(S.page);
+    return true;
+  }
+  if (mustClear) {
+    view.mustOpen = false;
+    view.mustFilter = '';
+    const next = { ...view.query, page: 1 };
+    delete next.must;
+    view.query = next;
+    loadPersonal(S.page);
+    return true;
+  }
+  if (S.page === 'recommend' && view.mustOpen && !event.target.closest('[data-must-pop]')) {
+    view.mustOpen = false;
+    view.mustFilter = '';
+    renderPersonal('recommend');
+  }
   const role = event.target.closest('[data-prole]');
   const filter = event.target.closest('[data-pfilter]');
   const ptry = event.target.closest('[data-ptry]');
@@ -1724,6 +1797,7 @@ function personalClick(event) {
     const value = filter.type === 'checkbox' ? (filter.checked ? '1' : '0') : filter.dataset.value;
     const next = { ...view.query, [filter.dataset.pfilter]: value, page: 1 };
     if (filter.dataset.pfilter === 'view' && value !== 'gap') delete next.try;
+    if (filter.dataset.pfilter === 'view' && value === 'gap') delete next.must;
     view.query = next;
   } else if (pager) {
     view.query = { ...view.query, page: Number(pager.dataset.ppage) };
@@ -3556,15 +3630,17 @@ function lcRenderRemoteDeck(st) {
       `);
 
   const autoOn = Boolean(r.autoMode);
-  const autoRem = Number(r.autoRemainSec) || 0;
-  const autoPhaseLabel = {
-    waiting: '自动待命',
-    analyzing: '自动·推演中',
-    preview: autoRem ? `自动·展示 ${autoRem}s` : '自动·展示',
-    pure: autoRem ? `自动·截屏 ${autoRem}s` : '自动·截屏',
-    gap: autoRem ? `自动·补强 ${autoRem}s` : '自动·补强',
-    standby: autoRem ? `自动·引导 ${autoRem}s` : '自动·引导',
-  }[r.autoPhase] || '自动运行中';
+  const autoPhaseLabel = lcAutoPhaseLabel(r);
+  const tryOptions = Array.isArray(r.tryOptions) ? r.tryOptions : [];
+  const tryRowHtml = (r.view === 'gap' && tryOptions.length)
+    ? `<div class="lc-try-row">
+        <span class="lc-try-lbl">模拟补强</span>
+        <div class="lc-try-btns">
+          <button type="button" class="btn ghost small${!r.tryTarget ? ' is-on' : ''}" data-lc-try="">补强概览</button>
+          ${tryOptions.map((o) => `<button type="button" class="btn ghost small${r.tryTarget === o.value ? ' is-on' : ''}" data-lc-try="${esc(o.value)}">${esc(o.label)}</button>`).join('')}
+        </div>
+      </div>`
+    : '';
 
   return `
     <div class="lc-workspace">
@@ -3572,7 +3648,7 @@ function lcRenderRemoteDeck(st) {
         <div class="lc-remote-top">
           <div class="lc-now-main">${nowHtml}</div>
           <div class="lc-now-progress">
-            ${autoOn ? `<span class="tag lc-auto-badge">${esc(autoPhaseLabel)}</span>` : ''}
+            ${autoOn ? `<span class="tag lc-auto-badge" id="lc-auto-badge">${esc(autoPhaseLabel)}</span>` : ''}
             ${r.analyzing ? '<button type="button" class="btn ghost small lc-kbd-btn" data-lc-cmd="skip_ceremony">跳过动画<kbd>Space</kbd></button>' : ''}
             <div class="lc-goal-box">
               <div class="lc-goal-row"><span>本场进度</span><strong>${done} / ${goal}</strong></div>
@@ -3590,7 +3666,7 @@ function lcRenderRemoteDeck(st) {
             <i>${icon(hasCard ? 'check' : 'play')}</i><span>${hasCard ? (r.viewingHistory ? '返回队列下一位' : '完成并下一位') : (waitList.length ? '下一位上屏' : '等待观众发请求')}</span><kbd>Enter</kbd>
           </button>
           <button type="button" class="btn ghost lc-kbd-btn${autoOn ? ' is-auto-on' : ''}" data-lc-cmd="toggle_auto" title="按账号强弱自动轮播：推演 → 主五展示 → 主五截屏 → 补强展示 → 主界面引导 → 下一位（均约30秒/人，快捷键 A）">
-            <i>${icon(autoOn ? 'pause' : 'play')}</i><span>${autoOn ? `${esc(autoPhaseLabel)} · 停止` : '开启自动轮播'}</span><kbd>A</kbd>
+            <i>${icon(autoOn ? 'pause' : 'play')}</i><span id="lc-auto-btn-lbl">${autoOn ? `${esc(autoPhaseLabel)} · 停止` : '开启自动轮播'}</span><kbd>A</kbd>
           </button>
           <button type="button" class="btn ghost lc-kbd-btn${r.confirmedDone ? ' is-armed' : ''}" data-lc-cmd="confirm"${!hasCard ? ' disabled' : ''}>
             <span>${r.confirmedDone ? '已确认截完' : '确认已截完'}</span><kbd>K</kbd>
@@ -3604,9 +3680,10 @@ function lcRenderRemoteDeck(st) {
           <div class="lc-param-row">
             <div class="lc-seg" role="group" aria-label="视图（空格切换主五与补强）" title="按 Space 在主五与补强之间切换（推演中按 Space 跳过动画）">
               <button type="button" class="${r.view !== 'gap' ? 'active' : ''}" data-lc-cmd="view_roster">主五</button>
-              <button type="button" class="${r.view === 'gap' ? 'active' : ''}" data-lc-cmd="view_gap">补强</button>
+              <button type="button" class="${r.view === 'gap' && !r.gapSimulated ? 'active' : ''}" data-lc-cmd="view_gap">补强</button>
               <kbd class="lc-seg-kbd">Space</kbd>
             </div>
+            <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.gapSimulated ? ' is-on' : ''}" data-lc-cmd="toggle_gap_sim"${!hasCard ? ' disabled' : ''} title="一键展示补强后的完整主五方案（快捷键 B，再按返回主五）"><span>补强主五</span><kbd>B</kbd></button>
             <div class="lc-seg" role="group" aria-label="出队数（按 5 / 4 / 3 切换）" title="按数字键 5 / 4 / 3 切换出队数">
               <button type="button" class="${r.top === 5 ? 'active' : ''}" data-lc-cmd="top_5">5队</button>
               <button type="button" class="${r.top === 4 ? 'active' : ''}" data-lc-cmd="top_4">4队</button>
@@ -3615,6 +3692,7 @@ function lcRenderRemoteDeck(st) {
             </div>
             ${r.allowCopy ? `<button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn lc-copy-btn" data-lc-cmd="copy" title="复制配将方案（快捷键 C）"><i>${icon('copy')}</i><span>复制方案</span><kbd>C</kbd></button>` : ''}
           </div>
+          ${tryRowHtml}
           <div class="lc-toggle-grid">
             <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.layout === 'portrait' ? ' is-on' : ''}" data-lc-cmd="toggle_layout" title="切换横屏 16:9 / 竖屏 9:16（快捷键 V）"><span>${r.layout === 'portrait' ? '竖屏 9:16' : '横屏 16:9'}</span><kbd>V</kbd></button>
             <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.pureMode ? ' is-on' : ''}" data-lc-cmd="toggle_pure" title="隐藏或显示画布排队栏（快捷键 H）"><span>${r.pureMode ? '显示队列' : '隐藏队列'}</span><kbd>H</kbd></button>
@@ -3642,6 +3720,20 @@ function lcRenderRemoteDeck(st) {
   `;
 }
 
+function lcAutoPhaseLabel(r) {
+  if (!r || !r.autoMode) return '';
+  const autoRem = Number(r.autoRemainSec) || 0;
+  return {
+    waiting: '自动待命',
+    analyzing: '自动·推演中',
+    preview: autoRem ? `自动·展示 ${autoRem}s` : '自动·展示',
+    pure: autoRem ? `自动·截屏 ${autoRem}s` : '自动·截屏',
+    gap: autoRem ? `自动·补强 ${autoRem}s` : '自动·补强',
+    gap_sim: autoRem ? `自动·补强主五 ${autoRem}s` : '自动·补强主五',
+    standby: autoRem ? `自动·引导 ${autoRem}s` : '自动·引导',
+  }[r.autoPhase] || '自动运行中';
+}
+
 function renderLiveCoach(d = S.data) {
   const root = $('live-coach-root');
   if (!root) return;
@@ -3660,14 +3752,25 @@ function renderLiveCoach(d = S.data) {
   const expectKey = lcExpectedKey(info);
   const canvasActive = Boolean(st.winOpen && expectKey && (!st.winKey || st.winKey === expectKey));
 
+  const remoteKeyObj = st.remote ? { ...st.remote, autoRemainSec: 0 } : null;
   const key = JSON.stringify([
     list.map((x) => `${x.index}:${x.label}`),
     picked.index, st.loading, st.error, st.saving, st.opening,
     st.winOpen, st.winFull, st.winKey, st.displays, st.queueTab, st.showPendingFriends,
     info ? [info.official, info.name, info.friend_name, info.live_window, info.phase, info.in_window, info.can_edit, info.cooldown_remaining, info.slots] : null,
-    st.remote,
+    remoteKeyObj,
   ]);
-  if (st.key === key) return;
+  if (st.key === key) {
+    if (st.remote && st.remote.autoMode) {
+      const lbl = lcAutoPhaseLabel(st.remote);
+      const badge = $('lc-auto-badge');
+      if (badge && badge.textContent !== lbl) badge.textContent = lbl;
+      const btnLbl = $('lc-auto-btn-lbl');
+      const nextBtnTxt = `${lbl} · 停止`;
+      if (btnLbl && btnLbl.textContent !== nextBtnTxt) btnLbl.textContent = nextBtnTxt;
+    }
+    return;
+  }
   st.key = key;
 
   const phaseMap = {
@@ -3781,6 +3884,7 @@ function renderLiveCoach(d = S.data) {
           <div class="lc-keys">
             <span><kbd>Enter</kbd> 完成并下一位</span>
             <span><kbd>Space</kbd> 切换主五/补强（推演中跳过）</span>
+            <span><kbd>B</kbd> 补强后主五</span>
             <span><kbd>A</kbd> 自动轮播</span>
             <span><kbd>K</kbd> 确认已截完</span>
             <span><kbd>R</kbd> 刷新 / 切下一位</span>
@@ -4039,6 +4143,7 @@ function renderLiveCoach(d = S.data) {
         skip_ceremony: { type: 'skip_ceremony' },
         view_roster: { type: 'set_view', view: 'roster' },
         view_gap: { type: 'set_view', view: 'gap' },
+        toggle_gap_sim: { type: 'toggle_gap_sim' },
         top_5: { type: 'set_top', top: 5 },
         top_4: { type: 'set_top', top: 4 },
         top_3: { type: 'set_top', top: 3 },
@@ -4061,6 +4166,13 @@ function renderLiveCoach(d = S.data) {
         delete_card: { type: 'delete_card', id },
       };
       if (map[cmd]) lcSendCmd(map[cmd]);
+    });
+  });
+
+  root.querySelectorAll('[data-lc-try]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      btn.blur();
+      lcSendCmd({ type: 'set_try', target: btn.dataset.lcTry || '' });
     });
   });
 }
@@ -4119,6 +4231,9 @@ if (!MINI) {
     } else if (noMod && k === 'r') {
       ev.preventDefault();
       if (!r.loading) lcSendCmd({ type: 'refresh', force: Boolean(ev.shiftKey) });
+    } else if (noMod && k === 'b') {
+      ev.preventDefault();
+      if (hasCard) lcSendCmd({ type: 'toggle_gap_sim' });
     } else if (noMod && k === 'h') {
       ev.preventDefault();
       lcSendCmd({ type: 'toggle_pure' });
@@ -4327,8 +4442,29 @@ document.addEventListener('error', (event) => {
   } else if (el.classList?.contains('sc-tactic-img')) {
     el.classList.add('sc-fallback-hidden');
     el.nextElementSibling?.classList?.remove('sc-fallback-hidden');
+  } else if (el.classList?.contains('must-av')) {
+    el.classList.add('sc-fallback-hidden');
   }
 }, true);
+
+document.addEventListener('input', (event) => {
+  if (event.target?.id !== 'must-hero-search') return;
+  const view = S.personal.recommend;
+  view.mustFilter = event.target.value;
+  const grid = $('must-hero-grid');
+  const must = view.data?.showcase?.must;
+  if (grid && must) {
+    grid.innerHTML = renderMustHeroItems(Array.isArray(must.options) ? must.options : [], must.selected || null, view.mustFilter);
+  }
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && S.page === 'recommend' && S.personal.recommend.mustOpen) {
+    S.personal.recommend.mustOpen = false;
+    S.personal.recommend.mustFilter = '';
+    renderPersonal('recommend');
+  }
+});
 
 document.querySelectorAll('[data-icon]').forEach((node) => { node.innerHTML = icon(node.dataset.icon); });
 // Notices are what the window is for (2026-10-14 user): it opens on them; what needs doing
