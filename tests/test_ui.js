@@ -967,7 +967,7 @@ async function main() {
             heroes: [
               { pos: '大营', name: '将甲', country: '蜀', unit: '步', red: 5, img: 'https://example.test/h1.jpg',
                 tactics: [{ name: '战法一', type: 3, type_label: '主动', img: 'https://example.test/t2.png' }] },
-              { pos: '中军', name: '将乙', country: '魏', unit: '骑', red: 3, img: 'https://example.test/h2.jpg',
+              { pos: '中军', name: '将乙(4星)', star: 4, country: '魏', unit: '骑', red: 4, img: 'https://example.test/h2.jpg',
                 tactics: [{ name: '战法二', type: 2, type_label: '指挥', img: 'https://example.test/t1.png', progress: 40 }] },
               { pos: '前锋', name: '将丙', country: '吴', unit: '弓', red: 0, img: '',
                 tactics: [{ name: '战法三', type: 1, type_label: '被动', img: '' }] },
@@ -1004,6 +1004,8 @@ async function main() {
   const scHtml1 = nodes.get('personal-recommend').innerHTML;
   assert.ok(scHtml1.includes('sc-kpi-bar') && scHtml1.includes('银河战舰') && scHtml1.includes('1940 / 2000 场'), scHtml1);
   assert.ok(scHtml1.includes('待解锁') && !scHtml1.includes('已解锁战法'), scHtml1);
+  // 4-star max red hero renders exactly 4 full stars + 满红 (no 5th dim star).
+  assert.ok(scHtml1.includes('将乙(4星)') && scHtml1.includes('<span class="sc-stars-gems"><span class="s-full">★</span><span class="s-full">★</span><span class="s-full">★</span><span class="s-full">★</span></span><span class="sc-stars-lbl">满红</span>'), scHtml1);
   assert.ok(!scHtml1.includes('style='), 'showcase HTML must have zero inline style attributes for strict CSP');
   // Cross-tier unlock pushes unlocked=2 -> auto silent refresh unlocks team 2 and toasts!
   await vm.runInContext(`(async () => {

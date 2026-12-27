@@ -1345,12 +1345,13 @@ function scWdlBar(rates) {
     + `<svg class="sc-wdl-svg" viewBox="0 0 100 5" preserveAspectRatio="none" aria-hidden="true"><rect class="sc-wdl-bg" x="0" y="0" width="100" height="5" rx="2.5"></rect>${rects}</svg></div>`;
 }
 
-function scStars(red) {
-  const r = Math.max(0, Math.min(5, Number(red) || 0));
-  const full = r >= 5;
+function scStars(red, star) {
+  const maxStars = Math.max(1, Math.min(5, Number(star) || 5));
+  const r = Math.max(0, Math.min(maxStars, Number(red) || 0));
+  const full = r >= maxStars;
   const cls = full ? 'is-full' : (r > 0 ? 'is-red' : 'is-zero');
   let gems = '';
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < maxStars; i++) {
     gems += `<span class="${i < r ? (full ? 's-full' : 's-on') : 's-off'}">★</span>`;
   }
   const lbl = full ? '满红' : (r > 0 ? `${r}红` : '白板');
@@ -1382,7 +1383,7 @@ function scHeroCard(hero) {
     + (hero.country ? `<span class="sc-faction">${esc(hero.country)}</span>` : '')
     + (hero.unit ? `<span class="sc-unit">${esc(hero.pos || '')}${hero.unit ? '·' + esc(hero.unit) : ''}</span>` : (hero.pos ? `<span class="sc-unit">${esc(hero.pos)}</span>` : ''))
     + (hero.is_new ? '<span class="sc-new-seal">待补</span>' : '')
-    + `<div class="sc-hero-ov"><div class="sc-hero-name">${esc(hero.name)}</div>${scStars(hero.red)}</div>`
+    + `<div class="sc-hero-ov"><div class="sc-hero-name">${esc(hero.name)}</div>${scStars(hero.red, hero.star)}</div>`
     + `</div><div class="sc-tactics">${tactics}</div></div>`;
 }
 
