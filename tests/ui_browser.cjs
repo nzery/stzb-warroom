@@ -699,6 +699,39 @@ async function checkLiveTool(browser) {
       // Q cycles right-hand tabs: friends -> waiting -> history -> friends
       await page.keyboard.press('q');
       await page.locator('#lc-wait-list', { hasText: '益州先锋' }).waitFor();
+      // Waiting tab search + '/' shortcut stays on waiting tab + autoMode phase change must NOT tear down focused input!
+      await page.evaluate(() => {
+        window.__emitToolState({ ...window.__lastSnap, autoMode: true, autoPhase: 'preview', autoRemainSec: 5 });
+      });
+      await page.locator('.lc-auto-badge', { hasText: '自动·展示 5s' }).waitFor();
+      await page.keyboard.press('/');
+      await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'lc-wait-search');
+      await page.evaluate(() => { window.__waitInpRef = document.getElementById('lc-wait-search'); });
+      await page.fill('#lc-wait-search', '益州');
+      await page.locator('#lc-wait-list', { hasText: '益州先锋' }).waitFor();
+      await page.evaluate(() => {
+        window.__emitToolState({ ...window.__lastSnap, autoMode: true, autoPhase: 'pure', autoRemainSec: 9 });
+      });
+      await page.locator('.lc-auto-badge', { hasText: '自动·截屏 9s' }).waitFor();
+      const sameWaitInp = await page.evaluate(() => document.getElementById('lc-wait-search') === window.__waitInpRef && document.activeElement === window.__waitInpRef);
+      assert.equal(sameWaitInp, true, 'autoMode update must NOT replace or blur focused waiting search input');
+      await page.fill('#lc-wait-search', '');
+      await page.keyboard.press('Escape');
+      await page.evaluate(() => {
+        window.__emitToolState({ ...window.__lastSnap, autoMode: false, autoPhase: 'idle', autoRemainSec: 0 });
+      });
+
+      // Inline note editing sends set_note cleanly
+      const beforeNoteCnt = await page.evaluate(() => window.__toolCmds.length);
+      await page.locator('#lc-wait-list [data-lc-note-edit]').first().click();
+      await page.locator('#lc-note-input').waitFor();
+      await page.fill('#lc-note-input', '补填抖音');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction((n) => window.__toolCmds.length > n, beforeNoteCnt);
+      const lastNoteCmd = await page.evaluate(() => window.__toolCmds[window.__toolCmds.length - 1]);
+      assert.equal(lastNoteCmd.type, 'set_note');
+      assert.equal(lastNoteCmd.note, '补填抖音');
+
       await page.keyboard.press('q');
       await page.locator('#lc-history-search').waitFor();
       await page.fill('#lc-history-search', '阿飞');
