@@ -2471,6 +2471,116 @@ class PageServerTests(unittest.TestCase):
         self.assertEqual(res["key"], "lc:1")
         self.assertEqual(res["layout"], "portrait")
 
+    def test_logs_persist_rotate_and_reload_redacted(self):
+        secret_tok = "sta_" + "z" * 43
+        state_dir = self.app.state_dir
+        self.app.log(f"测试日志 {secret_tok} https://hidden.example.test/a\n第二行 1.2.3.4", "warn")
+        log_file = state_dir / appmod.LOG_FILE
+        self.assertTrue(log_file.is_file())
+        raw = log_file.read_text(encoding="utf-8")
+        self.assertNotIn(secret_tok, raw)
+        self.assertNotIn("hidden.example.test", raw)
+        self.assertNotIn("1.2.3.4", raw)
+        self.assertEqual(len(raw.splitlines()), 1)
+        self.assertIn("[warn]", raw)
+
+        # Rotate into app.log.1 once size threshold is reached.
+        old_limit = appmod.LOG_MAX_BYTES
+        appmod.LOG_MAX_BYTES = 180
+        try:
+            for i in range(6):
+                self.app.log(f"轮转测试条目-{i}-" + "x" * 40, "info")
+        finally:
+            appmod.LOG_MAX_BYTES = old_limit
+        backup = state_dir / f"{appmod.LOG_FILE}.1"
+        self.assertTrue(backup.is_file())
+
+        # Prepend pre-1970/bad timestamp and unredacted previous-day lines to verify safe reload.
+        with open(backup, "r+", encoding="utf-8") as handle:
+            old_text = handle.read()
+            handle.seek(0)
+            handle.write(
+                "0001-01-01 00:00:00 [info] 无效早年时间\n"
+                "1970-01-01 00:00:00 [info] 零时间戳\n"
+                f"2026-01-02 03:04:05 [error] 旧日志 {secret_tok} 1.2.3.4\n"
+                + old_text
+            )
+
+        reloaded = App(self.app.server, state_dir)
+        # In-memory logs stay scoped to the new launch while persisted logs survive across restarts.
+        self.assertEqual(list(reloaded.logs), [])
+        persisted = reloaded._read_persisted_logs(60)
+        texts = [entry["text"] for entry in persisted]
+        self.assertTrue(any("旧日志" in t for t in texts))
+        self.assertTrue(any("轮转测试条目-5-" in t for t in texts))
+        self.assertFalse(any("无效早年时间" in t for t in texts))
+        self.assertTrue(all(secret_tok not in t and "1.2.3.4" not in t for t in texts))
+        diag = reloaded.diagnostics()
+        self.assertIn("01-02 03:04:05 旧日志", diag)
+        self.assertNotIn(secret_tok, diag)
+
+        # Oversized log file (> LOG_MAX_BYTES * 2) seeks cleanly from the tail without crashing.
+        huge = state_dir / appmod.LOG_FILE
+        huge.write_text(("2026-01-03 01:02:03 [info] " + "a" * 200 + "\n") * 2600
+                        + "2026-01-03 04:05:06 [warn] 尾部保留条目\n", encoding="utf-8")
+        tail_entries = reloaded._read_persisted_logs(10)
+        self.assertEqual(tail_entries[-1]["text"], "尾部保留条目")
+
+    def test_personal_and_export_log_timeouts_and_errors(self):
+        from stzb_warroom import api as apimod
+        tok = "sta_" + "m" * 43
+        with self.app.lock:
+            self.app.tokens = [tok]
+            self.app.accounts[tok] = {"state": "ok", "live_coach": True}
+        self.app.server.json = lambda *_a, **_kw: (_ for _ in ()).throw(apimod.ConnectTimeout("connect timeout"))
+        with self.assertRaisesRegex(ValueError, "超时"):
+            self.app.personal(0, "recommend")
+        self.assertIn("配队推荐失败：connect timed out", self.app.logs[-1]["text"])
+        self.assertEqual(self.app.logs[-1]["level"], "warn")
+
+        self.app.server.json = lambda *_a, **_kw: (_ for _ in ()).throw(TimeoutError("read timed out"))
+        with self.assertRaisesRegex(ValueError, "超时"):
+            self.app.personal(0, "players", {"name": "测试"})
+        self.assertIn("玩家查询失败：timed out", self.app.logs[-1]["text"])
+
+        def fail_504(*_a, **_kw):
+            raise HTTPError("https://api.nzery.dev/v1/client/personal/recommend", 504, "Gateway Timeout", {}, io.BytesIO(b"{}"))
+
+        self.app.server.json = fail_504
+        with self.assertRaises(ValueError):
+            self.app.personal(0, "recommend")
+        self.assertIn("配队推荐失败：HTTP 504", self.app.logs[-1]["text"])
+
+        self.app.server.json = lambda *_a, **_kw: (_ for _ in ()).throw(TimeoutError("export timed out"))
+        with self.assertRaisesRegex(ValueError, "超时"):
+            self.app.export(0, "attendance")
+        self.assertIn("导出考勤表失败：timed out", self.app.logs[-1]["text"])
+
+        # Slow personal request logs a neutral warning; live_coach logs 5xx/OSError but skips 404.
+        old_slow = appmod.SLOW_REQUEST_SECONDS
+        appmod.SLOW_REQUEST_SECONDS = 0.0
+        try:
+            self.app.server.json = lambda *_a, **_kw: {"cards": []}
+            self.app.personal(0, "recommend")
+            self.assertIn("配队推荐较慢", self.app.logs[-1]["text"])
+        finally:
+            appmod.SLOW_REQUEST_SECONDS = old_slow
+
+        before = len(self.app.logs)
+        self.app.server.json = lambda *_a, **_kw: (_ for _ in ()).throw(
+            HTTPError("https://api.nzery.dev/v1/client/live-coach/info", 404, "Not Found", {}, io.BytesIO(b"{}"))
+        )
+        with self.assertRaises(ValueError):
+            self.app.live_coach_info(0)
+        self.assertEqual(len(self.app.logs), before)
+
+        self.app.server.json = lambda *_a, **_kw: (_ for _ in ()).throw(
+            HTTPError("https://api.nzery.dev/v1/client/live-coach/info", 502, "Bad Gateway", {}, io.BytesIO(b"{}"))
+        )
+        with self.assertRaises(ValueError):
+            self.app.live_coach_info(0)
+        self.assertIn("读取工作台失败：HTTP 502", self.app.logs[-1]["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

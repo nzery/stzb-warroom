@@ -2,6 +2,7 @@
 and joining an alliance with an invitation code (which gives a token)."""
 
 import atexit
+import base64
 import gzip
 import http.client
 import io
@@ -20,7 +21,7 @@ import time
 from pathlib import Path
 from urllib import request
 from urllib.error import HTTPError
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 from . import __version__
 from .privacy import connection_message, network_error, redact, server_error
@@ -333,14 +334,50 @@ class TransportStartError(ConnectionError):
     """The optional local transport helper could not be started."""
 
 
+PROXY_ENV = "ST_PROXY"
+
+
+def configured_proxy(raw=None):
+    """Explicit HTTP proxy URL from ST_PROXY (never reads system HTTP_PROXY/HTTPS_PROXY)."""
+    text = os.environ.get(PROXY_ENV, "") if raw is None else str(raw)
+    text = text.strip()
+    if not text or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        return None
+    try:
+        parsed = urlsplit(text)
+        port = parsed.port
+    except ValueError:
+        return None
+    if (parsed.scheme.lower() != "http" or not parsed.hostname
+            or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
+        return None
+    if port is not None and not (1 <= port <= 65535):
+        return None
+    return text
+
+
+def _parse_proxy(proxy_url):
+    parsed = urlsplit(proxy_url)
+    host = parsed.hostname
+    port = parsed.port or 80
+    auth = None
+    if parsed.username is not None or parsed.password is not None:
+        user = unquote(parsed.username or "")
+        password = unquote(parsed.password or "")
+        token = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+        auth = f"Basic {token}"
+    return host, port, auth
+
+
 class _LocalTransport:
     """Manages a single loopback transport subprocess on 127.0.0.1 for one Server."""
 
     START_TIMEOUT = 8.0
 
-    def __init__(self, binary, origin):
+    def __init__(self, binary, origin, proxy_url=None):
         self.binary = Path(binary)
         self.origin = origin
+        self.proxy_url = proxy_url
         self._lock = threading.Lock()
         self._proc = None
         self._port = None
@@ -367,7 +404,8 @@ class _LocalTransport:
                 self.last_error = network_error(exc)
                 raise TransportStartError(f"local transport failed to start: {self.last_error}") from None
             try:
-                config_line = json.dumps({"ipc_key": key, "base_url": self.origin}) + "\n"
+                payload = {"ipc_key": key, "base_url": self.origin, "proxy_url": self.proxy_url or ""}
+                config_line = json.dumps(payload) + "\n"
                 proc.stdin.write(config_line.encode("utf-8"))
                 proc.stdin.flush()
                 ready = self._read_ready_line(proc)
@@ -460,9 +498,9 @@ class _LocalTransport:
 
 
 class Server:
-    """Requests to the server, never through a local proxy."""
+    """Requests to the server, ignoring system proxies unless ST_PROXY is explicitly set."""
 
-    def __init__(self, origin, ca=None):
+    def __init__(self, origin, ca=None, proxy=None):
         parsed = urlsplit(origin)
         if (parsed.scheme not in ("https", "http") or not parsed.hostname or parsed.username
                 or parsed.password or parsed.path not in ("", "/") or parsed.query or parsed.fragment
@@ -470,8 +508,12 @@ class Server:
             raise SystemExit("server must be an HTTPS origin (or loopback HTTP)")
         self.origin = origin.rstrip("/")
         self._custom_ca = ca is not None
+        self.proxy_url = configured_proxy() if proxy is None else configured_proxy(proxy)
         self.context = tls_context(ca)
-        self.opener = request.build_opener(request.ProxyHandler({}), _ResolvingHTTPSHandler(context=self.context))
+        self.opener = request.build_opener(
+            request.ProxyHandler({}),
+            _ResolvingHTTPSHandler(context=self.context, proxy_url=self.proxy_url),
+        )
         self.opener.addheaders = list(CLIENT_HEADERS)
         self._local_opener = request.build_opener(request.ProxyHandler({}))
         self._local_opener.addheaders = list(CLIENT_HEADERS)
@@ -479,7 +521,7 @@ class Server:
         self._transport_error = None
         self._transport_explicit = bool(str(os.environ.get("ST_TRANSPORT_BIN") or "").strip())
         binary = None if ca is not None else _find_transport_binary()
-        self._transport = _LocalTransport(binary, self.origin) if binary is not None else None
+        self._transport = _LocalTransport(binary, self.origin, proxy_url=self.proxy_url) if binary is not None else None
         self.outdated = None  # called when the server answers 426: it no longer serves this version
 
     def transport_binary(self):
@@ -532,7 +574,7 @@ class Server:
                 proc = current._proc
                 if proc is not None and proc.poll() is None:
                     return True
-        probe = _LocalTransport(candidate, self.origin)
+        probe = _LocalTransport(candidate, self.origin, proxy_url=self.proxy_url)
         if verify:
             try:
                 with self._send_via_transport(probe, "/health", None, {}, "GET", 8) as resp:
@@ -699,9 +741,56 @@ def _dial_https(target, port, server_hostname, context, connect_timeout, timeout
         raise
 
 
-def connect_https(host, port, context, connect_timeout, timeout):
-    """Open a TCP+TLS socket to `(host, port)`, falling back to DoH when the system resolver fails
-    or points to a hijacked address. Always verifies the certificate against `host`."""
+def _dial_https_via_proxy(proxy_url, host, port, context, connect_timeout, timeout):
+    if any(ch in host for ch in ("\r", "\n", " ", "\t")):
+        raise ConnectionError("invalid host")
+    proxy_host, proxy_port, auth = _parse_proxy(proxy_url)
+    hs_timeout = max(connect_timeout, 5)
+    if isinstance(timeout, (int, float)) and timeout > 0:
+        hs_timeout = min(timeout, hs_timeout)
+    sock = _dial_tcp(proxy_host, proxy_port, connect_timeout, hs_timeout)
+    try:
+        host_hdr = f"[{host}]" if ":" in host else host
+        authority = f"{host_hdr}:{port}"
+        lines = [f"CONNECT {authority} HTTP/1.1", f"Host: {authority}"]
+        if auth:
+            lines.append(f"Proxy-Authorization: {auth}")
+        lines.append("Proxy-Connection: Keep-Alive")
+        req = ("\r\n".join(lines) + "\r\n\r\n").encode("ascii")
+        sock.sendall(req)
+        # Unbuffered reader ensures no TLS handshake bytes past \r\n\r\n are consumed early.
+        with sock.makefile("rb", buffering=0) as reader:
+            status_line = reader.readline(4096)
+            if not status_line:
+                raise ConnectionError("proxy closed connection")
+            parts = status_line.decode("latin-1").strip().split(None, 2)
+            if len(parts) < 2 or not parts[0].upper().startswith("HTTP/1.") or parts[1] != "200":
+                raise ConnectionError("proxy connect failed")
+            seen = len(status_line)
+            while True:
+                hdr = reader.readline(4096)
+                seen += len(hdr)
+                if not hdr or seen > 16384:
+                    raise ConnectionError("proxy header invalid")
+                if hdr in (b"\r\n", b"\n"):
+                    break
+        tls_sock = context.wrap_socket(sock, server_hostname=host)
+        tls_sock.settimeout(timeout)
+        return tls_sock
+    except TimeoutError as exc:
+        sock.close()
+        raise ConnectTimeout(f"no answer to connect within {connect_timeout} s") from exc
+    except BaseException:
+        sock.close()
+        raise
+
+
+def connect_https(host, port, context, connect_timeout, timeout, proxy_url=None):
+    """Open a TCP+TLS socket to `(host, port)`, using explicit ST_PROXY HTTP CONNECT when set,
+    otherwise falling back to DoH when the system resolver fails or points to a hijacked address.
+    Always verifies the certificate against `host`."""
+    if proxy_url:
+        return _dial_https_via_proxy(proxy_url, host, port, context, connect_timeout, timeout)
     tried = set()
     cached = doh_cached(host) if _can_doh(host) else ()
     for ip in cached:
@@ -751,9 +840,14 @@ def connect_https(host, port, context, connect_timeout, timeout):
 class _Quick:
     """http.client connections whose TCP handshake has its own short limit (Connection.CONNECT)."""
 
+    proxy_url = None
+
     def connect(self):
         if isinstance(self, http.client.HTTPSConnection):
-            self.sock = connect_https(self.host, self.port, self._context, self.connect_timeout, self.timeout)
+            self.sock = connect_https(
+                self.host, self.port, self._context, self.connect_timeout, self.timeout,
+                proxy_url=self.proxy_url,
+            )
         else:
             self.sock = _dial_tcp(self.host, self.port, self.connect_timeout, self.timeout)
 
@@ -767,15 +861,20 @@ class _ResolvingHTTPSConnection(_QuickHTTPS):
 
     CONNECT = 5
 
-    def __init__(self, host, port=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, **kwargs):
+    def __init__(self, host, port=None, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, proxy_url=None, **kwargs):
         super().__init__(host, port, timeout=timeout, **kwargs)
+        self.proxy_url = proxy_url
         self.connect_timeout = (self.CONNECT if timeout is socket._GLOBAL_DEFAULT_TIMEOUT or timeout is None
                                 else min(self.CONNECT, timeout))
 
 
 class _ResolvingHTTPSHandler(request.HTTPSHandler):
+    def __init__(self, debuglevel=0, context=None, check_hostname=None, proxy_url=None):
+        super().__init__(debuglevel=debuglevel, context=context, check_hostname=check_hostname)
+        self._proxy_url = proxy_url
+
     def https_open(self, req):
-        return self.do_open(_ResolvingHTTPSConnection, req, context=self._context)
+        return self.do_open(_ResolvingHTTPSConnection, req, context=self._context, proxy_url=self._proxy_url)
 
 
 class _QuickHTTP(_Quick, http.client.HTTPConnection):
@@ -826,6 +925,7 @@ class Connection:
     def _open(self, timeout):
         if self.https:
             conn = _QuickHTTPS(self.host, self.port, timeout=timeout, context=self.server.context)
+            conn.proxy_url = self.server.proxy_url
         else:
             conn = _QuickHTTP(self.host, self.port, timeout=timeout)
         conn.connect_timeout = min(self.CONNECT, timeout)

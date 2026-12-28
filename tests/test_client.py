@@ -2107,3 +2107,215 @@ class LocalTransportTests(unittest.TestCase):
                 self.assertEqual(sent[3][0], "json")
             finally:
                 q.close()
+
+    def test_st_proxy_validation_ignores_system_proxy_and_connects_via_tunnel(self):
+        import http.server
+        import shutil
+        import socket
+        import ssl
+        import subprocess
+        import sys
+        old_env = {k: os.environ.get(k) for k in ("ST_PROXY", "HTTP_PROXY", "HTTPS_PROXY")}
+        try:
+            os.environ.pop("ST_PROXY", None)
+            os.environ["HTTP_PROXY"] = "http://127.0.0.1:9999"
+            os.environ["HTTPS_PROXY"] = "http://127.0.0.1:9999"
+            self.assertIsNone(api.configured_proxy())
+            self.assertEqual(api.configured_proxy("http://127.0.0.1:7890"), "http://127.0.0.1:7890")
+            self.assertEqual(api.configured_proxy("http://127.0.0.1"), "http://127.0.0.1")
+            self.assertEqual(api.configured_proxy("http://[::1]:7890"), "http://[::1]:7890")
+            self.assertEqual(api.configured_proxy("http://u:p%401@127.0.0.1:7890"), "http://u:p%401@127.0.0.1:7890")
+            for bad in ("https://127.0.0.1:7890", "socks5://127.0.0.1:7890", "http://127.0.0.1:99999",
+                        "http://127.0.0.1:7890/path", "http://127.0.0.1:7890?a=1", "127.0.0.1:7890",
+                        "http://127.0.0.1:7890\r\nX: 1", "http://[::1:7890", "http://[bad]:8080",
+                        "http://127.0.0.1:7890\x7f"):
+                self.assertIsNone(api.configured_proxy(bad), bad)
+
+            # Verify CONNECT tunnel sends Host + Proxy-Authorization and fails safely on 407.
+            seen_requests = []
+
+            def run_proxy(reply_bytes, *, stall=False):
+                srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                srv.bind(("127.0.0.1", 0))
+                srv.listen(1)
+                port = srv.getsockname()[1]
+
+                def serve():
+                    try:
+                        conn, _ = srv.accept()
+                        with conn:
+                            conn.settimeout(2)
+                            buf = b""
+                            while b"\r\n\r\n" not in buf:
+                                chunk = conn.recv(4096)
+                                if not chunk:
+                                    break
+                                buf += chunk
+                            seen_requests.append(buf.decode("latin-1"))
+                            if stall:
+                                time.sleep(0.5)
+                            else:
+                                conn.sendall(reply_bytes)
+                    finally:
+                        srv.close()
+
+                t = threading.Thread(target=serve, daemon=True)
+                t.start()
+                return port, t
+
+            port, t = run_proxy(b"HTTP/1.1 407 Proxy Auth Required\r\n\r\n")
+            with self.assertRaises(ConnectionError) as caught:
+                api._dial_https_via_proxy(f"http://alice:s3cr3t@127.0.0.1:{port}", "example.test", 443,
+                                          ssl.create_default_context(), 2, 2)
+            t.join(timeout=2)
+            self.assertNotIn("alice", str(caught.exception))
+            self.assertNotIn("s3cr3t", str(caught.exception))
+            self.assertIn("CONNECT example.test:443 HTTP/1.1", seen_requests[-1])
+            self.assertIn("Proxy-Authorization: Basic YWxpY2U6czNjcjN0", seen_requests[-1])
+
+            # Hung proxy during CONNECT maps to ConnectTimeout.
+            stall_port, stall_t = run_proxy(b"", stall=True)
+            with self.assertRaises(api.ConnectTimeout):
+                api._dial_https_via_proxy(f"http://127.0.0.1:{stall_port}", "example.test", 443,
+                                          ssl.create_default_context(), 0.1, 0.15)
+            stall_t.join(timeout=2)
+
+            # End-to-end 200 CONNECT -> TLS handshake -> Server.opener and Connection via explicit ST_PROXY.
+            if shutil.which("openssl"):
+                with tempfile.TemporaryDirectory() as tls_tmp:
+                    cert = Path(tls_tmp) / "cert.pem"
+                    key = Path(tls_tmp) / "key.pem"
+                    subprocess.run(
+                        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                         "-keyout", str(key), "-out", str(cert), "-days", "1",
+                         "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"],
+                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    )
+                    tls_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                    tls_ctx.load_cert_chain(certfile=str(cert), keyfile=str(key))
+
+                    class OkHandler(http.server.BaseHTTPRequestHandler):
+                        def do_GET(self):
+                            body = json.dumps({"via": "proxy", "path": self.path}).encode()
+                            self.send_response(200)
+                            self.send_header("Content-Type", "application/json")
+                            self.send_header("Content-Length", str(len(body)))
+                            self.end_headers()
+                            self.wfile.write(body)
+
+                        def log_message(self, *_a):
+                            pass
+
+                    https_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), OkHandler)
+                    https_srv.socket = tls_ctx.wrap_socket(https_srv.socket, server_side=True)
+                    https_port = https_srv.server_address[1]
+                    threading.Thread(target=https_srv.serve_forever, daemon=True).start()
+
+                    tun_hits = []
+                    tun_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    tun_srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    tun_srv.bind(("127.0.0.1", 0))
+                    tun_srv.listen(4)
+                    tun_port = tun_srv.getsockname()[1]
+                    tun_stop = threading.Event()
+
+                    def tunnel_worker(client_sock):
+                        with client_sock:
+                            buf = b""
+                            while b"\r\n\r\n" not in buf:
+                                chunk = client_sock.recv(4096)
+                                if not chunk:
+                                    return
+                                buf += chunk
+                            first = buf.split(b"\r\n", 1)[0].decode("latin-1")
+                            tun_hits.append(first)
+                            target = first.split()[1]
+                            thost, tport = target.rsplit(":", 1)
+                            up = socket.create_connection((thost, int(tport)), timeout=3)
+                            with up:
+                                client_sock.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+
+                                def pipe(src, dst):
+                                    try:
+                                        while True:
+                                            data = src.recv(4096)
+                                            if not data:
+                                                break
+                                            dst.sendall(data)
+                                    except OSError:
+                                        pass
+                                    finally:
+                                        try:
+                                            dst.shutdown(socket.SHUT_WR)
+                                        except OSError:
+                                            pass
+
+                                t1 = threading.Thread(target=pipe, args=(client_sock, up), daemon=True)
+                                t2 = threading.Thread(target=pipe, args=(up, client_sock), daemon=True)
+                                t1.start()
+                                t2.start()
+                                t1.join(timeout=3)
+                                t2.join(timeout=3)
+
+                    def accept_loop():
+                        tun_srv.settimeout(0.2)
+                        while not tun_stop.is_set():
+                            try:
+                                c, _ = tun_srv.accept()
+                            except TimeoutError:
+                                continue
+                            except OSError:
+                                break
+                            threading.Thread(target=tunnel_worker, args=(c,), daemon=True).start()
+
+                    threading.Thread(target=accept_loop, daemon=True).start()
+                    try:
+                        srv = api.Server(f"https://127.0.0.1:{https_port}", ca=str(cert),
+                                         proxy=f"http://127.0.0.1:{tun_port}")
+                        with srv.health(timeout=5) as resp:
+                            self.assertEqual(json.load(resp)["path"], "/health")
+                        conn = srv.connection()
+                        try:
+                            got = conn.json("/v1/client/personal/recommend", "sta_" + "a" * 43, timeout=5)
+                            self.assertEqual(got["path"], "/v1/client/personal/recommend")
+                        finally:
+                            conn.close()
+                        self.assertGreaterEqual(len(tun_hits), 2)
+                    finally:
+                        tun_stop.set()
+                        tun_srv.close()
+                        https_srv.shutdown()
+                        https_srv.server_close()
+
+            # Verify _LocalTransport sends proxy_url explicitly (both non-empty and empty string).
+            with tempfile.TemporaryDirectory() as tmp:
+                received_cfg = Path(tmp) / "cfg.json"
+                helper = Path(tmp) / "fake_transport.py"
+                helper.write_text(
+                    "import json, sys\n"
+                    f"open({str(received_cfg)!r}, 'w', encoding='utf-8').write(sys.stdin.readline())\n"
+                    "print(json.dumps({'port': 12345, 'version': '0.0.1'}), flush=True)\n"
+                    "sys.stdin.read()\n",
+                    encoding="utf-8",
+                )
+                helper.chmod(0o755)
+                if sys.platform != "win32":
+                    for proxy_val, expected in (("http://127.0.0.1:7890", "http://127.0.0.1:7890"), (None, "")):
+                        tr = api._LocalTransport(helper, "https://api.nzery.dev", proxy_url=proxy_val)
+                        orig_popen = api.subprocess.Popen
+                        api.subprocess.Popen = lambda cmd, **kw: orig_popen([sys.executable, *cmd], **kw)
+                        try:
+                            p_num, _key = tr.ensure()
+                            self.assertEqual(p_num, 12345)
+                        finally:
+                            api.subprocess.Popen = orig_popen
+                            tr.close()
+                        cfg_obj = json.loads(received_cfg.read_text(encoding="utf-8"))
+                        self.assertEqual(cfg_obj["proxy_url"], expected)
+        finally:
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v

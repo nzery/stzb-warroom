@@ -34,11 +34,11 @@ import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 
 from . import __version__, chat, notify, relay, update as updates, upload, vault, winpktmon, winsys
-from .api import client_tokens, invite_code, packaged, site, tokens_in
+from .api import ConnectTimeout, client_tokens, invite_code, packaged, site, tokens_in
 from .capture import adapter_report, find_dumpcap
 from .privacy import connection_message, network_error, page_content, redact, server_error
 from .runner import run_capture
@@ -54,6 +54,12 @@ PHONE = "/v1/client/phone"
 PHONE_PARTS = ("guide", "node", "rules", "sub")  # what the phone page asks for at a time
 DIAGNOSTICS = "/v1/client/diagnostics"
 DIAGNOSTICS_MAX = 60000  # characters the server takes
+LOG_FILE = "app.log"
+LOG_MAX_BYTES = 256 * 1024  # rotate app.log -> app.log.1 (~512 KB total cap)
+LOG_LINE_MAX = 1000
+SLOW_REQUEST_SECONDS = 5.0
+SLOW_EXPORT_SECONDS = 10.0
+_LOG_LINE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) \[(info|warn|error)\] (.*)$")
 RELAYS_EVERY = 60  # seconds between two asks for the relays while none is known
 RELAYS_REFRESH = 600  # and once there are some (a token approved or moved since: more relays)
 NODE_RELAYS_REFRESH = 600  # refresh interval for scoped community node exits (woken immediately on phone page changes)
@@ -134,6 +140,9 @@ class App:
         self.vault_path = self.state_dir / "tokens.bin"
         self.dumpcap_path = self.state_dir / "dumpcap.txt"
         self.settings_path = self.state_dir / "settings.json"
+        self.log_path = self.state_dir / LOG_FILE
+        self._log_file_lock = threading.Lock()
+        self._log_write_failed = False
         self.lock = threading.RLock()
         self.changed = threading.Condition(self.lock)
         self.version = 0  # bumped on every change the page should fetch
@@ -236,11 +245,81 @@ class App:
         host = urlsplit(origin).hostname if origin else None
         return text.replace(host, "[hidden]") if host and "." not in host else text
 
+    def _read_persisted_logs(self, limit=60):
+        """Read the newest `limit` redacted log entries persisted across launches."""
+        loaded = collections.deque(maxlen=max(1, int(limit)))
+        with self._log_file_lock:
+            for path in (self.state_dir / f"{LOG_FILE}.1", self.log_path):
+                try:
+                    if not path.is_file():
+                        continue
+                    size = path.stat().st_size
+                    with open(path, "rb") as handle:
+                        if size > LOG_MAX_BYTES * 2:
+                            handle.seek(size - LOG_MAX_BYTES * 2)
+                            handle.readline()  # drop partial first line after seek
+                        raw = handle.read().decode("utf-8", "replace")
+                except OSError:
+                    continue
+                for line in raw.splitlines():
+                    match = _LOG_LINE.match(line)
+                    if not match:
+                        continue
+                    try:
+                        ts = datetime.strptime(match.group(1), "%Y-%m-%d %H:%M:%S").timestamp()
+                    except (ValueError, OSError, OverflowError):
+                        continue
+                    if ts <= 0:
+                        continue
+                    clean = self._redact_server(match.group(3))[:LOG_LINE_MAX]
+                    loaded.append({"time": ts, "level": match.group(2), "text": clean})
+        return list(loaded)
+
+    def _append_log_file(self, ts, level, clean):
+        one_line = " ".join(clean.splitlines())[:LOG_LINE_MAX]
+        entry = f"{datetime.fromtimestamp(ts):%Y-%m-%d %H:%M:%S} [{level}] {one_line}\n"
+        backup = self.state_dir / f"{LOG_FILE}.1"
+        with self._log_file_lock:
+            try:
+                self.state_dir.mkdir(parents=True, exist_ok=True)
+                try:
+                    if self.log_path.is_file() and self.log_path.stat().st_size >= LOG_MAX_BYTES:
+                        os.replace(self.log_path, backup)
+                except OSError:
+                    pass
+                with open(self.log_path, "a", encoding="utf-8") as handle:
+                    handle.write(entry)
+                self._log_write_failed = False
+            except OSError:
+                self._log_write_failed = True
+
+    @staticmethod
+    def _request_error_kind(exc):
+        if isinstance(exc, HTTPError):
+            return f"HTTP {exc.code}"
+        reason = exc.reason if isinstance(exc, URLError) and isinstance(exc.reason, OSError) else exc
+        if isinstance(reason, ConnectTimeout):
+            return "connect timed out"
+        return network_error(exc)
+
+    def _log_request_error(self, label, exc, started):
+        elapsed = max(0.0, time.monotonic() - started)
+        self.log(f"{label}失败：{self._request_error_kind(exc)}（{elapsed:.1f}s）", "warn")
+
+    def _log_request_slow(self, label, started, threshold=None):
+        limit = SLOW_REQUEST_SECONDS if threshold is None else threshold
+        elapsed = max(0.0, time.monotonic() - started)
+        if elapsed >= limit:
+            self.log(f"{label}较慢（{elapsed:.1f}s）", "warn")
+
     def log(self, text, level="info"):
         clean = self._redact_server(text)
+        lvl = level if level in ("info", "warn", "error") else "info"
+        now = time.time()
         with self.lock:
             self.seq += 1
-            self.logs.append({"seq": self.seq, "time": time.time(), "text": clean, "level": level})
+            self.logs.append({"seq": self.seq, "time": now, "text": clean, "level": lvl})
+        self._append_log_file(now, lvl, clean)
         self.touch()
 
     def now(self):
@@ -706,11 +785,11 @@ class App:
             except ValueError:
                 pass
         if removed:
+            with self.lock:
+                remaining = list(self.tokens)
             queue_path = self.state_dir / "queue.sqlite"
             if queue_path.exists():
                 try:
-                    with self.lock:
-                        remaining = list(self.tokens)
                     queue = upload.Queue(queue_path)
                     try:
                         queue.purge_for_removed(self.server.origin, remaining)
@@ -718,6 +797,13 @@ class App:
                         queue.close()
                 except (OSError, upload.sqlite3.Error):
                     pass
+            if not remaining:
+                with self._log_file_lock:
+                    for path in (self.log_path, self.state_dir / f"{LOG_FILE}.1"):
+                        try:
+                            path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
 
     def stop_computer(self, index, device):
         """Another computer of the account stops (one added after this one; the server decides)."""
@@ -1115,16 +1201,21 @@ class App:
         if isinstance(role, int) and not isinstance(role, bool) and role > 0:
             query["role"] = str(role)
         path = PERSONAL + page + ("?" + urlencode(sorted(query.items())[:10]) if query else "")
+        label = "配队推荐" if page == "recommend" else "玩家查询"
+        started = time.monotonic()
         try:
             value = self.server.json(path, token, timeout=30)
         except HTTPError as exc:
+            self._log_request_error(label, exc, started)
             if exc.code == 404:
                 raise ValueError("服务器还不支持这个页面")
             if exc.code == 403:
                 raise ValueError("当前账号无法查看所选角色，请在“账号”页核对绑定。若还没登录，请先在电脑上登录游戏。")
             raise ValueError(server_error(exc)) from None
         except OSError as exc:
+            self._log_request_error(label, exc, started)
             raise ValueError(connection_message(exc)) from None
+        self._log_request_slow(label, started)
         if not isinstance(value, dict):
             raise ValueError("服务器的回复不对")
         return value
@@ -1162,14 +1253,19 @@ class App:
             params["kind"] = kind
         if isinstance(role, int) and not isinstance(role, bool) and role > 0:
             params["role"] = str(role)
+        label = "导出考勤表" if kind == "attendance" else "导出玩家信息"
+        started = time.monotonic()
         try:
             value = self.server.json(PERSONAL + "export" + ("?" + urlencode(sorted(params.items())) if params else ""), token, timeout=90)
         except HTTPError as exc:
+            self._log_request_error(label, exc, started)
             if exc.code == 404:
                 raise ValueError("服务器还不支持导出")
             raise ValueError(server_error(exc)) from None
         except OSError as exc:
+            self._log_request_error(label, exc, started)
             raise ValueError(connection_message(exc)) from None
+        self._log_request_slow(label, started, SLOW_EXPORT_SECONDS)
         if not isinstance(value, dict) or not isinstance(value.get("xlsx"), str):
             raise ValueError("服务器的回复不对")
         data = base64.b64decode(value["xlsx"])
@@ -1297,13 +1393,17 @@ class App:
     def open_live_coach(self, index=None):
         """Request a short-lived launch URL for an account that has the tool enabled."""
         token = self._live_coach_token(index)
+        started = time.monotonic()
         try:
             value = self.server.json("/v1/client/live-coach/open", token, body={}, timeout=15)
         except HTTPError as exc:
+            if exc.code >= 500:
+                self._log_request_error("打开工作台", exc, started)
             if exc.code == 404:
                 raise ValueError("当前账号未开通该功能") from None
             raise ValueError(server_error(exc)) from None
         except OSError as exc:
+            self._log_request_error("打开工作台", exc, started)
             raise ValueError(connection_message(exc)) from None
         url = value.get("url") if isinstance(value, dict) else None
         parsed_url = urlsplit(url) if isinstance(url, str) else None
@@ -1317,13 +1417,17 @@ class App:
     def live_coach_info(self, index):
         """Fetch tool status and daily schedule for an enabled account."""
         token = self._live_coach_token(index)
+        started = time.monotonic()
         try:
             value = self.server.json("/v1/client/live-coach/info", token, timeout=15)
         except HTTPError as exc:
+            if exc.code >= 500:
+                self._log_request_error("读取工作台", exc, started)
             if exc.code == 404:
                 raise ValueError("当前账号未开通该功能") from None
             raise ValueError(server_error(exc)) from None
         except OSError as exc:
+            self._log_request_error("读取工作台", exc, started)
             raise ValueError(connection_message(exc)) from None
         if not isinstance(value, dict):
             raise ValueError("服务返回异常，请稍后再试")
@@ -1332,6 +1436,7 @@ class App:
     def live_coach_window(self, index, live_start, live_end):
         """Save self-service daily time window for an enabled account."""
         token = self._live_coach_token(index)
+        started = time.monotonic()
         try:
             value = self.server.json(
                 "/v1/client/live-coach/window",
@@ -1340,10 +1445,13 @@ class App:
                 timeout=15,
             )
         except HTTPError as exc:
+            if exc.code >= 500:
+                self._log_request_error("保存工作台设置", exc, started)
             if exc.code == 404:
                 raise ValueError("当前账号未开通该功能") from None
             raise ValueError(server_error(exc)) from None
         except OSError as exc:
+            self._log_request_error("保存工作台设置", exc, started)
             raise ValueError(connection_message(exc)) from None
         if not isinstance(value, dict):
             raise ValueError("服务返回异常，请稍后再试")
@@ -1357,15 +1465,19 @@ class App:
 
     def _phone_ask(self, path, token, post, timeout):
         """The server's answer (a dict) to one phone page request; ValueError says why not."""
+        started = time.monotonic()
         try:
             with self.server.open(path, token, {} if post else None,
                                   timeout=timeout, method="POST" if post else "GET") as response:
                 value = json.load(response)
         except HTTPError as exc:
+            if exc.code >= 500:
+                self._log_request_error("手机配置", exc, started)
             if exc.code == 404:
                 raise ValueError("服务器还不支持用手机玩")
             raise ValueError(server_error(exc)) from None
         except OSError as exc:
+            self._log_request_error("手机配置", exc, started)
             raise ValueError(connection_message(exc)) from None
         if not isinstance(value, dict):
             raise ValueError("服务器的回复不对")
@@ -2163,7 +2275,15 @@ class App:
         except Exception:
             pass
         lines.append("最近日志：")
-        lines += [f"  {datetime.fromtimestamp(line['time']):%H:%M:%S} {line['text']}" for line in snapshot["logs"][-60:]]
+        recent_logs = ([] if self._log_write_failed else self._read_persisted_logs(60)) or snapshot["logs"][-60:]
+        today = datetime.now().date()
+        for line in recent_logs:
+            try:
+                dt = datetime.fromtimestamp(line["time"])
+                stamp = f"{dt:%H:%M:%S}" if dt.date() == today else f"{dt:%m-%d %H:%M:%S}"
+            except (ValueError, OSError, OverflowError, TypeError):
+                stamp = "--:--:--"
+            lines.append(f"  {stamp} {line['text']}")
         return self._redact_server("\n".join(lines))
 
     def send_diagnostics(self, reason=None):
@@ -2271,6 +2391,8 @@ class App:
         """At launch: the background work, and the capture when it can start."""
         sys.stdout = sys.stderr = Lines(self.log)
         self.log(f"程序 {__version__} 已启动")
+        if os.environ.get("ST_PROXY", "").strip() and not getattr(self.server, "proxy_url", None):
+            self.log("环境变量 ST_PROXY 格式无效，已忽略并改用直连（需使用 http://host:port 格式）", "warn")
         if self.load_failed:
             self.log(f"下载的新版本 {self.load_failed} 在这台电脑上没能启动，现在用的是程序自带的 {__version__}；"
                      "请下载完整安装包", "warn")
