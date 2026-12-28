@@ -675,7 +675,36 @@ async function checkLiveTool(browser) {
         assert.equal(boxes.hasTopReset, true, '新场次 should sit in top bar next to 关闭画布');
         assert.equal(boxes.hasTopClear, true, '清空 should sit in top bar next to 关闭画布');
       }
-      if (width === 1036) await shot(`live-coach-remote-${theme}`);
+      if (width === 1036) {
+        await shot(`live-coach-remote-${theme}`);
+        // Verify zero vertical layout shift between busy and empty-queue states
+        const busyGeom = await page.evaluate(() => ({
+          nextTop: document.querySelector('[data-lc-cmd="next"]')?.getBoundingClientRect().top || 0,
+          layoutTop: document.querySelector('[data-lc-cmd="toggle_layout"]')?.getBoundingClientRect().top || 0,
+          railTop: document.querySelector('.lc-qlist')?.getBoundingClientRect().top || 0,
+          modeH: document.querySelector('.lc-mode-row .lc-seg')?.getBoundingClientRect().height || 0,
+          quickH: document.querySelector('.lc-quick-row .btn')?.getBoundingClientRect().height || 0,
+        }));
+        assert.ok(Math.abs(busyGeom.modeH - busyGeom.quickH) <= 1.5, `Mode seg (${busyGeom.modeH}) and quick btn (${busyGeom.quickH}) heights must align`);
+        await page.evaluate(() => {
+          window.__emitToolState({
+            ...window.__lastSnap,
+            current: null, selectedCardId: null, waitingQueue: [], friendQueue: [],
+          });
+        });
+        await page.locator('.lc-now-name', { hasText: '当前空闲' }).waitFor();
+        await shot(`live-coach-empty-${theme}`);
+        const idleGeom = await page.evaluate(() => ({
+          nextTop: document.querySelector('[data-lc-cmd="next"]')?.getBoundingClientRect().top || 0,
+          layoutTop: document.querySelector('[data-lc-cmd="toggle_layout"]')?.getBoundingClientRect().top || 0,
+          railTop: document.querySelector('.lc-qlist')?.getBoundingClientRect().top || 0,
+        }));
+        assert.ok(Math.abs(idleGeom.nextTop - busyGeom.nextTop) <= 2, `Core action row jumped between empty (${idleGeom.nextTop}) and busy (${busyGeom.nextTop})`);
+        assert.ok(Math.abs(idleGeom.layoutTop - busyGeom.layoutTop) <= 2, `Toggle grid jumped between empty (${idleGeom.layoutTop}) and busy (${busyGeom.layoutTop})`);
+        assert.ok(Math.abs(idleGeom.railTop - busyGeom.railTop) <= 2, `Queue list top jumped between empty (${idleGeom.railTop}) and busy (${busyGeom.railTop})`);
+        await page.evaluate(() => window.__emitToolState(window.__lastSnap));
+        await page.locator('.lc-now-name', { hasText: '荆州太守' }).waitFor();
+      }
 
       // Receiving identical state snapshot must NOT rebuild DOM
       const sameNode = await page.evaluate(() => {
@@ -718,9 +747,12 @@ async function checkLiveTool(browser) {
       await page.fill('#lc-friend-search', '');
       await page.keyboard.press('Escape');
 
-      // Q cycles right-hand tabs: friends -> waiting -> history -> friends
+      // Q cycles right-hand tabs: friends -> waiting -> history -> friends with zero list-top jump
+      const friendsListTop = await page.evaluate(() => document.querySelector('.lc-qlist')?.getBoundingClientRect().top || 0);
       await page.keyboard.press('q');
       await page.locator('#lc-wait-list', { hasText: '益州先锋' }).waitFor();
+      const waitListTop = await page.evaluate(() => document.querySelector('.lc-qlist')?.getBoundingClientRect().top || 0);
+      assert.ok(Math.abs(waitListTop - friendsListTop) <= 2, `Queue list top jumped on tab switch: friends=${friendsListTop} wait=${waitListTop}`);
       // Waiting tab search + '/' shortcut stays on waiting tab + autoMode phase change must NOT tear down focused input!
       await page.evaluate(() => {
         window.__emitToolState({ ...window.__lastSnap, autoMode: true, autoPhase: 'preview', autoRemainSec: 5 });
@@ -737,25 +769,51 @@ async function checkLiveTool(browser) {
       await page.locator('.lc-auto-badge', { hasText: '自动·截屏 9s' }).waitFor();
       const sameWaitInp = await page.evaluate(() => document.getElementById('lc-wait-search') === window.__waitInpRef && document.activeElement === window.__waitInpRef);
       assert.equal(sameWaitInp, true, 'autoMode update must NOT replace or blur focused waiting search input');
-      await page.fill('#lc-wait-search', '');
-      await page.keyboard.press('Escape');
-      await page.evaluate(() => {
-        window.__emitToolState({ ...window.__lastSnap, autoMode: false, autoPhase: 'idle', autoRemainSec: 0 });
-      });
 
-      // Inline note editing sends set_note cleanly
+      // Note editing modal works directly from filtered search list & survives live autoMode state updates!
       const beforeNoteCnt = await page.evaluate(() => window.__toolCmds.length);
       await page.locator('#lc-wait-list [data-lc-note-edit]').first().click();
-      await page.locator('#lc-note-input').waitFor();
+      await page.locator('#lc-note-modal:not([hidden]) #lc-note-input').waitFor();
+      const noteInpW = await page.evaluate(() => document.getElementById('lc-note-input').getBoundingClientRect().width);
+      assert.ok(noteInpW >= 240, `Note modal input must be wide & usable, got ${noteInpW}px`);
+      if (width === 1036 && theme === 'light') await shot('live-coach-note-modal');
+      // Incoming state refresh while typing must NOT close modal or reset typed text
+      await page.fill('#lc-note-input', '补填抖音');
+      await page.evaluate(() => {
+        window.__emitToolState({ ...window.__lastSnap, autoMode: true, autoPhase: 'gap', autoRemainSec: 4 });
+      });
+      assert.equal(await page.locator('#lc-note-input').inputValue(), '补填抖音');
+      // Esc cancels without sending set_note
+      await page.keyboard.press('Escape');
+      assert.equal(await page.locator('#lc-note-modal').isHidden(), true);
+      assert.equal(await page.evaluate(() => window.__toolCmds.length), beforeNoteCnt);
+      // Re-open, type and Enter commits set_note + optimistically updates visible UI
+      await page.locator('#lc-wait-list [data-lc-note-edit]').first().click();
+      await page.locator('#lc-note-modal:not([hidden]) #lc-note-input').waitFor();
       await page.fill('#lc-note-input', '补填抖音');
       await page.keyboard.press('Enter');
       await page.waitForFunction((n) => window.__toolCmds.length > n, beforeNoteCnt);
       const lastNoteCmd = await page.evaluate(() => window.__toolCmds[window.__toolCmds.length - 1]);
       assert.equal(lastNoteCmd.type, 'set_note');
       assert.equal(lastNoteCmd.note, '补填抖音');
+      await page.locator('#lc-wait-list', { hasText: '补填抖音' }).waitFor();
+      // Clear note via modal 清空备注 button
+      const beforeClrNote = await page.evaluate(() => window.__toolCmds.length);
+      await page.locator('#lc-wait-list [data-lc-note-edit]').first().click();
+      await page.locator('#lc-note-modal:not([hidden]) #lc-note-clear').click();
+      await page.waitForFunction((n) => window.__toolCmds.length > n, beforeClrNote);
+      assert.equal(await page.evaluate(() => window.__toolCmds[window.__toolCmds.length - 1].note), '');
+      // Clear search via inline × button
+      await page.locator('#lc-search-clear').click();
+      assert.equal(await page.locator('#lc-wait-search').inputValue(), '');
+      await page.evaluate(() => {
+        window.__emitToolState({ ...window.__lastSnap, autoMode: false, autoPhase: 'idle', autoRemainSec: 0 });
+      });
 
       await page.keyboard.press('q');
       await page.locator('#lc-history-search').waitFor();
+      const histListTop = await page.evaluate(() => document.querySelector('.lc-qlist')?.getBoundingClientRect().top || 0);
+      assert.ok(Math.abs(histListTop - friendsListTop) <= 2, `Queue list top jumped on history tab: friends=${friendsListTop} history=${histListTop}`);
       await page.fill('#lc-history-search', '阿飞');
       await page.locator('#lc-wait-list', { hasText: '凉州铁骑' }).waitFor();
       assert.equal(await page.locator('#lc-wait-list', { hasText: '幽州老将' }).count(), 0);

@@ -262,6 +262,22 @@
     </div>
   </div>
 </div>
+<div id="lc-note-modal" class="modal-mask" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="lc-note-title">
+    <h3 id="lc-note-title">修改观众抖音备注</h3>
+    <p id="lc-note-target" class="modal-hint"></p>
+    <form id="lc-note-form">
+      <input id="lc-note-input" type="text" maxlength="32" autocomplete="off" spellcheck="false" placeholder="输入观众抖音昵称（留空可清空备注）">
+      <p class="modal-hint">保存后会即时同步到直播画布与排队列表（回车保存，Esc 取消）。</p>
+      <div class="modal-actions lc-note-actions">
+        <button class="btn ghost small" type="button" id="lc-note-clear">清空备注</button>
+        <span class="lc-note-spacer" aria-hidden="true"></span>
+        <button class="btn ghost small" type="button" id="lc-note-cancel">取消</button>
+        <button class="btn primary small" type="submit" id="lc-note-submit">保存备注</button>
+      </div>
+    </form>
+  </div>
+</div>
 <div id="gone" class="gone hidden">
   <div role="status"><span class="mark big"><i data-icon="layers"></i></span><h2>暂时连不上本机程序</h2><p>窗口会自动重连。如果程序已退出，请双击 stzb-warroom.exe 重新打开。</p></div>
 </div>
