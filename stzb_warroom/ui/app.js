@@ -2707,6 +2707,7 @@ $('chat-emoji').addEventListener('click', (event) => {
 });
 document.addEventListener('click', () => { $('chat-emoji').hidden = true; });
 document.addEventListener('keydown', (event) => {
+  if (event.isComposing || event.keyCode === 229) return;
   if (event.key === 'Escape') {
     $('chat-emoji').hidden = true;
     if ($('chat-rename-modal') && !$('chat-rename-modal').hidden) closeChatRename();
@@ -2976,6 +2977,10 @@ function show(page) {
   const changed = page !== S.page;
   if (changed && S.page === 'overview') S.battleRead = null;
   if (changed && S.page === 'phone') watchPhone(false);
+  if (changed && S.page === 'live_coach') {
+    lcCloseConfirmModal();
+    lcCloseNoteModal();
+  }
   S.page = page;
   // The steps and keyed QR codes are read again when opening the phone page so server-side failover
   // immediately surfaces the new QR code; the static rules QR stays cached.
@@ -3429,7 +3434,7 @@ function lcApplyLocalNote({ id = '', charId = '', note = '' }) {
   const r = S.liveCoach.remote;
   if (!r || typeof r !== 'object') return;
   const hit = (item) => Boolean(
-    item && ((id && item.id === id) || (charId && item.char_id === charId))
+    item && ((id && String(item.id || '') === id) || (charId && String(item.char_id || '') === charId))
   );
   if (hit(r.current)) r.current = { ...r.current, douyin: note };
   if (Array.isArray(r.waitingQueue)) {
@@ -3489,12 +3494,13 @@ if (!MINI && window.warroomWindow) {
   window.warroomWindow.onToolWindow?.((status) => {
     if (!status || typeof status !== 'object') return;
     const st = S.liveCoach;
+    const prevKey = st.winKey;
     st.winOpen = Boolean(status.open);
     st.winFull = Boolean(status.fullscreen);
     st.winKey = String(status.key || '');
     if (Number.isInteger(status.displays) && status.displays > 0) st.displays = status.displays;
-    if (!st.winOpen) {
-      st.remote = null;
+    if (!st.winOpen || (prevKey && st.winKey && st.winKey !== prevKey)) {
+      if (!st.winOpen) st.remote = null;
       lcCloseConfirmModal();
       lcCloseNoteModal();
     }
@@ -3506,6 +3512,10 @@ if (!MINI && window.warroomWindow) {
     const st = S.liveCoach;
     st.remote = snapshot;
     st.winOpen = true;
+    if (snapshot.unauthorized || snapshot.standby) {
+      lcCloseConfirmModal();
+      lcCloseNoteModal();
+    }
     if (snapshot.layout === 'portrait' || snapshot.layout === 'classic43' || snapshot.layout === 'landscape') {
       st.layout = snapshot.layout;
       store.set('coachLayout', snapshot.layout);
@@ -3935,7 +3945,10 @@ function renderLiveCoach(d = S.data) {
   }
   const picked = liveCoachChoice(d);
   const st = S.liveCoach;
-  if (st.composing) return;
+  if (st.composing) {
+    st.deferredRender = true;
+    return;
+  }
   // Never tear down the DOM while the host is typing in any search box or editing a viewer note
   // (e.g. during autoMode phase transitions every few seconds); update lightweight badges/list in place.
   const activeEl = document.activeElement;

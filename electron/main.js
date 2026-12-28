@@ -559,10 +559,11 @@ function setToolBorderlessFs(on) {
     toolBorderlessFs = false;
     toolWindow.setResizable(true);
     toolWindow.setMinimumSize(spec.min.width, spec.min.height);
-    toolWindow.setAspectRatio(spec.ratio);
     const savedOk = toolSavedBounds
       && Math.abs((toolSavedBounds.width / Math.max(1, toolSavedBounds.height)) - spec.ratio) <= 0.04;
+    toolWindow.setAspectRatio(0);
     toolWindow.setBounds(savedOk ? toolSavedBounds : toolBounds(toolLayout, curDisplay));
+    toolWindow.setAspectRatio(spec.ratio);
   }
   toolWindow.webContents.send('tool-cmd', { type: 'set_fs', fullscreen: toolBorderlessFs });
   sendToolWindowStatus();

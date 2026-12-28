@@ -847,6 +847,39 @@ async function checkLiveTool(browser) {
       await page.keyboard.press('f');
 
       // Space during analyzing sends skip_ceremony; gap phase renders auto badge cleanly
+      // Also verify dual-display topbar never clips #lc-account-select and gap try-row stays scrollable/clickable
+      await page.evaluate(() => {
+        window.__emitToolWindow({ open: true, fullscreen: false, key: 'lc:2', displays: 2 });
+        window.__emitToolState({
+          ...window.__lastSnap,
+          view: 'gap',
+          tryOptions: [
+            { value: 'h1', label: '+曹操' }, { value: 's1', label: '+垒实' },
+            { value: 'both', label: '+两者同时' }, { value: 'alt', label: '+替代方案' },
+          ],
+          analyzing: true, autoMode: true, autoPhase: 'gap', autoRemainSec: 6,
+        });
+      });
+      await page.locator('.lc-auto-badge', { hasText: '自动·补强 6s' }).waitFor();
+      const barFit = await page.evaluate(() => {
+        const bar = document.querySelector('.lc-live-bar')?.getBoundingClientRect();
+        const sel = document.getElementById('lc-account-select')?.getBoundingClientRect();
+        const card = document.querySelector('.lc-remote-card');
+        const cardStyle = card ? getComputedStyle(card).overflowY : '';
+        return {
+          selInside: Boolean(bar && sel && sel.left >= bar.left - 1 && sel.right <= bar.right + 1 && sel.width >= 60),
+          cardScrollable: card ? (card.scrollHeight <= card.clientHeight + 2 || cardStyle === 'auto' || cardStyle === 'scroll') : false,
+        };
+      });
+      assert.equal(barFit.selInside, true, `Account select clipped in topbar at ${width}x${height}`);
+      assert.equal(barFit.cardScrollable, true, `Left remote card clipped without scroll on gap try-row at ${width}x${height}`);
+      await page.locator('.lc-toggle-grid [data-lc-cmd="toggle_guide"]').scrollIntoViewIfNeeded();
+      await page.locator('.lc-toggle-grid [data-lc-cmd="toggle_guide"]').click();
+      // Standby state auto-closes open note modal so stale noteTarget cannot fire
+      await page.locator('.lc-now-edit').click();
+      await page.locator('#lc-note-modal:not([hidden])').waitFor();
+      await page.evaluate(() => window.__emitToolState({ ...window.__lastSnap, standby: true }));
+      assert.equal(await page.locator('#lc-note-modal').isHidden(), true, 'standby state must auto-close open note modal');
       await page.evaluate(() => {
         window.__emitToolState({ ...window.__lastSnap, analyzing: true, autoMode: true, autoPhase: 'gap', autoRemainSec: 6 });
       });

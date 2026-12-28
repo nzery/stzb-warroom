@@ -1045,7 +1045,7 @@ body:not(.mini) #notice-list .notice .body.view .vtable { margin: 3px 0 0; borde
   #page-live_coach.active:has(.lc-workspace) { display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 12px var(--gutter) 14px; }
   #page-live_coach.active:has(.lc-workspace) #live-coach-root { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .lc-workspace { flex: 1; min-height: 0; height: 100%; }
-  .lc-workspace > .lc-remote-card,
+  .lc-workspace > .lc-remote-card { height: 100%; min-height: 0; overflow-y: auto; }
   .lc-workspace > .lc-queue-rail { height: 100%; min-height: 0; }
   .lc-queue-card .lc-qlist { flex: 1 1 0; min-height: 0; max-height: none; }
 }
@@ -1189,13 +1189,13 @@ body:not(.mini) #notice-list .notice .body.view .vtable { margin: 3px 0 0; borde
 .lc-reconnect-bar { margin-top: 10px; display: flex; justify-content: flex-end; }
 
 /* Compact live cockpit bar + top session actions */
-.lc-live-bar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap;
+.lc-live-bar { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
   padding: 7px 12px; margin-bottom: 10px; border-radius: var(--radius); background: var(--panel);
   border: 1px solid var(--line); box-shadow: var(--card-shine), var(--shadow); min-height: 44px; }
-.lc-live-meta { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; overflow: hidden; }
-.lc-live-meta strong { font-size: 13.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lc-live-meta { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0; flex: 1 1 240px; }
+.lc-live-meta strong { font-size: 13.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 140px; }
 .lc-live-meta select { padding: 3px 7px; font-size: 12px; max-width: 150px; height: 28px; }
-.lc-live-ops { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.lc-live-ops { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; flex-shrink: 0; }
 .lc-live-ops .btn { padding: 0 8px; font-size: 12px; height: 28px; white-space: nowrap; }
 .lc-danger-ghost:hover { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, var(--line)); background: var(--negative); }
 .lc-ops-sep { width: 1px; height: 16px; background: var(--line2); margin: 0 2px; }
