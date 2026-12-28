@@ -165,6 +165,7 @@ const S = {
     pairLoading: false, pairTimer: null,
     queueTab: 'friends', showPendingFriends: false, friendFilter: '', waitFilter: '', historyFilter: '',
     onlyNoNote: false, composing: false, deferredRender: false, pointerDown: false,
+    notifiedKeys: new Set(),
     layout: normalizeCoachLayout(store.get('coachLayout', 'landscape')),
     pendingModalCmd: '', noteTarget: null,
   },
@@ -3504,6 +3505,7 @@ function lcExitRemoteOnly() {
   st.pairCode = '';
   st.pairUrl = '';
   st.pairExpiresAt = 0;
+  st.notifiedKeys.clear();
   lcStopRemotePoll();
   lcClosePairModal();
   lcCloseConfirmModal();
@@ -3764,20 +3766,28 @@ function lcBuildQueueReplyText(item, waitList, autoMode = false, { pendingEntry 
       ? list.find((x) => x && x.char_id && String(x.char_id) === String(item.char_id))
       : null;
     if (matched) return lcBuildQueueReplyText(matched, list, autoMode, { pendingEntry: false });
-    const projectedRank = list.length + 1;
+    if (item.stage === 'accepted') {
+      return '好友已通过，请尽快发送配将请求给我，收到后就帮你录入排队。';
+    }
+    if (list.length === 0) {
+      return '卡池信息已录入，直播间马上播放你的配将结果，请到直播间等待避免错过。好友位有限，删除好友是正常流程，不影响排队。';
+    }
     const perMin = autoMode ? 1 : 2;
-    const etaMin = list.length === 0 ? 1 : Math.max(1, list.length * perMin);
-    return `卡池信息已录入，当前排第 ${projectedRank} 位，直播间预计约 ${etaMin} 分钟播放你的配将结果，请到直播间等待避免错过。好友位有限，删除好友是正常流程，不影响排队。`;
+    const etaMin = Math.max(1, list.length * perMin);
+    return `卡池信息已录入，直播间预计约 ${etaMin} 分钟播放你的配将结果，请到直播间等待避免错过。好友位有限，删除好友是正常流程，不影响排队。`;
   }
   if (item.active) {
-    return '卡池信息已录入，直播间正在播放你的配将结果，请快到直播间查看。好友位有限，稍后删除好友是正常流程，不影响结果。';
+    return '卡池信息已录入，直播间正在播放你的配将结果，快去看看吧。好友位有限，删除好友是正常流程，不影响查看。';
   }
   const rawRank = Number(item.rank) || (list.findIndex((x) => x && x.id === item.id) + 1) || 1;
   const hasActive = list.some((x) => x && x.active);
-  const ahead = hasActive ? Math.max(1, rawRank - 1) : Math.max(1, rawRank);
+  const ahead = hasActive ? Math.max(0, rawRank - 1) : Math.max(0, rawRank - 1);
+  if (ahead === 0) {
+    return '卡池信息已录入，直播间马上播放你的配将结果，请到直播间等待避免错过。好友位有限，删除好友是正常流程，不影响排队。';
+  }
   const perMin = autoMode ? 1 : 2;
   const etaMin = Math.max(1, ahead * perMin);
-  return `卡池信息已录入，当前排第 ${rawRank} 位，直播间预计约 ${etaMin} 分钟播放你的配将结果，请到直播间等待避免错过。好友位有限，删除好友是正常流程，不影响排队。`;
+  return `卡池信息已录入，直播间预计约 ${etaMin} 分钟播放你的配将结果，请到直播间等待避免错过。好友位有限，删除好友是正常流程，不影响排队。`;
 }
 
 function lcRenderWaitRows(waitList, st) {
@@ -3793,6 +3803,9 @@ function lcRenderWaitRows(waitList, st) {
   }
   return filtered.map((item, idx) => {
     const rank = item.rank || (idx + 1);
+    const nKey = `w:${item.id}`;
+    const cKey = item.char_id ? `f:${item.char_id}` : '';
+    const sent = st.notifiedKeys.has(nKey) || (cKey && st.notifiedKeys.has(cKey));
     return `
       <div class="lc-qitem${item.active ? ' is-active' : ''}">
         <div class="lc-qitem-head">
@@ -3806,7 +3819,7 @@ function lcRenderWaitRows(waitList, st) {
         <div class="lc-qitem-foot">
           <div class="lc-qitem-meta">${item.hero_count} 将 · ${item.five_red_count} 满红${item.time ? ` · ${esc(item.time)}` : ''}</div>
           <div class="lc-qitem-btns">
-            <button type="button" class="btn ghost" data-lc-copy-reply="${esc(item.id)}" title="复制排队与删好友说明，直接粘贴回复游戏内聊天">复制通知</button>
+            <button type="button" class="btn ghost lc-copy-btn${sent ? ' is-sent' : ''}" data-lc-copy-reply="${esc(item.id)}" title="复制排队与删好友说明，直接粘贴回复游戏内聊天">${sent ? '已通知' : '复制通知'}</button>
             ${lcNoteBtnHtml({ id: item.id, charId: item.char_id || '', name: item.name, note: item.douyin || '' })}
             ${!item.active ? `<button type="button" class="btn ghost" data-lc-cmd="select_card" data-lc-id="${esc(item.id)}">上屏</button>` : ''}
             ${rank > 1 ? `<button type="button" class="btn ghost" data-lc-cmd="promote_card" data-lc-id="${esc(item.id)}">置顶</button>` : ''}
@@ -3871,9 +3884,18 @@ function lcRenderFriendRows(friendList, st) {
     accepted: ['待发请求', ' lc-stage-wait'],
     pending: ['待同意', ''],
   };
-  return filtered.map((item, idx) => {
+  const stageOrder = { card_sent: 0, accepted: 1, pending: 2 };
+  const ordered = filtered.slice().sort((a, b) => {
+    const oa = stageOrder[a.stage] ?? 1;
+    const ob = stageOrder[b.stage] ?? 1;
+    if (oa !== ob) return oa - ob;
+    return (Number(a.rank) || 0) - (Number(b.rank) || 0);
+  });
+  return ordered.map((item, idx) => {
     const [sLbl, sCls] = stageMap[item.stage] || ['待发请求', ' lc-stage-wait'];
     const pos = item.rank || (idx + 1);
+    const fSent = item.stage === 'card_sent' && st.notifiedKeys.has(`f:${item.char_id}`);
+    const rSent = item.stage === 'accepted' && st.notifiedKeys.has(`r:${item.char_id}`);
     return `
       <div class="lc-qitem${item.stage === 'card_sent' ? ' is-active' : ''}">
         <div class="lc-qitem-head">
@@ -3887,7 +3909,11 @@ function lcRenderFriendRows(friendList, st) {
         <div class="lc-qitem-foot">
           <div class="lc-qitem-meta">申请 ${esc(item.time || '—')}${item.age ? ` (${esc(item.age)})` : ''}</div>
           <div class="lc-qitem-btns">
-            ${item.stage !== 'pending' ? `<button type="button" class="btn ghost" data-lc-copy-friend="${esc(item.char_id)}" title="点开卡池前一键复制排队与删好友说明，直接粘贴回复游戏聊天">复制通知</button>` : ''}
+            ${item.stage === 'card_sent'
+              ? `<button type="button" class="btn ghost lc-copy-btn${fSent ? ' is-sent' : ''}" data-lc-copy-friend="${esc(item.char_id)}" title="点开卡池前一键复制排队与删好友说明，直接粘贴回复游戏聊天">${fSent ? '已通知' : '复制通知'}</button>`
+              : (item.stage === 'accepted'
+                ? `<button type="button" class="btn ghost${rSent ? ' lc-copy-btn is-sent' : ''}" data-lc-copy-friend="${esc(item.char_id)}" title="一键复制提醒对方尽快发配将请求的话术">${rSent ? '已催发' : '催发请求'}</button>`
+                : '')}
             ${lcNoteBtnHtml({ charId: item.char_id, name: item.name, note: item.douyin || '' })}
             <button type="button" class="btn ghost" data-lc-cmd="remove_friend" data-lc-char="${esc(item.char_id)}">移除</button>
           </div>
@@ -4177,6 +4203,7 @@ function renderLiveCoach(d = S.data) {
     st.pairCode = '';
     st.pairUrl = '';
     st.pairExpiresAt = 0;
+    st.notifiedKeys.clear();
     lcClosePairModal();
     lcCloseConfirmModal();
     lcCloseNoteModal();
@@ -4464,6 +4491,7 @@ function renderLiveCoach(d = S.data) {
     st.index = nextIdx;
     st.data = null;
     st.loadedIndex = null;
+    st.notifiedKeys.clear();
     if (st.remoteOnly) {
       st.remoteGen += 1;
       st.remote = null;
@@ -4679,12 +4707,22 @@ if (!MINI) {
       const flist = Array.isArray(r?.friendQueue) ? r.friendQueue : [];
       let text = '';
       let okMsg = '';
+      let markKey = '';
+      let markLabel = '';
       if (copyReplyBtn.hasAttribute('data-lc-copy-friend')) {
         const charId = copyReplyBtn.dataset.lcCopyFriend || '';
         const fitem = flist.find((x) => x && String(x.char_id) === String(charId));
         if (!fitem) return;
         text = lcBuildQueueReplyText(fitem, wlist, Boolean(r?.autoMode), { pendingEntry: true });
-        okMsg = `已复制「${fitem.name}」的排队与删好友说明`;
+        if (fitem.stage === 'accepted') {
+          okMsg = `已复制「${fitem.name}」的催发请求提醒`;
+          markKey = `r:${fitem.char_id}`;
+          markLabel = '已催发';
+        } else {
+          okMsg = `已复制「${fitem.name}」的排队与删好友说明`;
+          markKey = `f:${fitem.char_id}`;
+          markLabel = '已通知';
+        }
       } else {
         const targetId = copyReplyBtn.dataset.lcCopyReply || '';
         const item = wlist.find((x) => x && String(x.id) === String(targetId));
@@ -4693,10 +4731,21 @@ if (!MINI) {
         okMsg = item.active
           ? `已复制「${item.name}」的正在播放通知`
           : `已复制「${item.name}」的排队与删好友说明`;
+        markKey = `w:${item.id}`;
+        markLabel = '已通知';
       }
       if (!text) return;
+      const onCopied = () => {
+        if (markKey) {
+          if (st.notifiedKeys.size > 400) st.notifiedKeys.clear();
+          st.notifiedKeys.add(markKey);
+        }
+        copyReplyBtn.classList.add('lc-copy-btn', 'is-sent');
+        if (markLabel) copyReplyBtn.textContent = markLabel;
+        toast(okMsg);
+      };
       if (navigator.clipboard?.writeText) {
-        navigator.clipboard.writeText(text).then(() => toast(okMsg)).catch(() => {
+        navigator.clipboard.writeText(text).then(onCopied).catch(() => {
           try {
             const ta = document.createElement('textarea');
             ta.value = text;
@@ -4706,7 +4755,8 @@ if (!MINI) {
             ta.select();
             const ok = Boolean(document.execCommand('copy'));
             ta.remove();
-            toast(ok ? okMsg : text);
+            if (ok) onCopied();
+            else toast(text);
           } catch { toast(text); }
         });
       } else {

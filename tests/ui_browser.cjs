@@ -985,21 +985,35 @@ async function checkLiveTool(browser) {
       });
       await page.click('[data-lc-qtab="friends"]');
       await page.locator('[data-lc-copy-friend]').first().waitFor();
+      // card_sent is always sorted ahead of accepted
+      assert.equal(await page.locator('[data-lc-copy-friend]').first().innerText(), '复制通知');
       await page.locator('[data-lc-copy-friend]').first().click();
       await page.waitForFunction(() => (window.__copiedTexts || []).length >= 1);
       const copiedFriendReply = await page.evaluate(() => window.__copiedTexts[0]);
       assert.match(copiedFriendReply, /卡池信息已录入/);
       assert.match(copiedFriendReply, /删除好友是正常流程/);
-      assert.match(copiedFriendReply, /排第 3 位/);
+      assert.match(copiedFriendReply, /预计约 4 分钟/);
+      assert.equal(await page.locator('[data-lc-copy-friend]').first().innerText(), '已通知');
+
+      if (await page.locator('[data-lc-copy-friend]').count() >= 2) {
+        assert.equal(await page.locator('[data-lc-copy-friend]').nth(1).innerText(), '催发请求');
+        await page.locator('[data-lc-copy-friend]').nth(1).click();
+        await page.waitForFunction(() => (window.__copiedTexts || []).length >= 2);
+        const copiedRemind = await page.evaluate(() => window.__copiedTexts[1]);
+        assert.match(copiedRemind, /请尽快发送配将请求给我/);
+        assert.equal(await page.locator('[data-lc-copy-friend]').nth(1).innerText(), '已催发');
+      }
 
       await page.click('[data-lc-qtab="waiting"]');
       await page.locator('[data-lc-copy-reply]').first().waitFor();
+      const beforeWaitCopyCnt = await page.evaluate(() => (window.__copiedTexts || []).length);
       await page.locator('[data-lc-copy-reply]').nth(1).click();
-      await page.waitForFunction(() => (window.__copiedTexts || []).length >= 2);
-      const copiedReply = await page.evaluate(() => window.__copiedTexts[1]);
+      await page.waitForFunction((n) => (window.__copiedTexts || []).length > n, beforeWaitCopyCnt);
+      const copiedReply = await page.evaluate(() => window.__copiedTexts.at(-1));
       assert.match(copiedReply, /卡池信息已录入/);
       assert.match(copiedReply, /删除好友是正常流程/);
-      assert.match(copiedReply, /分钟/);
+      assert.match(copiedReply, /预计约 2 分钟/);
+      assert.equal(await page.locator('[data-lc-copy-reply]').nth(1).innerText(), '已通知');
 
       // Exit remote-only mode round-trip cleanly restores landing view
       await page.click('#lc-remote-exit');

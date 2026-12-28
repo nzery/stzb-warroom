@@ -1222,6 +1222,9 @@ body:not(.mini) #notice-list .notice .body.view .vtable { margin: 3px 0 0; borde
 .lc-douyin-hi { color: var(--accent); font-weight: 650; font-size: 11.5px; padding: 1px 6px; border-radius: 4px;
   background: var(--soft); border: 1px solid var(--accent-line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 112px; flex-shrink: 0; }
 .lc-note-missing { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 45%, var(--line)); }
+.lc-copy-btn { color: var(--accent); border-color: var(--accent-line); background: var(--soft); font-weight: 600; }
+.lc-copy-btn:hover { background: color-mix(in srgb, var(--accent) 16%, var(--panel)); }
+.lc-copy-btn.is-sent { color: var(--green); border-color: color-mix(in srgb, var(--green) 42%, var(--line)); background: var(--positive); font-weight: 600; }
 .lc-note-actions { justify-content: flex-start; }
 .lc-note-spacer { flex: 1; }
 .lc-pair-card { max-width: 440px; }
