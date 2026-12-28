@@ -1390,12 +1390,14 @@ class App:
             raise ValueError("当前账号未开通该功能")
         return token
 
-    def open_live_coach(self, index=None):
-        """Request a short-lived launch URL for an account that has the tool enabled."""
+    def open_live_coach(self, index=None, mode=None):
+        """Request a short-lived launch URL for an account that has the tool enabled.
+        When mode == 'mobile', also returns a single-use 6-digit pairing code for standalone mobile view."""
         token = self._live_coach_token(index)
         started = time.monotonic()
+        body = {"mode": "mobile"} if mode == "mobile" else {}
         try:
-            value = self.server.json("/v1/client/live-coach/open", token, body={}, timeout=15)
+            value = self.server.json("/v1/client/live-coach/open", token, body=body, timeout=15)
         except HTTPError as exc:
             if exc.code >= 500:
                 self._log_request_error("打开工作台", exc, started)
@@ -1411,8 +1413,67 @@ class App:
             raise ValueError("服务返回异常，请稍后再试")
         title = value.get("title") if isinstance(value.get("title"), str) else "工作台"
         key = value.get("key") if isinstance(value.get("key"), str) else ""
-        layout = value.get("layout") if value.get("layout") in ("portrait", "landscape") else "landscape"
-        return {"url": url, "title": title, "key": key, "layout": layout}
+        layout = value.get("layout") if value.get("layout") in ("portrait", "classic43", "landscape") else "landscape"
+        out = {"url": url, "title": title, "key": key, "layout": layout}
+        if mode == "mobile":
+            pair_code = value.get("pair_code") if isinstance(value.get("pair_code"), str) else ""
+            pair_url = value.get("pair_url") if isinstance(value.get("pair_url"), str) else ""
+            mobile_url = value.get("mobile_url") if isinstance(value.get("mobile_url"), str) else ""
+            parsed_pair = urlsplit(pair_url) if pair_url else None
+            parsed_mob = urlsplit(mobile_url) if mobile_url else None
+            out["mode"] = "mobile"
+            out["pair_code"] = pair_code
+            out["pair_expires_in"] = int(value.get("pair_expires_in") or 120)
+            if parsed_pair and parsed_pair.scheme == "https" and parsed_pair.path == "/live":
+                out["pair_url"] = pair_url
+            if parsed_mob and parsed_mob.scheme == "https" and parsed_mob.path == "/live":
+                out["mobile_url"] = mobile_url
+        return out
+
+    def live_coach_remote_poll(self, index):
+        """Poll latest remote canvas snapshot & online state for remote-only mode."""
+        token = self._live_coach_token(index)
+        started = time.monotonic()
+        try:
+            value = self.server.json("/v1/client/live-coach/remote", token, timeout=10)
+        except HTTPError as exc:
+            if exc.code >= 500:
+                self._log_request_error("同步远程工作台", exc, started)
+            if exc.code == 404:
+                raise ValueError("当前账号未开通该功能") from None
+            raise ValueError(server_error(exc)) from None
+        except OSError as exc:
+            self._log_request_error("同步远程工作台", exc, started)
+            raise ValueError(connection_message(exc)) from None
+        if not isinstance(value, dict):
+            raise ValueError("服务返回异常，请稍后再试")
+        return value
+
+    def live_coach_remote_cmd(self, index, cmd):
+        """Send one remote control command to an active mobile/external canvas."""
+        if not isinstance(cmd, dict) or not isinstance(cmd.get("type"), str) or not cmd.get("type").strip():
+            raise ValueError("无效的操作指令")
+        token = self._live_coach_token(index)
+        started = time.monotonic()
+        try:
+            value = self.server.json(
+                "/v1/client/live-coach/remote",
+                token,
+                body={"cmd": cmd},
+                timeout=10,
+            )
+        except HTTPError as exc:
+            if exc.code >= 500:
+                self._log_request_error("发送远程指令", exc, started)
+            if exc.code == 404:
+                raise ValueError("当前账号未开通该功能") from None
+            raise ValueError(server_error(exc)) from None
+        except OSError as exc:
+            self._log_request_error("发送远程指令", exc, started)
+            raise ValueError(connection_message(exc)) from None
+        if not isinstance(value, dict):
+            raise ValueError("服务返回异常，请稍后再试")
+        return value
 
     def live_coach_info(self, index):
         """Fetch tool status and daily schedule for an enabled account."""

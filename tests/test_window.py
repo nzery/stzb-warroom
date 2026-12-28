@@ -2471,6 +2471,58 @@ class PageServerTests(unittest.TestCase):
         self.assertEqual(res["key"], "lc:1")
         self.assertEqual(res["layout"], "portrait")
 
+    def test_live_coach_mobile_open_and_remote_actions(self):
+        tokens = ["sta_" + "m" * 43, "sta_" + "n" * 43]
+        self.app.tokens = list(tokens)
+        self.app.accounts = {
+            tokens[0]: {"state": "ok", "live_coach": False},
+            tokens[1]: {"state": "ok", "live_coach": True},
+        }
+        seen = []
+
+        def fake_json(path, token, body=None, timeout=15):
+            seen.append((path, token, body))
+            if path == "/v1/client/live-coach/open":
+                return {
+                    "ok": True,
+                    "url": "https://stzb.nzery.dev/live#o=lco_" + "a" * 36,
+                    "mobile_url": "https://stzb.nzery.dev/live?mobile=1&layout=portrait#o=lco_" + "a" * 36,
+                    "pair_url": "https://stzb.nzery.dev/live?mobile=1",
+                    "pair_code": "482917",
+                    "pair_expires_in": 120,
+                    "title": "工作台",
+                    "key": "lc:official",
+                    "layout": "portrait",
+                }
+            if path == "/v1/client/live-coach/remote" and body is None:
+                return {"ok": True, "online": True, "age_sec": 0.5, "mode": "mobile", "snapshot": {"connected": True, "layout": "portrait"}}
+            if path == "/v1/client/live-coach/remote" and body is not None:
+                return {"ok": True, "seq": 3, "online": True}
+            raise AssertionError(f"unexpected {path}")
+
+        self.app.server.json = fake_json
+        with self.assertRaisesRegex(ValueError, "未开通"):
+            self.window.act("live_coach_remote_poll", {"index": 0})
+        with self.assertRaisesRegex(ValueError, "无效的操作指令"):
+            self.window.act("live_coach_remote_cmd", {"index": 1, "cmd": "bad"})
+        with self.assertRaisesRegex(ValueError, "没有这个账号"):
+            self.window.act("live_coach_remote_poll", {"index": "1"})
+
+        mob = self.window.act("live_coach_open", {"index": 1, "mode": "mobile"})
+        self.assertEqual(mob["mode"], "mobile")
+        self.assertEqual(mob["pair_code"], "482917")
+        self.assertEqual(mob["pair_url"], "https://stzb.nzery.dev/live?mobile=1")
+        polled = self.window.act("live_coach_remote_poll", {"index": 1})
+        self.assertTrue(polled["online"])
+        self.assertEqual(polled["snapshot"]["layout"], "portrait")
+        sent = self.window.act("live_coach_remote_cmd", {"index": 1, "cmd": {"type": "next"}})
+        self.assertEqual(sent["seq"], 3)
+        self.assertEqual(seen, [
+            ("/v1/client/live-coach/open", tokens[1], {"mode": "mobile"}),
+            ("/v1/client/live-coach/remote", tokens[1], None),
+            ("/v1/client/live-coach/remote", tokens[1], {"cmd": {"type": "next"}}),
+        ])
+
     def test_logs_persist_rotate_and_reload_redacted(self):
         secret_tok = "sta_" + "z" * 43
         state_dir = self.app.state_dir

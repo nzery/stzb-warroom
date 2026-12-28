@@ -278,6 +278,32 @@
     </form>
   </div>
 </div>
+<div id="lc-pair-modal" class="modal-mask" hidden>
+  <div class="modal-card lc-pair-card" role="dialog" aria-modal="true" aria-labelledby="lc-pair-title">
+    <div class="lc-pair-head">
+      <h3 id="lc-pair-title">手机纯屏配对</h3>
+      <span class="state" id="lc-pair-status">等待手机配对</span>
+    </div>
+    <div class="lc-pair-code-box">
+      <span class="lc-pair-label">一次性 6 位配对码</span>
+      <strong class="lc-pair-code" id="lc-pair-code">--- ---</strong>
+      <small class="muted" id="lc-pair-ttl">单次有效，2 分钟后过期</small>
+    </div>
+    <div class="lc-pair-url-row">
+      <code id="lc-pair-url">正在获取访问网址…</code>
+      <button class="btn ghost small" type="button" id="lc-pair-copy" disabled>复制网址</button>
+    </div>
+    <ol class="lc-pair-steps">
+      <li>首次使用：手机浏览器打开上方网址，点「分享 → 添加到主屏幕」保存桌面图标。</li>
+      <li>开播前：点桌面图标进入纯屏竖屏画布，输入上方 6 位配对码即可连上本机遥控。</li>
+    </ol>
+    <div class="modal-actions lc-note-actions">
+      <button class="btn ghost small" type="button" id="lc-pair-refresh">刷新配对码</button>
+      <span class="lc-note-spacer" aria-hidden="true"></span>
+      <button class="btn primary small" type="button" id="lc-pair-close">完成</button>
+    </div>
+  </div>
+</div>
 <div id="gone" class="gone hidden">
   <div role="status"><span class="mark big"><i data-icon="layers"></i></span><h2>暂时连不上本机程序</h2><p>窗口会自动重连。如果程序已退出，请双击 stzb-warroom.exe 重新打开。</p></div>
 </div>

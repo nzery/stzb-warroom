@@ -159,6 +159,10 @@ const S = {
     index: null, loadedIndex: null, data: null, error: '', loading: false, saving: false, opening: false,
     start: '18:00', dur: 180, key: '',
     winOpen: false, winFull: false, winKey: '', displays: 1, remote: null,
+    remoteOnly: false, remoteOnline: false, remoteAge: null, remotePollTimer: null,
+    remotePollInFlight: false, remoteLastToastSeq: 0, remoteGen: 0,
+    pairCode: '', pairUrl: '', pairExpiresAt: 0,
+    pairLoading: false, pairTimer: null,
     queueTab: 'friends', showPendingFriends: false, friendFilter: '', waitFilter: '', historyFilter: '',
     onlyNoNote: false, composing: false, deferredRender: false, pointerDown: false,
     layout: normalizeCoachLayout(store.get('coachLayout', 'landscape')),
@@ -2980,6 +2984,8 @@ function show(page) {
   if (changed && S.page === 'live_coach') {
     lcCloseConfirmModal();
     lcCloseNoteModal();
+    lcClosePairModal();
+    lcStopRemotePoll();
   }
   S.page = page;
   // The steps and keyed QR codes are read again when opening the phone page so server-side failover
@@ -3012,6 +3018,7 @@ function show(page) {
   if (page === 'live_coach') {
     const picked = liveCoachChoice();
     if (picked) loadLiveCoach(picked.index, { force: true });
+    if (S.liveCoach.remoteOnly) lcStartRemotePoll();
   }
 }
 
@@ -3349,7 +3356,187 @@ function lcUpdateBookingPreview() {
   if (btn) btn.disabled = st.saving || !ev.canSave;
 }
 
+function lcStopRemotePoll() {
+  const st = S.liveCoach;
+  if (st.remotePollTimer) {
+    clearInterval(st.remotePollTimer);
+    st.remotePollTimer = null;
+  }
+}
+
+function lcUpdatePairModalDom() {
+  const modal = $('lc-pair-modal');
+  if (!modal || modal.hidden) return;
+  const st = S.liveCoach;
+  const codeEl = $('lc-pair-code');
+  const ttlEl = $('lc-pair-ttl');
+  const urlEl = $('lc-pair-url');
+  const statusEl = $('lc-pair-status');
+  const refBtn = $('lc-pair-refresh');
+  const copyBtn = $('lc-pair-copy');
+  if (urlEl) urlEl.textContent = st.pairUrl || '正在获取访问网址…';
+  if (copyBtn) copyBtn.disabled = !st.pairUrl;
+  if (refBtn) refBtn.disabled = st.pairLoading;
+  if (statusEl) {
+    statusEl.textContent = st.remoteOnline ? '手机已连接' : '等待手机配对';
+    statusEl.className = `state ${st.remoteOnline ? 'ok' : 'warn'}`;
+  }
+  if (st.pairLoading) {
+    if (codeEl) codeEl.textContent = '··· ···';
+    if (ttlEl) ttlEl.textContent = '正在获取一次性配对码…';
+    return;
+  }
+  const rem = st.pairExpiresAt > Date.now() ? Math.ceil((st.pairExpiresAt - Date.now()) / 1000) : 0;
+  if (st.pairCode && rem > 0) {
+    if (codeEl) codeEl.textContent = `${st.pairCode.slice(0, 3)} ${st.pairCode.slice(3)}`;
+    if (ttlEl) ttlEl.textContent = `单次有效 · 剩余 ${rem} 秒`;
+  } else {
+    if (codeEl) codeEl.textContent = '已过期';
+    if (ttlEl) ttlEl.textContent = '配对码已过期，点左下角「刷新配对码」重新获取';
+  }
+}
+
+function lcClosePairModal() {
+  const modal = $('lc-pair-modal');
+  if (modal) modal.hidden = true;
+  if (S.liveCoach.pairTimer) {
+    clearInterval(S.liveCoach.pairTimer);
+    S.liveCoach.pairTimer = null;
+  }
+}
+
+async function lcRefreshPairCode(index) {
+  const st = S.liveCoach;
+  if (st.pairLoading) return;
+  const targetIdx = Number.isInteger(index) ? index : st.index;
+  if (!Number.isInteger(targetIdx)) return;
+  const gen = st.remoteGen;
+  st.pairLoading = true;
+  lcUpdatePairModalDom();
+  try {
+    const res = await act('live_coach_open', { index: targetIdx, mode: 'mobile' });
+    if (gen !== st.remoteGen || st.index !== targetIdx) return;
+    if (res && typeof res.pair_code === 'string' && res.pair_code.length === 6) {
+      st.pairCode = res.pair_code;
+      st.pairUrl = typeof res.pair_url === 'string' && res.pair_url.startsWith('https://') ? res.pair_url : '';
+      st.pairExpiresAt = Date.now() + (Number(res.pair_expires_in) || 120) * 1000;
+    }
+  } catch { /* act shows toast */ } finally {
+    st.pairLoading = false;
+    lcUpdatePairModalDom();
+  }
+}
+
+function lcOpenPairModal(index, { forceRefresh = false } = {}) {
+  const modal = $('lc-pair-modal');
+  if (!modal) return;
+  const st = S.liveCoach;
+  modal.hidden = false;
+  if (st.pairTimer) clearInterval(st.pairTimer);
+  st.pairTimer = setInterval(lcUpdatePairModalDom, 1000);
+  lcUpdatePairModalDom();
+  const expired = !st.pairCode || st.pairExpiresAt <= Date.now() + 5000;
+  if (forceRefresh || expired) {
+    lcRefreshPairCode(index);
+  }
+}
+
+async function lcPollRemoteNow() {
+  const st = S.liveCoach;
+  if (!st.remoteOnly || S.page !== 'live_coach' || st.remotePollInFlight) return;
+  if (!Number.isInteger(st.index)) return;
+  const reqIdx = st.index;
+  const gen = st.remoteGen;
+  st.remotePollInFlight = true;
+  try {
+    const res = await act('live_coach_remote_poll', { index: reqIdx }, { quiet: true });
+    if (gen !== st.remoteGen || !st.remoteOnly || st.index !== reqIdx || !res || typeof res !== 'object') return;
+    const prevOnline = st.remoteOnline;
+    st.remoteOnline = Boolean(res.online);
+    st.remoteAge = typeof res.age_sec === 'number' ? res.age_sec : null;
+    if (res.snapshot && typeof res.snapshot === 'object') {
+      st.remote = res.snapshot;
+      if (res.snapshot.layout === 'portrait' || res.snapshot.layout === 'classic43' || res.snapshot.layout === 'landscape') {
+        st.layout = res.snapshot.layout;
+        store.set('coachLayout', res.snapshot.layout);
+      }
+      const tSeq = Number(res.snapshot.lastToastSeq) || 0;
+      const tTxt = String(res.snapshot.lastToastText || '').trim();
+      if (tSeq > st.remoteLastToastSeq) {
+        if (st.remoteLastToastSeq > 0 && tTxt) toast(tTxt);
+        st.remoteLastToastSeq = tSeq;
+      }
+    } else if (!st.remoteOnline) {
+      st.remote = null;
+    }
+    if (!prevOnline && st.remoteOnline) {
+      toast('手机纯屏画布已连接，可在本页直接遥控');
+      lcClosePairModal();
+    }
+    lcUpdatePairModalDom();
+    if (S.page === 'live_coach') renderLiveCoach(S.data);
+  } catch (err) {
+    const msg = String(err?.message || '');
+    if (gen === st.remoteGen && st.remoteOnly && (msg.includes('未开通') || msg.includes('无权限') || msg.includes('不存在'))) {
+      lcExitRemoteOnly();
+      toast(msg || '当前账号暂无法使用手机遥控');
+    }
+  } finally {
+    st.remotePollInFlight = false;
+  }
+}
+
+function lcStartRemotePoll() {
+  lcStopRemotePoll();
+  if (!S.liveCoach.remoteOnly || S.page !== 'live_coach') return;
+  lcPollRemoteNow();
+  S.liveCoach.remotePollTimer = setInterval(lcPollRemoteNow, 1200);
+}
+
+function lcExitRemoteOnly() {
+  const st = S.liveCoach;
+  st.remoteGen += 1;
+  st.remoteOnly = false;
+  st.remoteOnline = false;
+  st.remoteAge = null;
+  st.remote = null;
+  st.remoteLastToastSeq = 0;
+  st.pairCode = '';
+  st.pairUrl = '';
+  st.pairExpiresAt = 0;
+  lcStopRemotePoll();
+  lcClosePairModal();
+  lcCloseConfirmModal();
+  lcCloseNoteModal();
+  st.key = '';
+  if (S.page === 'live_coach') renderLiveCoach(S.data);
+}
+
+$('lc-pair-close')?.addEventListener('click', lcClosePairModal);
+$('lc-pair-modal')?.addEventListener('click', (e) => {
+  if (e.target === $('lc-pair-modal')) lcClosePairModal();
+});
+$('lc-pair-refresh')?.addEventListener('click', () => lcRefreshPairCode(S.liveCoach.index));
+$('lc-pair-copy')?.addEventListener('click', async () => {
+  const url = S.liveCoach.pairUrl || '';
+  if (!url) return;
+  try {
+    await navigator.clipboard.writeText(url);
+    toast('已复制手机访问网址');
+  } catch {
+    toast(url);
+  }
+});
+
 function lcSendCmd(cmd) {
+  const st = S.liveCoach;
+  if (st.remoteOnly) {
+    if (!Number.isInteger(st.index)) return;
+    act('live_coach_remote_cmd', { index: st.index, cmd }, { quiet: true })
+      .then(() => { setTimeout(lcPollRemoteNow, 280); })
+      .catch(() => {});
+    return;
+  }
   if (!window.warroomWindow?.toolCmd) return;
   window.warroomWindow.toolCmd(cmd);
 }
@@ -3501,7 +3688,7 @@ if (!MINI && window.warroomWindow) {
     st.winFull = Boolean(status.fullscreen);
     st.winKey = String(status.key || '');
     if (Number.isInteger(status.displays) && status.displays > 0) st.displays = status.displays;
-    if (!st.winOpen || (prevKey && st.winKey && st.winKey !== prevKey)) {
+    if (!st.remoteOnly && (!st.winOpen || (prevKey && st.winKey && st.winKey !== prevKey))) {
       if (!st.winOpen) st.remote = null;
       lcCloseConfirmModal();
       lcCloseNoteModal();
@@ -3512,6 +3699,7 @@ if (!MINI && window.warroomWindow) {
   window.warroomWindow.onToolState?.((snapshot) => {
     if (!snapshot || typeof snapshot !== 'object') return;
     const st = S.liveCoach;
+    if (st.remoteOnly) return;
     st.remote = snapshot;
     st.winOpen = true;
     if (snapshot.unauthorized || snapshot.standby) {
@@ -3568,6 +3756,20 @@ function lcNoteBtnHtml({ id = '', charId = '', name = '', note = '', cls = '' })
   return `<button type="button" class="btn ghost${hasNote ? '' : ' lc-note-missing'}${cls ? ` ${cls}` : ''}" data-lc-note-edit="1" data-lc-note-id="${esc(id || '')}" data-lc-note-char="${esc(charId || '')}" data-lc-note-name="${esc(name || '')}" data-lc-note-val="${esc(note || '')}">${hasNote ? '改备注' : '补备注'}</button>`;
 }
 
+function lcBuildQueueReplyText(item, waitList, autoMode = false) {
+  if (!item || typeof item !== 'object') return '';
+  if (item.active) {
+    return '卡池信息已录入，直播间正在播放你的配将结果，请快到直播间查看。好友位有限，稍后删除好友是正常流程，不影响结果。';
+  }
+  const list = Array.isArray(waitList) ? waitList : [];
+  const rawRank = Number(item.rank) || (list.findIndex((x) => x && x.id === item.id) + 1) || 1;
+  const hasActive = list.some((x) => x && x.active);
+  const ahead = hasActive ? Math.max(1, rawRank - 1) : Math.max(1, rawRank);
+  const perMin = autoMode ? 1 : 2;
+  const etaMin = Math.max(1, ahead * perMin);
+  return `卡池信息已录入，当前排第 ${rawRank} 位，直播间预计约 ${etaMin} 分钟播放你的配将结果，请到直播间等待避免错过。好友位有限，删除好友是正常流程，不影响排队。`;
+}
+
 function lcRenderWaitRows(waitList, st) {
   const kw = String(st.waitFilter || '').trim().toLowerCase();
   const filtered = waitList.filter((item) => {
@@ -3594,6 +3796,7 @@ function lcRenderWaitRows(waitList, st) {
         <div class="lc-qitem-foot">
           <div class="lc-qitem-meta">${item.hero_count} 将 · ${item.five_red_count} 满红${item.time ? ` · ${esc(item.time)}` : ''}</div>
           <div class="lc-qitem-btns">
+            <button type="button" class="btn ghost" data-lc-copy-reply="${esc(item.id)}" title="复制排队与删好友说明，直接粘贴回复游戏内聊天">复制通知</button>
             ${lcNoteBtnHtml({ id: item.id, charId: item.char_id || '', name: item.name, note: item.douyin || '' })}
             ${!item.active ? `<button type="button" class="btn ghost" data-lc-cmd="select_card" data-lc-id="${esc(item.id)}">上屏</button>` : ''}
             ${rank > 1 ? `<button type="button" class="btn ghost" data-lc-cmd="promote_card" data-lc-id="${esc(item.id)}">置顶</button>` : ''}
@@ -3689,20 +3892,25 @@ function lcRenderRemoteDeck(st) {
     const tagTxt = !r ? '连接画布中…' : (r.standby ? '未到开播时段' : '状态已失效');
     const tagCls = !r ? 'tag' : 'tag warn';
     const msgTxt = !r
-      ? '正在同步画布状态，稍候即可在主屏直接完成全部操作。'
+      ? (st.remoteOnly
+        ? '手机画布尚未连线。请点右上角「手机配对码」，在手机桌面纯屏画布输入 6 位数字即可自动接管。'
+        : '正在同步画布状态，稍候即可在主屏直接完成全部操作。')
       : (r.gateMessage || (r.standby ? '当前不在直播时段，到时间后画布将自动切入。' : '当前状态已失效，请重新连接画布。'));
+    const waitActionHtml = !r && st.remoteOnly
+      ? '<div class="lc-reconnect-bar"><button type="button" class="btn primary" id="lc-pair-open-inline">查看 6 位手机配对码</button></div>'
+      : (r && r.unauthorized ? `<div class="lc-reconnect-bar"><button type="button" class="btn primary" id="lc-reconnect-btn"${st.opening ? ' disabled' : ''}>${st.opening ? '<span class="spin"></span>正在重连…' : `<i>${icon('refresh')}</i>重新连接画布`}</button></div>` : '');
     return `
       <div class="lc-workspace">
         <div class="card lc-remote-card">
           <div class="card-head">
-            <h3><i>${icon('sliders')}</i>主屏遥控台</h3>
-            <span class="${tagCls}">${tagTxt}</span>
+            <h3><i>${icon('sliders')}</i>${st.remoteOnly ? '手机纯屏遥控台' : '主屏遥控台'}</h3>
+            <span class="${tagCls}">${!r && st.remoteOnly ? '等待手机配对' : tagTxt}</span>
           </div>
           <div class="banner ${!r ? 'info' : 'warn'} lc-msg">
             <i>${icon(!r ? 'info' : 'alert')}</i>
             <div class="text">${esc(msgTxt)}</div>
           </div>
-          ${r && r.unauthorized ? `<div class="lc-reconnect-bar"><button type="button" class="btn primary" id="lc-reconnect-btn"${st.opening ? ' disabled' : ''}>${st.opening ? '<span class="spin"></span>正在重连…' : `<i>${icon('refresh')}</i>重新连接画布`}</button></div>` : ''}
+          ${waitActionHtml}
         </div>
         <aside class="card lc-queue-rail lc-queue-card" aria-label="直播配将排队管理">
           <div class="lc-col-head lc-rail-head">
@@ -3874,18 +4082,18 @@ function lcRenderRemoteDeck(st) {
               <kbd class="lc-seg-kbd">5/4/3</kbd>
             </div>
           </div>
-          <div class="lc-quick-row${r.allowCopy ? '' : ' is-single'}">
+          <div class="lc-quick-row${(r.allowCopy && !st.remoteOnly) ? '' : ' is-single'}">
             <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.gapSimulated ? ' is-on' : ''}" data-lc-cmd="toggle_gap_sim"${!hasCard ? ' disabled' : ''} title="一键展示补强后的完整主五方案（快捷键 B，再按返回主五）"><span>补强主五</span><kbd>B</kbd></button>
-            ${r.allowCopy ? `<button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn" data-lc-cmd="copy"${!hasCard ? ' disabled' : ''} title="复制配将方案（快捷键 C）"><span>复制方案</span><kbd>C</kbd></button>` : ''}
+            ${(r.allowCopy && !st.remoteOnly) ? `<button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn" data-lc-cmd="copy"${!hasCard ? ' disabled' : ''} title="复制配将方案（快捷键 C）"><span>复制方案</span><kbd>C</kbd></button>` : ''}
           </div>
           ${tryRowHtml}
           <div class="lc-toggle-grid">
-            <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${normalizeCoachLayout(r.layout) !== 'landscape' ? ' is-on' : ''}" data-lc-cmd="toggle_layout" title="切换画布比例：16:9 / 4:3 / 9:16（快捷键 V）"><span>${coachLayoutLabel(r.layout)}</span><kbd>V</kbd></button>
+            ${!st.remoteOnly ? `<button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${normalizeCoachLayout(r.layout) !== 'landscape' ? ' is-on' : ''}" data-lc-cmd="toggle_layout" title="切换画布比例：16:9 / 4:3 / 9:16（快捷键 V）"><span>${coachLayoutLabel(r.layout)}</span><kbd>V</kbd></button>` : ''}
             <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.pureMode ? ' is-on' : ''}" data-lc-cmd="toggle_pure" title="隐藏或显示画布排队栏（快捷键 H）"><span>${r.pureMode ? '显示队列' : '隐藏队列'}</span><kbd>H</kbd></button>
             <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.wander ? ' is-on' : ''}" data-lc-cmd="toggle_wander" title="切换常规 / 流浪军模式（快捷键 W）"><span>${r.wander ? '流浪军' : '常规'}</span><kbd>W</kbd></button>
             <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.maskName ? ' is-on' : ''}" data-lc-cmd="toggle_mask" title="切换显名 / 隐名保护（快捷键 M）"><span>${r.maskName ? '已隐名' : '显名'}</span><kbd>M</kbd></button>
             <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.cutoffActive ? ' is-warn' : ''}" data-lc-cmd="toggle_cutoff" title="切换截单提示（快捷键 J）"><span>${r.cutoffActive ? '已截单' : '截单'}</span><kbd>J</kbd></button>
-            <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.showGuide ? ' is-warn' : ''}" data-lc-cmd="toggle_guide" title="开关直播选区红框（快捷键 G）"><span>${r.showGuide ? '关闭红框' : '选区红框'}</span><kbd>G</kbd></button>
+            ${!st.remoteOnly ? `<button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.showGuide ? ' is-warn' : ''}" data-lc-cmd="toggle_guide" title="开关直播选区红框（快捷键 G）"><span>${r.showGuide ? '关闭红框' : '选区红框'}</span><kbd>G</kbd></button>` : ''}
           </div>
           <div class="lc-hotkey-hint">焦点停在本页即可键盘遥控 · <kbd>Q</kbd> 切换右侧列表 · <kbd>/</kbd> 快速搜人 · <kbd>Esc</kbd> 退出搜索</div>
         </div>
@@ -3940,13 +4148,29 @@ function lcAutoPhaseLabel(r) {
 function renderLiveCoach(d = S.data) {
   const root = $('live-coach-root');
   if (!root) return;
+  const st = S.liveCoach;
   const list = liveCoachAccounts(d);
   if (!list.length) {
+    if (st.remoteOnly) lcExitRemoteOnly();
     root.innerHTML = '<div class="card empty">当前电脑没有已开通该功能的账号。</div>';
     return;
   }
+  const prevIdx = st.index;
   const picked = liveCoachChoice(d);
-  const st = S.liveCoach;
+  if (st.remoteOnly && prevIdx !== null && picked.index !== prevIdx) {
+    st.remoteGen += 1;
+    st.remoteOnline = false;
+    st.remoteAge = null;
+    st.remote = null;
+    st.remoteLastToastSeq = 0;
+    st.pairCode = '';
+    st.pairUrl = '';
+    st.pairExpiresAt = 0;
+    lcClosePairModal();
+    lcCloseConfirmModal();
+    lcCloseNoteModal();
+    lcStartRemotePoll();
+  }
   if (st.composing) {
     st.deferredRender = true;
     return;
@@ -3976,13 +4200,14 @@ function renderLiveCoach(d = S.data) {
   }
   const info = st.loadedIndex === picked.index ? st.data : null;
   const expectKey = lcExpectedKey(info);
-  const canvasActive = Boolean(st.winOpen && expectKey && (!st.winKey || st.winKey === expectKey));
+  const localCanvasActive = Boolean(st.winOpen && expectKey && (!st.winKey || st.winKey === expectKey));
+  const canvasActive = Boolean(st.remoteOnly || localCanvasActive);
 
   const remoteKeyObj = st.remote ? { ...st.remote, autoRemainSec: 0 } : null;
   const key = JSON.stringify([
     list.map((x) => `${x.index}:${x.label}`),
     picked.index, st.loading, st.error, st.saving, st.opening,
-    st.winOpen, st.winFull, st.winKey, st.layout, st.displays, st.queueTab, st.showPendingFriends,
+    st.winOpen, st.winFull, st.winKey, st.remoteOnly, st.remoteOnline, st.layout, st.displays, st.queueTab, st.showPendingFriends,
     st.onlyNoNote, st.friendFilter, st.waitFilter, st.historyFilter,
     info ? [info.official, info.name, info.friend_name, info.live_window, info.phase, info.in_window, info.can_edit, info.cooldown_remaining, info.slots] : null,
     remoteKeyObj,
@@ -4007,7 +4232,9 @@ function renderLiveCoach(d = S.data) {
     closed: ['未到时段', 'warn', 'wait'],
   };
   const [stateLabel, stateCls, heroCls] = canvasActive
-    ? [st.winFull ? '画布全屏中' : '画布运行中', 'ok', '']
+    ? (st.remoteOnly
+      ? [st.remoteOnline ? '手机已连接' : '等待手机配对', st.remoteOnline ? 'ok' : 'warn', '']
+      : [st.winFull ? '画布全屏中' : '画布运行中', 'ok', ''])
     : (info
       ? (info.configured ? (phaseMap[info.phase] || ['未到时段', 'warn', 'wait']) : ['不限时', 'ok', ''])
       : (st.error ? ['读取失败', 'err', 'err'] : ['读取中', '', 'idle']));
@@ -4054,6 +4281,7 @@ function renderLiveCoach(d = S.data) {
     `
     : `
       <button type="button" class="btn ghost" id="lc-refresh-btn"${st.loading ? ' disabled' : ''}><i>${icon('refresh')}</i>刷新</button>
+      <button type="button" class="btn ghost" id="lc-mobile-btn" title="不在本机开画布，直接用手机纯屏推流并由本机远程遥控"><i>${icon('phone')}</i>手机纯屏开播</button>
       <button type="button" class="btn primary" id="lc-open-btn"${st.opening ? ' disabled' : ''}>${st.opening ? '<span class="spin"></span>正在打开…' : `<i>${icon('play')}</i>${st.winOpen ? '切换到此账号画布' : '打开直播画布'}`}</button>
     `;
 
@@ -4162,10 +4390,15 @@ function renderLiveCoach(d = S.data) {
           <button type="button" class="btn ghost" data-lc-cmd="reset_session"${!st.remote || st.remote.unauthorized || st.remote.standby ? ' disabled' : ''} title="本场进度归零并清空当前排队（历史保留，弹窗确认）">新场次</button>
           <button type="button" class="btn ghost lc-danger-ghost" data-lc-cmd="clear_all"${!st.remote || st.remote.unauthorized || st.remote.standby ? ' disabled' : ''} title="清空全部待配与历史记录（弹窗二次确认）">清空</button>
           <span class="lc-ops-sep" aria-hidden="true"></span>
-          ${st.displays > 1 ? '<button type="button" class="btn ghost lc-kbd-btn" id="lc-win-screen" title="将画布移至下一块屏幕（快捷键 S）"><span>移至下块屏</span><kbd>S</kbd></button>' : ''}
-          <button type="button" class="btn ghost lc-kbd-btn" id="lc-win-full" title="切换画布全屏（快捷键 F11）"><span>${st.winFull ? '退出全屏' : '画布全屏'}</span><kbd>F11</kbd></button>
-          <button type="button" class="btn ghost lc-kbd-btn" id="lc-win-focus" title="将画布窗口置顶前置（快捷键 F）"><span>前置画布</span><kbd>F</kbd></button>
-          <button type="button" class="btn ghost" id="lc-win-close">关闭画布</button>
+          ${st.remoteOnly ? `
+            <button type="button" class="btn ghost" id="lc-pair-btn">手机配对码</button>
+            <button type="button" class="btn ghost" id="lc-remote-exit">退出遥控</button>
+          ` : `
+            ${st.displays > 1 ? '<button type="button" class="btn ghost lc-kbd-btn" id="lc-win-screen" title="将画布移至下一块屏幕（快捷键 S）"><span>移至下块屏</span><kbd>S</kbd></button>' : ''}
+            <button type="button" class="btn ghost lc-kbd-btn" id="lc-win-full" title="切换画布全屏（快捷键 F11）"><span>${st.winFull ? '退出全屏' : '画布全屏'}</span><kbd>F11</kbd></button>
+            <button type="button" class="btn ghost lc-kbd-btn" id="lc-win-focus" title="将画布窗口置顶前置（快捷键 F）"><span>前置画布</span><kbd>F</kbd></button>
+            <button type="button" class="btn ghost" id="lc-win-close">关闭画布</button>
+          `}
         </div>
       </div>
     `
@@ -4216,9 +4449,21 @@ function renderLiveCoach(d = S.data) {
     if (!Number.isInteger(nextIdx) || nextIdx === st.index) return;
     lcCloseNoteModal();
     lcCloseConfirmModal();
+    lcClosePairModal();
     st.index = nextIdx;
     st.data = null;
     st.loadedIndex = null;
+    if (st.remoteOnly) {
+      st.remoteGen += 1;
+      st.remote = null;
+      st.remoteOnline = false;
+      st.remoteAge = null;
+      st.remoteLastToastSeq = 0;
+      st.pairCode = '';
+      st.pairUrl = '';
+      st.pairExpiresAt = 0;
+      lcStartRemotePoll();
+    }
     loadLiveCoach(nextIdx, { force: true });
   });
   root.querySelectorAll('[data-lc-layout]').forEach((btn) => {
@@ -4227,12 +4472,31 @@ function renderLiveCoach(d = S.data) {
       if (next === st.layout) return;
       st.layout = next;
       store.set('coachLayout', next);
-      if (st.winOpen) lcSendCmd({ type: 'set_layout', layout: next });
+      if (st.winOpen || st.remoteOnly) lcSendCmd({ type: 'set_layout', layout: next });
       st.key = '';
       renderLiveCoach(S.data);
     });
   });
   $('lc-refresh-btn')?.addEventListener('click', () => loadLiveCoach(picked.index, { force: true }));
+  $('lc-mobile-btn')?.addEventListener('click', () => {
+    st.remoteGen += 1;
+    st.remoteOnly = true;
+    st.remoteOnline = false;
+    st.remoteAge = null;
+    st.remote = null;
+    st.remoteLastToastSeq = 0;
+    st.pairCode = '';
+    st.pairUrl = '';
+    st.pairExpiresAt = 0;
+    if (st.winOpen) window.warroomWindow?.toolControl?.('close');
+    st.key = '';
+    renderLiveCoach(S.data);
+    lcStartRemotePoll();
+    lcOpenPairModal(picked.index, { forceRefresh: true });
+  });
+  $('lc-pair-btn')?.addEventListener('click', () => lcOpenPairModal(picked.index, { forceRefresh: false }));
+  $('lc-pair-open-inline')?.addEventListener('click', () => lcOpenPairModal(picked.index, { forceRefresh: false }));
+  $('lc-remote-exit')?.addEventListener('click', lcExitRemoteOnly);
   $('lc-win-screen')?.addEventListener('click', (e) => { e.currentTarget.blur(); window.warroomWindow?.toolControl?.('next_screen'); });
   $('lc-win-full')?.addEventListener('click', (e) => { e.currentTarget.blur(); window.warroomWindow?.toolControl?.('fullscreen'); });
   $('lc-win-focus')?.addEventListener('click', (e) => { e.currentTarget.blur(); window.warroomWindow?.toolControl?.('focus'); });
@@ -4334,6 +4598,7 @@ function renderLiveCoach(d = S.data) {
   });
   const launchCanvas = async (reload = false) => {
     if (st.opening) return;
+    if (st.remoteOnly) lcExitRemoteOnly();
     st.opening = true;
     st.key = '';
     renderLiveCoach(S.data);
@@ -4392,6 +4657,39 @@ if (!MINI) {
       else st.friendFilter = '';
       st.key = '';
       renderLiveCoach(S.data);
+      return;
+    }
+    const copyReplyBtn = ev.target.closest('[data-lc-copy-reply]');
+    if (copyReplyBtn && !copyReplyBtn.disabled) {
+      blurLcSearch();
+      copyReplyBtn.blur();
+      const targetId = copyReplyBtn.dataset.lcCopyReply || '';
+      const r = st.remote;
+      const wlist = Array.isArray(r?.waitingQueue) ? r.waitingQueue : [];
+      const item = wlist.find((x) => x && String(x.id) === String(targetId));
+      if (!item) return;
+      const text = lcBuildQueueReplyText(item, wlist, Boolean(r?.autoMode));
+      if (!text) return;
+      const okMsg = item.active
+        ? `已复制「${item.name}」的正在播放通知`
+        : `已复制「${item.name}」的排队与删好友说明`;
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(text).then(() => toast(okMsg)).catch(() => {
+          try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            const ok = Boolean(document.execCommand('copy'));
+            ta.remove();
+            toast(ok ? okMsg : text);
+          } catch { toast(text); }
+        });
+      } else {
+        toast(text);
+      }
       return;
     }
     const noteBtn = ev.target.closest('[data-lc-note-edit]');
@@ -4475,7 +4773,7 @@ if (!MINI) {
   document.addEventListener('pointercancel', clearLcPointer, true);
 
   document.addEventListener('keydown', (ev) => {
-    if (S.page !== 'live_coach' || !S.liveCoach.winOpen) return;
+    if (S.page !== 'live_coach' || (!S.liveCoach.winOpen && !S.liveCoach.remoteOnly)) return;
     if (ev.isComposing || ev.keyCode === 229) return;
     if (document.querySelector('.modal-mask:not([hidden])')) return;
     if (['lc-friend-search', 'lc-wait-search', 'lc-history-search'].includes(ev.target?.id) && ev.key === 'Escape') {
@@ -4487,23 +4785,25 @@ if (!MINI) {
     if (isEditableTarget(ev.target) || ev.target?.tagName === 'SELECT') return;
     const k = String(ev.key || '').toLowerCase();
     const noMod = !ev.ctrlKey && !ev.metaKey && !ev.altKey;
-    if (k === 'f11') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      window.warroomWindow?.toolControl?.('fullscreen');
-      return;
-    }
-    if (noMod && k === 'f') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      window.warroomWindow?.toolControl?.('focus');
-      return;
-    }
-    if (noMod && k === 's' && S.liveCoach.displays > 1) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      window.warroomWindow?.toolControl?.('next_screen');
-      return;
+    if (S.liveCoach.winOpen && !S.liveCoach.remoteOnly) {
+      if (k === 'f11') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        window.warroomWindow?.toolControl?.('fullscreen');
+        return;
+      }
+      if (noMod && k === 'f') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        window.warroomWindow?.toolControl?.('focus');
+        return;
+      }
+      if (noMod && k === 's' && S.liveCoach.displays > 1) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        window.warroomWindow?.toolControl?.('next_screen');
+        return;
+      }
     }
     const r = S.liveCoach.remote;
     if (!r || r.unauthorized || r.standby) return;
@@ -4537,7 +4837,7 @@ if (!MINI) {
       ev.preventDefault();
       ev.stopPropagation();
       lcSendCmd({ type: 'toggle_auto' });
-    } else if (noMod && k === 'v') {
+    } else if (noMod && k === 'v' && !S.liveCoach.remoteOnly) {
       ev.preventDefault();
       lcSendCmd({ type: 'toggle_layout' });
     } else if (noMod && k === 'w') {
@@ -4549,7 +4849,7 @@ if (!MINI) {
     } else if (noMod && k === 'j') {
       ev.preventDefault();
       lcSendCmd({ type: 'toggle_cutoff' });
-    } else if (noMod && k === 'g') {
+    } else if (noMod && k === 'g' && !S.liveCoach.remoteOnly) {
       ev.preventDefault();
       lcSendCmd({ type: 'toggle_guide' });
     } else if (noMod && (ev.key === '5' || ev.key === '4' || ev.key === '3')) {
@@ -4561,7 +4861,7 @@ if (!MINI) {
     } else if (noMod && (ev.key === '+' || ev.key === '=' || ev.code === 'Equal' || ev.code === 'NumpadAdd')) {
       ev.preventDefault();
       lcSendCmd({ type: 'goal_delta', delta: 10 });
-    } else if (noMod && k === 'c' && r.allowCopy && hasCard) {
+    } else if (noMod && k === 'c' && r.allowCopy && hasCard && !S.liveCoach.remoteOnly) {
       ev.preventDefault();
       lcSendCmd({ type: 'copy' });
     } else if (noMod && k === 'q') {

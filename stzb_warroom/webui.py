@@ -617,7 +617,7 @@ class Window(ThreadingHTTPServer):
     def act(self, action, body):
         app = self.app
         index = body.get("index")
-        if action in ("remove_token", "chat_use", "bark_bind", "ntfy_bind", "bark_copy", "bark_unbind", "bark_test", "set_local_notify", "personal", "latest_battle", "export_players", "export", "phone", "phone_status", "phone_copy", "rejoin_answer", "stop_computer", "live_coach_info", "live_coach_window") and type(index) is not int:
+        if action in ("remove_token", "chat_use", "bark_bind", "ntfy_bind", "bark_copy", "bark_unbind", "bark_test", "set_local_notify", "personal", "latest_battle", "export_players", "export", "phone", "phone_status", "phone_copy", "rejoin_answer", "stop_computer", "live_coach_info", "live_coach_window", "live_coach_remote_poll", "live_coach_remote_cmd") and type(index) is not int:
             raise ValueError("没有这个账号")
         if action == "live_coach_open" and index is not None and type(index) is not int:
             raise ValueError("没有这个账号")
@@ -652,9 +652,11 @@ class Window(ThreadingHTTPServer):
             "phone": lambda: app.phone(int(index), reset=body.get("reset") is True, part=body.get("part")),
             "phone_status": lambda: app.phone(int(index), status=True),
             "phone_copy": lambda: app.phone_copy(index, body.get("handle")),
-            "live_coach_open": lambda: app.open_live_coach(int(index) if index is not None else None),
+            "live_coach_open": lambda: app.open_live_coach(int(index) if index is not None else None, mode=body.get("mode")),
             "live_coach_info": lambda: app.live_coach_info(int(index)),
             "live_coach_window": lambda: app.live_coach_window(int(index), body.get("live_start"), body.get("live_end")),
+            "live_coach_remote_poll": lambda: app.live_coach_remote_poll(int(index)),
+            "live_coach_remote_cmd": lambda: app.live_coach_remote_cmd(int(index), body.get("cmd")),
             "chat_send": lambda: app.chat.send(body.get("text")),
             "chat_image": lambda: app.chat.send_image(image_data(body.get("data")), body.get("type"), body.get("w"), body.get("h")),
             "chat_older": lambda: app.chat.older(body.get("before")),

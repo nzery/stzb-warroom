@@ -556,6 +556,8 @@ async function checkLiveTool(browser) {
       await sync(ready);
       assert.equal(await page.locator('#nav-live-coach').isVisible(), false);
       const savedUi = {};
+      const remoteCmds = [];
+      let remotePollReply = { ok: true, online: false, age_sec: null, mode: '', snapshot: null };
       fixture.reply = (body) => {
         if (body.action === 'set_ui') {
           savedUi[body.key] = body.value;
@@ -588,7 +590,26 @@ async function checkLiveTool(browser) {
           } } };
         }
         if (body.action === 'live_coach_open') {
+          if (body.mode === 'mobile') {
+            return { json: { ok: true, result: {
+              url: 'https://example.test/live#o=lco_demo',
+              mobile_url: 'https://example.test/live?mobile=1&layout=portrait#o=lco_demo',
+              pair_url: 'https://stzb.nzery.dev/live?mobile=1',
+              pair_code: '482917',
+              pair_expires_in: 120,
+              mode: 'mobile',
+              title: '示例画布',
+              key: `lc:${body.index + 1}`,
+            } } };
+          }
           return { json: { ok: true, result: { url: 'https://example.test/live#o=lco_demo', title: '示例画布', key: `lc:${body.index + 1}` } } };
+        }
+        if (body.action === 'live_coach_remote_poll') {
+          return { json: { ok: true, result: remotePollReply } };
+        }
+        if (body.action === 'live_coach_remote_cmd') {
+          remoteCmds.push(body.cmd);
+          return { json: { ok: true, result: { ok: true, seq: remoteCmds.length, online: true } } };
         }
         return null;
       };
@@ -917,6 +938,63 @@ async function checkLiveTool(browser) {
       await page.waitForFunction(() => (window.__openedTools || []).length === 2);
       const reconnected = await page.evaluate(() => window.__openedTools[1]);
       assert.equal(reconnected.reload, true);
+
+      // Mobile pure-screen remote-only mode (no local Electron window opened!)
+      await page.evaluate(() => window.__emitToolWindow({ open: false, fullscreen: false, key: '' }));
+      await page.locator('#lc-mobile-btn').waitFor();
+      const openCntBeforeMobile = await page.evaluate(() => (window.__openedTools || []).length);
+      await page.click('#lc-mobile-btn');
+      await page.locator('#lc-pair-modal:not([hidden]) #lc-pair-code', { hasText: '482 917' }).waitFor();
+      assert.equal(await page.evaluate(() => (window.__openedTools || []).length), openCntBeforeMobile, 'Mobile mode must NOT open local Electron window');
+      await page.locator('.lc-live-bar .state', { hasText: '等待手机配对' }).waitFor();
+
+      // Simulate phone coming online with live snapshot -> auto-closes pairing modal & activates full remote deck
+      const mobileSnap = await page.evaluate(() => ({ ...window.__lastSnap, connected: true, unauthorized: false, standby: false, layout: 'portrait', view: 'roster', analyzing: false, autoMode: false }));
+      remotePollReply = { ok: true, online: true, age_sec: 0.4, mode: 'mobile', snapshot: mobileSnap };
+      await page.locator('.lc-live-bar .state', { hasText: '手机已连接' }).waitFor({ timeout: 4000 });
+      assert.equal(await page.locator('#lc-pair-modal').isHidden(), true, 'Pairing modal must auto-close once phone connects');
+
+      // Async late events from closing local Electron window must NOT wipe or overwrite mobile remote state
+      await page.evaluate(() => {
+        window.__emitToolWindow({ open: false, fullscreen: false, key: '' });
+        window.__emitToolState({ ...window.__lastSnap, layout: 'landscape', view: 'gap' });
+      });
+      assert.equal(await page.locator('.lc-live-bar .state', { hasText: '手机已连接' }).isVisible(), true);
+      // Mobile remote-only hides layout/guide/copy controls and blocks V/G/C keys
+      assert.equal(await page.locator('[data-lc-cmd="toggle_layout"]').count(), 0);
+      assert.equal(await page.locator('[data-lc-cmd="toggle_guide"]').count(), 0);
+      assert.equal(await page.locator('[data-lc-cmd="copy"]').count(), 0);
+      const beforeBlockedCount = remoteCmds.length;
+      await page.keyboard.press('v');
+      await page.keyboard.press('g');
+      await page.keyboard.press('c');
+      await page.waitForTimeout(80);
+      assert.equal(remoteCmds.length, beforeBlockedCount, 'V/G/C hotkeys must be blocked in mobile remote-only mode');
+
+      await page.keyboard.press('Space');
+      await page.waitForTimeout(150);
+      assert.ok(remoteCmds.some((c) => c && c.type === 'set_view' && c.view === 'gap'), 'Keyboard Space in mobile remote-only mode must forward set_view command');
+
+      // Queue reply copy button copies queue position + ETA + normal-unfriend notice
+      await page.evaluate(() => {
+        window.__copiedTexts = [];
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: { writeText: async (txt) => { window.__copiedTexts.push(txt); } },
+        });
+      });
+      await page.click('[data-lc-qtab="waiting"]');
+      await page.locator('[data-lc-copy-reply]').first().waitFor();
+      await page.locator('[data-lc-copy-reply]').nth(1).click();
+      await page.waitForFunction(() => (window.__copiedTexts || []).length >= 1);
+      const copiedReply = await page.evaluate(() => window.__copiedTexts[0]);
+      assert.match(copiedReply, /卡池信息已录入/);
+      assert.match(copiedReply, /删除好友是正常流程/);
+      assert.match(copiedReply, /分钟/);
+
+      // Exit remote-only mode round-trip cleanly restores landing view
+      await page.click('#lc-remote-exit');
+      await page.locator('#lc-mobile-btn').waitFor();
 
       assert.deepEqual(fixture.errors, []);
       await page.close();
