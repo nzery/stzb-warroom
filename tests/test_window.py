@@ -2481,7 +2481,7 @@ class PageServerTests(unittest.TestCase):
         seen = []
 
         def fake_json(path, token, body=None, timeout=15):
-            seen.append((path, token, body))
+            seen.append((path, token, body, timeout))
             if path == "/v1/client/live-coach/open":
                 return {
                     "ok": True,
@@ -2494,17 +2494,23 @@ class PageServerTests(unittest.TestCase):
                     "key": "lc:official",
                     "layout": "portrait",
                 }
-            if path == "/v1/client/live-coach/remote" and body is None:
-                return {"ok": True, "online": True, "age_sec": 0.5, "mode": "mobile", "snapshot": {"connected": True, "layout": "portrait"}}
+            if path.startswith("/v1/client/live-coach/remote") and body is None:
+                return {"ok": True, "online": True, "age_sec": 0.5, "mode": "mobile", "rev": 7, "state_seq": 2, "playback": {"connected": True, "layout": "portrait"}}
             if path == "/v1/client/live-coach/remote" and body is not None:
                 return {"ok": True, "seq": 3, "online": True}
+            if path == "/v1/client/live-coach/queue" and body is not None:
+                return {"rev": 8, "waiting_queue": [], "friend_queue": [], "history": [], "history_count": 0}
             raise AssertionError(f"unexpected {path}")
 
         self.app.server.json = fake_json
         with self.assertRaisesRegex(ValueError, "未开通"):
             self.window.act("live_coach_remote_poll", {"index": 0})
+        with self.assertRaisesRegex(ValueError, "未开通"):
+            self.window.act("live_coach_queue", {"index": 0, "body": {"action": "set_note", "id": "c1", "note": "a"}})
         with self.assertRaisesRegex(ValueError, "无效的操作指令"):
             self.window.act("live_coach_remote_cmd", {"index": 1, "cmd": "bad"})
+        with self.assertRaisesRegex(ValueError, "无效的队列操作"):
+            self.window.act("live_coach_queue", {"index": 1, "body": "bad"})
         with self.assertRaisesRegex(ValueError, "没有这个账号"):
             self.window.act("live_coach_remote_poll", {"index": "1"})
 
@@ -2514,13 +2520,19 @@ class PageServerTests(unittest.TestCase):
         self.assertEqual(mob["pair_url"], "https://stzb.nzery.dev/live?mobile=1")
         polled = self.window.act("live_coach_remote_poll", {"index": 1})
         self.assertTrue(polled["online"])
-        self.assertEqual(polled["snapshot"]["layout"], "portrait")
+        self.assertEqual(polled["playback"]["layout"], "portrait")
+        long_polled = self.window.act("live_coach_remote_poll", {"index": 1, "rev": 7, "state_seq": 2, "wait": 25, "history": False, "online": True})
+        self.assertEqual(long_polled["rev"], 7)
         sent = self.window.act("live_coach_remote_cmd", {"index": 1, "cmd": {"type": "next"}})
         self.assertEqual(sent["seq"], 3)
+        qres = self.window.act("live_coach_queue", {"index": 1, "body": {"action": "set_note", "id": "c1", "note": "抖音A"}})
+        self.assertEqual(qres["rev"], 8)
         self.assertEqual(seen, [
-            ("/v1/client/live-coach/open", tokens[1], {"mode": "mobile"}),
-            ("/v1/client/live-coach/remote", tokens[1], None),
-            ("/v1/client/live-coach/remote", tokens[1], {"cmd": {"type": "next"}}),
+            ("/v1/client/live-coach/open", tokens[1], {"mode": "mobile"}, 15),
+            ("/v1/client/live-coach/remote", tokens[1], None, 12),
+            ("/v1/client/live-coach/remote?rev=7&state_seq=2&wait=25&history=0&online=1", tokens[1], None, 37),
+            ("/v1/client/live-coach/remote", tokens[1], {"cmd": {"type": "next"}}, 10),
+            ("/v1/client/live-coach/queue", tokens[1], {"action": "set_note", "id": "c1", "note": "抖音A"}, 15),
         ])
 
     def test_logs_persist_rotate_and_reload_redacted(self):

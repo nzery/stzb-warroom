@@ -557,7 +557,11 @@ async function checkLiveTool(browser) {
       assert.equal(await page.locator('#nav-live-coach').isVisible(), false);
       const savedUi = {};
       const remoteCmds = [];
-      let remotePollReply = { ok: true, online: false, age_sec: null, mode: '', snapshot: null };
+      const remotePolls = [];
+      const queueOps = [];
+      let remotePollHistoryReply = null;
+      let queueReplyFn = null;
+      let remotePollReply = { ok: true, online: false, age_sec: null, mode: '', rev: 1, state_seq: 0, playback: null, cards: null };
       fixture.reply = (body) => {
         if (body.action === 'set_ui') {
           savedUi[body.key] = body.value;
@@ -605,11 +609,20 @@ async function checkLiveTool(browser) {
           return { json: { ok: true, result: { url: 'https://example.test/live#o=lco_demo', title: '示例画布', key: `lc:${body.index + 1}` } } };
         }
         if (body.action === 'live_coach_remote_poll') {
+          remotePolls.push(body);
+          if (body.history && remotePollHistoryReply) {
+            return { json: { ok: true, result: remotePollHistoryReply } };
+          }
           return { json: { ok: true, result: remotePollReply } };
         }
         if (body.action === 'live_coach_remote_cmd') {
           remoteCmds.push(body.cmd);
           return { json: { ok: true, result: { ok: true, seq: remoteCmds.length, online: true } } };
+        }
+        if (body.action === 'live_coach_queue') {
+          queueOps.push(body.body);
+          if (queueReplyFn) return { json: { ok: true, result: queueReplyFn(body.body) } };
+          return { json: { ok: true, result: { rev: 2, waiting_queue: [], friend_queue: [], history: [], history_count: 0 } } };
         }
         return null;
       };
@@ -776,18 +789,20 @@ async function checkLiveTool(browser) {
       assert.ok(Math.abs(waitListTop - friendsListTop) <= 2, `Queue list top jumped on tab switch: friends=${friendsListTop} wait=${waitListTop}`);
       // Waiting tab search + '/' shortcut stays on waiting tab + autoMode phase change must NOT tear down focused input!
       await page.evaluate(() => {
-        window.__emitToolState({ ...window.__lastSnap, autoMode: true, autoPhase: 'preview', autoRemainSec: 5 });
+        window.__emitToolState({ ...window.__lastSnap, autoMode: true, autoPhase: 'preview' });
       });
-      await page.locator('.lc-auto-badge', { hasText: '自动·展示 5s' }).waitFor();
+      await page.locator('.lc-auto-badge', { hasText: '自动·主五' }).waitFor();
+      assert.equal(await page.locator('.lc-auto-badge').innerText(), '自动·主五');
       await page.keyboard.press('/');
       await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'lc-wait-search');
       await page.evaluate(() => { window.__waitInpRef = document.getElementById('lc-wait-search'); });
       await page.fill('#lc-wait-search', '益州');
       await page.locator('#lc-wait-list', { hasText: '益州先锋' }).waitFor();
       await page.evaluate(() => {
-        window.__emitToolState({ ...window.__lastSnap, autoMode: true, autoPhase: 'pure', autoRemainSec: 9 });
+        window.__emitToolState({ ...window.__lastSnap, autoMode: true, autoPhase: 'gap_sim' });
       });
-      await page.locator('.lc-auto-badge', { hasText: '自动·截屏 9s' }).waitFor();
+      await page.locator('.lc-auto-badge', { hasText: '自动·补强主五' }).waitFor();
+      assert.equal(await page.locator('.lc-auto-badge').innerText(), '自动·补强主五');
       const sameWaitInp = await page.evaluate(() => document.getElementById('lc-wait-search') === window.__waitInpRef && document.activeElement === window.__waitInpRef);
       assert.equal(sameWaitInp, true, 'autoMode update must NOT replace or blur focused waiting search input');
 
@@ -878,10 +893,11 @@ async function checkLiveTool(browser) {
             { value: 'h1', label: '+曹操' }, { value: 's1', label: '+垒实' },
             { value: 'both', label: '+两者同时' }, { value: 'alt', label: '+替代方案' },
           ],
-          analyzing: true, autoMode: true, autoPhase: 'gap', autoRemainSec: 6,
+          analyzing: true, autoMode: true, autoPhase: 'gap',
         });
       });
-      await page.locator('.lc-auto-badge', { hasText: '自动·补强 6s' }).waitFor();
+      await page.locator('.lc-auto-badge', { hasText: '自动·补强' }).waitFor();
+      assert.equal(await page.locator('.lc-auto-badge').innerText(), '自动·补强');
       const barFit = await page.evaluate(() => {
         const bar = document.querySelector('.lc-live-bar')?.getBoundingClientRect();
         const sel = document.getElementById('lc-account-select')?.getBoundingClientRect();
@@ -902,9 +918,9 @@ async function checkLiveTool(browser) {
       await page.evaluate(() => window.__emitToolState({ ...window.__lastSnap, standby: true }));
       assert.equal(await page.locator('#lc-note-modal').isHidden(), true, 'standby state must auto-close open note modal');
       await page.evaluate(() => {
-        window.__emitToolState({ ...window.__lastSnap, analyzing: true, autoMode: true, autoPhase: 'gap', autoRemainSec: 6 });
+        window.__emitToolState({ ...window.__lastSnap, analyzing: true, autoMode: true, autoPhase: 'gap' });
       });
-      await page.locator('.lc-auto-badge', { hasText: '自动·补强 6s' }).waitFor();
+      await page.locator('.lc-auto-badge', { hasText: '自动·补强' }).waitFor();
       await page.keyboard.press('Space');
       await page.evaluate(() => {
         window.__emitToolState({ ...window.__lastSnap, view: 'gap', analyzing: false, autoMode: false });
@@ -940,6 +956,41 @@ async function checkLiveTool(browser) {
       assert.equal(reconnected.reload, true);
 
       // Mobile pure-screen remote-only mode (no local Electron window opened!)
+      const mobileServerCards = {
+        rev: 5,
+        active_id: 'c1',
+        waiting_queue: [
+          { id: 'c1', char_id: 'mc1', sender: '荆州太守', douyin_note: '老铁888', hero_count: 86, five_red_count: 14, opened_at: 1798111300 },
+          { id: 'c2', char_id: 'mc2', sender: '益州先锋', douyin_note: '率土小王', hero_count: 62, five_red_count: 6, opened_at: 1798111360 },
+        ],
+        friend_queue: [
+          { char_id: 'u9', sender: '江东少年', douyin_note: '小周', stage: 'card_sent', applied_at: 1798111200 },
+          { char_id: 'u10', sender: '西凉义士', douyin_note: '', stage: 'accepted', applied_at: 1798111240 },
+        ],
+        history: [],
+        history_count: 1,
+        history_omitted: true,
+        session: { daily_goal: 100, completed_count: 28, goal_reached: false },
+        friend_count: 74,
+      };
+      remotePollReply = { ok: true, online: false, age_sec: null, mode: '', rev: 5, state_seq: 0, playback: null, cards: mobileServerCards };
+      remotePollHistoryReply = {
+        ok: true, online: true, age_sec: 0.4, mode: 'mobile', rev: 5, state_seq: 1,
+        playback: null,
+        cards: {
+          ...mobileServerCards,
+          history_omitted: false,
+          history: [{ id: 'h1', char_id: 'hc1', sender: '凉州历史哥', douyin_note: '老凉', hero_count: 70, five_red_count: 8, status: 'done', completed_at: 1798110000 }],
+        },
+      };
+      queueReplyFn = (qbody) => {
+        if (qbody.action === 'set_note') {
+          const item = mobileServerCards.friend_queue.find((x) => x.char_id === qbody.char_id);
+          if (item) item.douyin_note = qbody.note;
+          mobileServerCards.rev += 1;
+        }
+        return { ...mobileServerCards };
+      };
       await page.evaluate(() => window.__emitToolWindow({ open: false, fullscreen: false, key: '' }));
       await page.locator('#lc-mobile-btn').waitFor();
       const openCntBeforeMobile = await page.evaluate(() => (window.__openedTools || []).length);
@@ -947,12 +998,69 @@ async function checkLiveTool(browser) {
       await page.locator('#lc-pair-modal:not([hidden]) #lc-pair-code', { hasText: '482 917' }).waitFor();
       assert.equal(await page.evaluate(() => (window.__openedTools || []).length), openCntBeforeMobile, 'Mobile mode must NOT open local Electron window');
       await page.locator('.lc-live-bar .state', { hasText: '等待手机配对' }).waitFor();
+      // Even while phone is OFFLINE, right-hand queue rail is live from authoritative server cards and edits go straight to live_coach_queue!
+      await page.click('#lc-pair-close');
+      await page.locator('#lc-friend-list', { hasText: '江东少年' }).waitFor();
+      await page.locator('#lc-friend-search').waitFor();
+      // Waiting tab in offline mode hides '上屏' (canvas offline) and sends exact server action names promote_card / skip_card
+      await page.click('[data-lc-qtab="waiting"]');
+      await page.locator('#lc-wait-list', { hasText: '益州先锋' }).waitFor();
+      assert.equal(await page.locator('#lc-wait-list [data-lc-cmd="select_card"]').count(), 0, 'Offline queue must hide select_card button');
+      const beforePromOps = queueOps.length;
+      await page.locator('#lc-wait-list [data-lc-cmd="promote_card"]').first().click();
+      await page.waitForFunction(() => true);
+      await page.waitForTimeout(80);
+      assert.equal(queueOps[beforePromOps]?.action, 'promote_card', 'promote_card must send exact server action name');
+      const beforeSkipOps = queueOps.length;
+      await page.locator('#lc-wait-list [data-lc-cmd="skip_card"]').first().click();
+      await page.waitForTimeout(80);
+      assert.equal(queueOps[beforeSkipOps]?.action, 'skip_card', 'skip_card must send exact server action name');
+      await page.click('[data-lc-qtab="friends"]');
+      const beforeQueueOps = queueOps.length;
+      await page.locator('#lc-friend-list [data-lc-note-edit]').first().click();
+      await page.locator('#lc-note-modal:not([hidden]) #lc-note-input').waitFor();
+      await page.fill('#lc-note-input', '离线直改');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.querySelector('#lc-friend-list')?.innerText.includes('离线直改'));
+      assert.equal(queueOps.length, beforeQueueOps + 1, 'Queue note edit must go directly to live_coach_queue');
+      assert.equal(queueOps[queueOps.length - 1].action, 'set_note');
+      assert.equal(queueOps[queueOps.length - 1].note, '离线直改');
+      assert.ok(remotePolls.some((p) => p.wait === 25), 'Desktop event loop must issue 25s long-poll');
 
-      // Simulate phone coming online with live snapshot -> auto-closes pairing modal & activates full remote deck
-      const mobileSnap = await page.evaluate(() => ({ ...window.__lastSnap, connected: true, unauthorized: false, standby: false, layout: 'portrait', view: 'roster', analyzing: false, autoMode: false }));
-      remotePollReply = { ok: true, online: true, age_sec: 0.4, mode: 'mobile', snapshot: mobileSnap };
+      // B3 regression guard: navigating away to another page & returning MUST resume event loop cleanly (no dead loop!)
+      await page.click('[data-page="overview"]');
+      await page.locator('#page-overview.active').waitFor();
+      const pollCountBeforeReturn = remotePolls.length;
+      await page.click('#nav-live-coach');
+      await page.locator('#page-live_coach.active').waitFor();
+      await page.waitForTimeout(150);
+      assert.ok(remotePolls.length > pollCountBeforeReturn, 'Returning to live_coach page must restart event loop without deadlock');
+
+      // Simulate phone coming online with SLIM playback snapshot (no embedded queues!) -> merges cleanly with serverCards
+      const slimMobilePlayback = {
+        connected: true, unauthorized: false, standby: false, gateMessage: '',
+        official: false, allowCopy: true, hideBar: true, pureMode: false, showGuide: false, cutoffActive: false,
+        layout: 'portrait', view: 'roster', top: 5, wander: false, maskName: false, confirmedDone: false,
+        viewingHistory: false, analyzing: false, loading: false, advancing: false, autoMode: false, autoPhase: 'idle',
+        selectedCardId: 'c1', currentId: 'c1', currentTeamCount: 5, currentSumRatio: 6.42, currentAvgRatio: 1.28,
+        tryTarget: '', tryOptions: [],
+      };
+      remotePollReply = { ok: true, online: true, age_sec: 0.4, mode: 'mobile', rev: mobileServerCards.rev, state_seq: 1, playback: slimMobilePlayback };
+      remotePollHistoryReply.playback = slimMobilePlayback;
       await page.locator('.lc-live-bar .state', { hasText: '手机已连接' }).waitFor({ timeout: 4000 });
       assert.equal(await page.locator('#lc-pair-modal').isHidden(), true, 'Pairing modal must auto-close once phone connects');
+      await page.locator('.lc-remote-card .lc-now-name', { hasText: '荆州太守' }).waitFor();
+
+      // Switching to History tab triggers on-demand history=1 fetch & requeue_card sends exact action + include_history:true
+      await page.click('[data-lc-qtab="history"]');
+      await page.locator('#lc-wait-list', { hasText: '凉州历史哥' }).waitFor({ timeout: 4000 });
+      assert.ok(remotePolls.some((p) => Boolean(p.history)), 'History tab must trigger on-demand history=1 fetch');
+      const beforeReqOps = queueOps.length;
+      await page.locator('#lc-wait-list [data-lc-cmd="requeue_card"]').first().click();
+      await page.waitForTimeout(80);
+      assert.equal(queueOps[beforeReqOps]?.action, 'requeue_card', 'requeue_card must send exact server action name');
+      assert.equal(queueOps[beforeReqOps]?.include_history, true, 'History tab queue write must request include_history: true');
+      await page.click('[data-lc-qtab="friends"]');
 
       // Async late events from closing local Electron window must NOT wipe or overwrite mobile remote state
       await page.evaluate(() => {

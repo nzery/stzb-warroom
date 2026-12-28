@@ -1430,12 +1430,28 @@ class App:
                 out["mobile_url"] = mobile_url
         return out
 
-    def live_coach_remote_poll(self, index):
-        """Poll latest remote canvas snapshot & online state for remote-only mode."""
+    def live_coach_remote_poll(self, index, *, rev=None, state_seq=None, wait=None, history=None, online=None):
+        """Poll or long-poll (up to 25s) latest canvas playback state & authoritative queues."""
         token = self._live_coach_token(index)
+        params = {}
+        eff_wait = 0
+        if isinstance(rev, int) and not isinstance(rev, bool):
+            params["rev"] = str(rev)
+        if isinstance(state_seq, int) and not isinstance(state_seq, bool):
+            params["state_seq"] = str(state_seq)
+        if isinstance(wait, int) and not isinstance(wait, bool):
+            eff_wait = max(0, min(25, wait))
+            params["wait"] = str(eff_wait)
+        if history is not None:
+            params["history"] = "1" if history else "0"
+        if online is not None:
+            params["online"] = "1" if online else "0"
+        path = "/v1/client/live-coach/remote"
+        if params:
+            path = f"{path}?{urlencode(params)}"
         started = time.monotonic()
         try:
-            value = self.server.json("/v1/client/live-coach/remote", token, timeout=10)
+            value = self.server.json(path, token, timeout=max(12, eff_wait + 12))
         except HTTPError as exc:
             if exc.code >= 500:
                 self._log_request_error("同步远程工作台", exc, started)
@@ -1444,6 +1460,32 @@ class App:
             raise ValueError(server_error(exc)) from None
         except OSError as exc:
             self._log_request_error("同步远程工作台", exc, started)
+            raise ValueError(connection_message(exc)) from None
+        if not isinstance(value, dict):
+            raise ValueError("服务返回异常，请稍后再试")
+        return value
+
+    def live_coach_queue(self, index, body):
+        """Direct queue mutation on server (note/promote/skip/requeue/remove_friend/goal/reset/delete_card)."""
+        if not isinstance(body, dict) or not isinstance(body.get("action"), str) or not body["action"].strip():
+            raise ValueError("无效的队列操作")
+        token = self._live_coach_token(index)
+        started = time.monotonic()
+        try:
+            value = self.server.json(
+                "/v1/client/live-coach/queue",
+                token,
+                body=body,
+                timeout=15,
+            )
+        except HTTPError as exc:
+            if exc.code >= 500:
+                self._log_request_error("更新工作台队列", exc, started)
+            if exc.code == 404:
+                raise ValueError("当前账号未开通该功能") from None
+            raise ValueError(server_error(exc)) from None
+        except OSError as exc:
+            self._log_request_error("更新工作台队列", exc, started)
             raise ValueError(connection_message(exc)) from None
         if not isinstance(value, dict):
             raise ValueError("服务返回异常，请稍后再试")

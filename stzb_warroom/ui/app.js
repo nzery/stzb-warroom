@@ -161,6 +161,9 @@ const S = {
     winOpen: false, winFull: false, winKey: '', displays: 1, remote: null,
     remoteOnly: false, remoteOnline: false, remoteAge: null, remotePollTimer: null,
     remotePollInFlight: false, remoteLastToastSeq: 0, remoteGen: 0,
+    remoteRev: -1, remoteStateSeq: -1, remoteEventAbort: null, remoteSleepResolve: null,
+    serverCards: null, serverHistory: [], serverHistoryCount: 0, serverHistoryLoadedRev: -1,
+    playback: null,
     pairCode: '', pairUrl: '', pairExpiresAt: 0,
     pairLoading: false, pairTimer: null,
     queueTab: 'friends', showPendingFriends: false, friendFilter: '', waitFilter: '', historyFilter: '',
@@ -189,11 +192,12 @@ const gameNow = () => Date.now() / 1000 + S.clock;
 
 // /api/action is the window's local connection. A lost reply does not establish
 // that a write failed, so never automatically repeat it or declare success.
-async function act(action, extra = {}, { quiet = false } = {}) {
+async function act(action, extra = {}, { quiet = false, signal = undefined } = {}) {
   let message = '窗口暂时连不上本机程序，请等连接恢复后确认操作结果。';
   try {
     const response = await fetch('/api/action', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ...extra }),
+      ...(signal ? { signal } : {}),
     });
     const value = await response.json().catch(() => null);
     if (!response.ok || value?.ok !== true) {
@@ -203,11 +207,12 @@ async function act(action, extra = {}, { quiet = false } = {}) {
       throw new Error(message);
     }
     return value.result;
-  } catch {
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err;
     if (!quiet) toast(message, true);
     throw new Error(message);
   } finally {
-    schedule();
+    if (!signal?.aborted) schedule();
   }
 }
 
@@ -3359,10 +3364,31 @@ function lcUpdateBookingPreview() {
 
 function lcStopRemotePoll() {
   const st = S.liveCoach;
+  st.remoteGen += 1;
   if (st.remotePollTimer) {
-    clearInterval(st.remotePollTimer);
+    clearTimeout(st.remotePollTimer);
     st.remotePollTimer = null;
   }
+  if (st.remoteSleepResolve) {
+    const fn = st.remoteSleepResolve;
+    st.remoteSleepResolve = null;
+    try { fn(); } catch { /* ignore */ }
+  }
+  if (st.remoteEventAbort) {
+    try { st.remoteEventAbort.abort(); } catch { /* ignore */ }
+    st.remoteEventAbort = null;
+  }
+}
+
+function lcSleepInterruptible(st, ms) {
+  return new Promise((resolve) => {
+    st.remoteSleepResolve = resolve;
+    st.remotePollTimer = setTimeout(() => {
+      st.remotePollTimer = null;
+      if (st.remoteSleepResolve === resolve) st.remoteSleepResolve = null;
+      resolve();
+    }, ms);
+  });
 }
 
 function lcUpdatePairModalDom() {
@@ -3442,56 +3468,269 @@ function lcOpenPairModal(index, { forceRefresh = false } = {}) {
   }
 }
 
-async function lcPollRemoteNow() {
+function lcFmtClock(ts) {
+  const n = Number(ts) || 0;
+  if (!n) return '';
+  const d = new Date(n * 1000);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function lcFmtWaitAge(ts) {
+  const n = Number(ts) || 0;
+  if (!n) return '';
+  const diff = Math.max(0, Math.floor(Date.now() / 1000 - n));
+  if (diff < 60) return '刚刚';
+  if (diff < 3600) return `${Math.floor(diff / 60)}分钟`;
+  return `${Math.floor(diff / 3600)}小时`;
+}
+
+function lcBuildMergedRemote(st) {
+  const pb = st.playback && typeof st.playback === 'object' ? st.playback : null;
+  const sc = st.serverCards && typeof st.serverCards === 'object' ? st.serverCards : null;
+  if (!pb && !sc) return null;
+  // Backward compatibility: if backend/test returned legacy full snapshot with embedded queues and no serverCards
+  if (pb && !sc && Array.isArray(pb.waitingQueue)) return pb;
+
+  // Strictly respect canvas playback currentId/selectedCardId when online; never fabricate a current card on empty screen
+  const activeId = pb ? (pb.currentId || pb.selectedCardId || null) : null;
+  const rawWait = sc && Array.isArray(sc.waiting_queue) ? sc.waiting_queue : (pb && Array.isArray(pb.waitingQueue) ? pb.waitingQueue : null);
+  const rawFriends = sc && Array.isArray(sc.friend_queue) ? sc.friend_queue : (pb && Array.isArray(pb.friendQueue) ? pb.friendQueue : null);
+  const rawHist = sc
+    ? (st.serverHistoryLoadedRev >= 0 ? st.serverHistory : (Array.isArray(sc.history) && !sc.history_omitted ? sc.history : []))
+    : (pb && Array.isArray(pb.history) ? pb.history : []);
+
+  const waitingQueue = Array.isArray(rawWait)
+    ? rawWait.map((item, idx) => (item.rank !== undefined && item.name !== undefined ? { ...item, active: item.id === activeId } : {
+      id: item.id,
+      char_id: item.char_id || '',
+      rank: idx + 1,
+      name: item.sender || `配将卡 ${item.id}`,
+      douyin: item.douyin_note || '',
+      hero_count: Number(item.hero_count) || 0,
+      five_red_count: Number(item.five_red_count) || 0,
+      time: lcFmtClock(item.applied_at || item.first_opened_at || item.opened_at),
+      applied_at: Number(item.applied_at) || 0,
+      active: item.id === activeId,
+    }))
+    : [];
+  const friendQueue = Array.isArray(rawFriends)
+    ? rawFriends.map((item, idx) => (item.rank !== undefined && item.name !== undefined ? item : {
+      char_id: item.char_id || '',
+      rank: idx + 1,
+      name: item.sender || `主公 #${String(idx + 1).padStart(2, '0')}`,
+      douyin: item.douyin_note || '',
+      stage: item.stage || 'pending',
+      time: lcFmtClock(item.applied_at),
+      age: lcFmtWaitAge(item.applied_at),
+    }))
+    : [];
+  const history = Array.isArray(rawHist)
+    ? rawHist.map((item) => (item.name !== undefined && item.sender === undefined ? { ...item, active: item.id === activeId } : {
+      id: item.id,
+      char_id: item.char_id || '',
+      name: item.sender || `配将卡 ${item.id}`,
+      douyin: item.douyin_note || '',
+      hero_count: Number(item.hero_count) || 0,
+      five_red_count: Number(item.five_red_count) || 0,
+      status: item.status || 'done',
+      time: lcFmtClock(item.completed_at || item.opened_at),
+      active: item.id === activeId,
+    }))
+    : [];
+
+  let current = pb && pb.current ? { ...pb.current } : null;
+  if (!current && pb && activeId && !pb.unauthorized && !pb.standby) {
+    const rawPool = [...(sc?.waiting_queue || []), ...(st.serverHistory || [])];
+    const match = rawPool.find((x) => x && x.id === activeId);
+    if (match) {
+      current = {
+        id: match.id,
+        char_id: match.char_id || '',
+        name: match.sender || `配将卡 ${match.id}`,
+        douyin: match.douyin_note || '',
+        hero_count: Number(match.hero_count) || 0,
+        five_red_count: Number(match.five_red_count) || 0,
+        season_label: match.season_label || '',
+        sum_ratio: typeof pb.currentSumRatio === 'number' ? pb.currentSumRatio : null,
+        avg_ratio: typeof pb.currentAvgRatio === 'number' ? pb.currentAvgRatio : null,
+        team_count: Number(pb.currentTeamCount) || 0,
+        is_history: Boolean(pb.viewingHistory),
+      };
+    }
+  } else if (current && sc) {
+    // Sync latest edited douyin note from authoritative serverCards into active current header
+    const rawPool = [...(sc.waiting_queue || []), ...(st.serverHistory || [])];
+    const match = rawPool.find((x) => x && x.id === current.id);
+    if (match && typeof match.douyin_note === 'string') {
+      current.douyin = match.douyin_note;
+    }
+  }
+
+  const histCount = sc && typeof sc.history_count === 'number'
+    ? sc.history_count
+    : Math.max(st.serverHistoryCount || 0, history.length);
+
+  if (!pb) {
+    // Phone/canvas offline, but server authoritative queues are live and editable!
+    return {
+      connected: false,
+      unauthorized: false,
+      standby: false,
+      canvasOffline: true,
+      session: (sc && sc.session) || { daily_goal: 100, completed_count: 0 },
+      friendCount: sc && typeof sc.friend_count === 'number' ? sc.friend_count : null,
+      waitingQueue,
+      friendQueue,
+      history,
+      historyCount: histCount,
+      current: null,
+    };
+  }
+  return {
+    ...pb,
+    canvasOffline: false,
+    session: (sc && sc.session) || pb.session || { daily_goal: 100, completed_count: 0 },
+    friendCount: sc && typeof sc.friend_count === 'number' ? sc.friend_count : (pb.friendCount ?? null),
+    current,
+    waitingQueue,
+    friendQueue,
+    history,
+    historyCount: histCount,
+  };
+}
+
+function lcApplyServerCards(st, cards) {
+  if (!cards || typeof cards !== 'object') return;
+  st.serverCards = cards;
+  if (typeof cards.rev === 'number') st.remoteRev = cards.rev;
+  if (typeof cards.history_count === 'number') st.serverHistoryCount = cards.history_count;
+  if (!cards.history_omitted && Array.isArray(cards.history)) {
+    st.serverHistory = cards.history;
+    st.serverHistoryLoadedRev = st.remoteRev;
+  }
+  st.remote = lcBuildMergedRemote(st);
+}
+
+async function lcEnsureHistoryLoaded() {
   const st = S.liveCoach;
-  if (!st.remoteOnly || S.page !== 'live_coach' || st.remotePollInFlight) return;
-  if (!Number.isInteger(st.index)) return;
+  if (!st.remoteOnly || !Number.isInteger(st.index)) return;
+  if (st.serverHistoryLoadedRev === st.remoteRev && st.remoteRev >= 0) return;
   const reqIdx = st.index;
   const gen = st.remoteGen;
-  st.remotePollInFlight = true;
   try {
-    const res = await act('live_coach_remote_poll', { index: reqIdx }, { quiet: true });
-    if (gen !== st.remoteGen || !st.remoteOnly || st.index !== reqIdx || !res || typeof res !== 'object') return;
-    const prevOnline = st.remoteOnline;
-    st.remoteOnline = Boolean(res.online);
-    st.remoteAge = typeof res.age_sec === 'number' ? res.age_sec : null;
-    if (res.snapshot && typeof res.snapshot === 'object') {
-      st.remote = res.snapshot;
-      if (res.snapshot.layout === 'portrait' || res.snapshot.layout === 'classic43' || res.snapshot.layout === 'landscape') {
-        st.layout = res.snapshot.layout;
-        store.set('coachLayout', res.snapshot.layout);
+    const res = await act('live_coach_remote_poll', { index: reqIdx, rev: -1, wait: 0, history: 1 }, { quiet: true });
+    if (gen !== st.remoteGen || !st.remoteOnly || st.index !== reqIdx || !res) return;
+    if (res.cards) {
+      lcApplyServerCards(st, res.cards);
+      st.key = '';
+      if (S.page === 'live_coach') renderLiveCoach(S.data);
+    }
+  } catch { /* ignore transient error */ }
+}
+
+async function lcRunRemoteEventLoop(gen) {
+  const st = S.liveCoach;
+  let backoffMs = 1000;
+  while (st.remoteOnly && S.page === 'live_coach' && gen === st.remoteGen && Number.isInteger(st.index)) {
+    const reqIdx = st.index;
+    const t0 = Date.now();
+    const isFirst = st.remoteRev < 0 && st.remoteStateSeq < 0;
+    const wantWait = isFirst ? 0 : 25;
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    st.remoteEventAbort = ctrl;
+    try {
+      const payload = {
+        index: reqIdx,
+        rev: st.remoteRev,
+        state_seq: st.remoteStateSeq,
+        wait: wantWait,
+        history: 0,
+      };
+      if (!isFirst) payload.online = st.remoteOnline ? 1 : 0;
+      const res = await act(
+        'live_coach_remote_poll',
+        payload,
+        { quiet: true, signal: ctrl ? ctrl.signal : undefined },
+      );
+      if (st.remoteEventAbort === ctrl) st.remoteEventAbort = null;
+      if (gen !== st.remoteGen || !st.remoteOnly || S.page !== 'live_coach' || st.index !== reqIdx) break;
+      if (!res || typeof res !== 'object') {
+        await lcSleepInterruptible(st, 1000);
+        continue;
       }
-      const tSeq = Number(res.snapshot.lastToastSeq) || 0;
-      const tTxt = String(res.snapshot.lastToastText || '').trim();
-      if (tSeq > st.remoteLastToastSeq) {
-        if (st.remoteLastToastSeq > 0 && tTxt) toast(tTxt);
-        st.remoteLastToastSeq = tSeq;
+      backoffMs = 1000;
+      let changed = false;
+      const prevOnline = st.remoteOnline;
+      const nextOnline = Boolean(res.online);
+      if (nextOnline !== prevOnline) changed = true;
+      st.remoteOnline = nextOnline;
+      st.remoteAge = typeof res.age_sec === 'number' ? res.age_sec : null;
+      if (typeof res.state_seq === 'number' && res.state_seq !== st.remoteStateSeq) {
+        st.remoteStateSeq = res.state_seq;
+        changed = true;
       }
-    } else if (!st.remoteOnline) {
-      st.remote = null;
+      const prevRev = st.remoteRev;
+      if (typeof res.rev === 'number' && res.rev !== prevRev) {
+        changed = true;
+      }
+      if (res.cards && typeof res.cards === 'object') {
+        if (typeof res.cards.rev === 'number' && res.cards.rev !== prevRev) changed = true;
+        lcApplyServerCards(st, res.cards);
+      }
+      const pb = (res.playback && typeof res.playback === 'object')
+        ? res.playback
+        : (res.snapshot && typeof res.snapshot === 'object' ? res.snapshot : null);
+      if (pb) {
+        st.playback = pb;
+        if (pb.layout === 'portrait' || pb.layout === 'classic43' || pb.layout === 'landscape') {
+          st.layout = pb.layout;
+          store.set('coachLayout', pb.layout);
+        }
+        const tSeq = Number(pb.lastToastSeq) || 0;
+        const tTxt = String(pb.lastToastText || '').trim();
+        if (tSeq > st.remoteLastToastSeq) {
+          if (st.remoteLastToastSeq > 0 && tTxt) toast(tTxt);
+          st.remoteLastToastSeq = tSeq;
+        }
+      } else if (!st.remoteOnline) {
+        st.playback = null;
+      }
+      st.remote = lcBuildMergedRemote(st);
+      if (!prevOnline && st.remoteOnline) {
+        toast('手机纯屏画布已连接，可在本页直接遥控');
+        lcClosePairModal();
+      }
+      lcUpdatePairModalDom();
+      if (S.page === 'live_coach') renderLiveCoach(S.data);
+      if (st.queueTab === 'history' && st.serverHistoryLoadedRev !== st.remoteRev && st.remoteRev >= 0) {
+        lcEnsureHistoryLoaded();
+      }
+      // Guard against tight spin if mock/legacy server replies immediately with no delta
+      const elapsed = Date.now() - t0;
+      if (!isFirst && !changed && elapsed < 250) {
+        await lcSleepInterruptible(st, 600);
+      }
+    } catch (err) {
+      if (st.remoteEventAbort === ctrl) st.remoteEventAbort = null;
+      if (err?.name === 'AbortError' || gen !== st.remoteGen) break;
+      const msg = String(err?.message || '');
+      if (gen === st.remoteGen && st.remoteOnly && (msg.includes('未开通') || msg.includes('无权限') || msg.includes('不存在'))) {
+        lcExitRemoteOnly();
+        toast(msg || '当前账号暂无法使用手机遥控');
+        break;
+      }
+      await lcSleepInterruptible(st, backoffMs);
+      backoffMs = Math.min(8000, backoffMs * 2);
     }
-    if (!prevOnline && st.remoteOnline) {
-      toast('手机纯屏画布已连接，可在本页直接遥控');
-      lcClosePairModal();
-    }
-    lcUpdatePairModalDom();
-    if (S.page === 'live_coach') renderLiveCoach(S.data);
-  } catch (err) {
-    const msg = String(err?.message || '');
-    if (gen === st.remoteGen && st.remoteOnly && (msg.includes('未开通') || msg.includes('无权限') || msg.includes('不存在'))) {
-      lcExitRemoteOnly();
-      toast(msg || '当前账号暂无法使用手机遥控');
-    }
-  } finally {
-    st.remotePollInFlight = false;
   }
 }
 
 function lcStartRemotePoll() {
   lcStopRemotePoll();
-  if (!S.liveCoach.remoteOnly || S.page !== 'live_coach') return;
-  lcPollRemoteNow();
-  S.liveCoach.remotePollTimer = setInterval(lcPollRemoteNow, 1200);
+  const st = S.liveCoach;
+  if (!st.remoteOnly || S.page !== 'live_coach') return;
+  const gen = st.remoteGen;
+  lcRunRemoteEventLoop(gen);
 }
 
 function lcExitRemoteOnly() {
@@ -3501,6 +3740,13 @@ function lcExitRemoteOnly() {
   st.remoteOnline = false;
   st.remoteAge = null;
   st.remote = null;
+  st.playback = null;
+  st.serverCards = null;
+  st.serverHistory = [];
+  st.serverHistoryCount = 0;
+  st.serverHistoryLoadedRev = -1;
+  st.remoteRev = -1;
+  st.remoteStateSeq = -1;
   st.remoteLastToastSeq = 0;
   st.pairCode = '';
   st.pairUrl = '';
@@ -3530,13 +3776,59 @@ $('lc-pair-copy')?.addEventListener('click', async () => {
   }
 });
 
+function lcDirectQueuePayload(cmd, st) {
+  if (!cmd || typeof cmd !== 'object') return null;
+  const t = cmd.type;
+  const wantHist = st.queueTab === 'history';
+  const withHist = (obj) => (wantHist ? { ...obj, include_history: true } : obj);
+  if (t === 'set_note') {
+    const out = { action: 'set_note', note: String(cmd.note || '') };
+    if (cmd.id) out.id = String(cmd.id);
+    if (cmd.char_id) out.char_id = String(cmd.char_id);
+    return withHist(out);
+  }
+  if (t === 'promote_card' && cmd.id) return withHist({ action: 'promote_card', id: String(cmd.id) });
+  if (t === 'skip_card' && cmd.id) return withHist({ action: 'skip_card', id: String(cmd.id) });
+  if (t === 'requeue_card' && cmd.id) return withHist({ action: 'requeue_card', id: String(cmd.id) });
+  if (t === 'complete_card' && cmd.id) return withHist({ action: 'complete', id: String(cmd.id) });
+  if (t === 'remove_friend' && cmd.char_id) return withHist({ action: 'remove_friend', char_id: String(cmd.char_id) });
+  if (t === 'delete_card' && cmd.id) return withHist({ action: 'delete_card', id: String(cmd.id) });
+  if (t === 'clear_all') return withHist({ action: 'delete_card', id: 'all' });
+  if (t === 'reset_session') return withHist({ action: 'reset_session', clear_queues: true, clear_history: false });
+  if (t === 'goal_delta') {
+    const curGoal = Number(st.remote?.session?.daily_goal || st.data?.daily_goal) || 100;
+    const minG = st.data?.official ? 10 : 20;
+    const maxG = st.data?.official ? 300 : 100;
+    const nextGoal = Math.max(minG, Math.min(maxG, curGoal + (Number(cmd.delta) || 0)));
+    return { action: 'set_goal', goal: nextGoal };
+  }
+  return null;
+}
+
 function lcSendCmd(cmd) {
   const st = S.liveCoach;
   if (st.remoteOnly) {
     if (!Number.isInteger(st.index)) return;
-    act('live_coach_remote_cmd', { index: st.index, cmd }, { quiet: true })
-      .then(() => { setTimeout(lcPollRemoteNow, 280); })
-      .catch(() => {});
+    const qBody = lcDirectQueuePayload(cmd, st);
+    if (qBody) {
+      // Queue mutations go directly to authoritative server CoachStore (works even if phone canvas is offline!)
+      act('live_coach_queue', { index: st.index, body: qBody })
+        .then((res) => {
+          const cards = res && res.cards ? res.cards : (res && res.waiting_queue ? res : null);
+          if (cards) {
+            if (cards.history_omitted) st.serverHistoryLoadedRev = -1;
+            lcApplyServerCards(st, cards);
+            st.key = '';
+            if (S.page === 'live_coach') renderLiveCoach(S.data);
+            if (st.queueTab === 'history' && st.serverHistoryLoadedRev !== st.remoteRev) {
+              lcEnsureHistoryLoaded();
+            }
+          }
+        })
+        .catch(() => {});
+      return;
+    }
+    act('live_coach_remote_cmd', { index: st.index, cmd }, { quiet: true }).catch(() => {});
     return;
   }
   if (!window.warroomWindow?.toolCmd) return;
@@ -3821,7 +4113,7 @@ function lcRenderWaitRows(waitList, st) {
           <div class="lc-qitem-btns">
             <button type="button" class="btn ghost lc-copy-btn${sent ? ' is-sent' : ''}" data-lc-copy-reply="${esc(item.id)}" title="复制排队与删好友说明，直接粘贴回复游戏内聊天">${sent ? '已通知' : '复制通知'}</button>
             ${lcNoteBtnHtml({ id: item.id, charId: item.char_id || '', name: item.name, note: item.douyin || '' })}
-            ${!item.active ? `<button type="button" class="btn ghost" data-lc-cmd="select_card" data-lc-id="${esc(item.id)}">上屏</button>` : ''}
+            ${!item.active && !st.remote?.canvasOffline ? `<button type="button" class="btn ghost" data-lc-cmd="select_card" data-lc-id="${esc(item.id)}">上屏</button>` : ''}
             ${rank > 1 ? `<button type="button" class="btn ghost" data-lc-cmd="promote_card" data-lc-id="${esc(item.id)}">置顶</button>` : ''}
             <button type="button" class="btn ghost" data-lc-cmd="skip_card" data-lc-id="${esc(item.id)}">跳过</button>
           </div>
@@ -3855,7 +4147,7 @@ function lcRenderHistoryRows(histList, st) {
           <div class="lc-qitem-meta">${item.hero_count} 将 · ${item.five_red_count} 满红${item.time ? ` · ${esc(item.time)}` : ''}</div>
           <div class="lc-qitem-btns">
             ${lcNoteBtnHtml({ id: item.id, charId: item.char_id || '', name: item.name, note: item.douyin || '' })}
-            <button type="button" class="btn ghost" data-lc-cmd="select_history" data-lc-id="${esc(item.id)}">回看</button>
+            ${!st.remote?.canvasOffline ? `<button type="button" class="btn ghost" data-lc-cmd="select_history" data-lc-id="${esc(item.id)}">回看</button>` : ''}
             <button type="button" class="btn ghost" data-lc-cmd="requeue_card" data-lc-id="${esc(item.id)}">重入队</button>
             <button type="button" class="btn ghost" data-lc-cmd="delete_card" data-lc-id="${esc(item.id)}">删除</button>
           </div>
@@ -3925,30 +4217,19 @@ function lcRenderFriendRows(friendList, st) {
 
 function lcRenderRemoteDeck(st) {
   const r = st.remote;
-  if (!r || r.unauthorized || r.standby) {
-    const tagTxt = !r ? '连接画布中…' : (r.standby ? '未到开播时段' : '状态已失效');
-    const tagCls = !r ? 'tag' : 'tag warn';
-    const msgTxt = !r
+  if (!r || r.unauthorized || r.standby || r.canvasOffline) {
+    const offlineWithQueues = Boolean(r && r.canvasOffline);
+    const tagTxt = (!r || offlineWithQueues) ? '连接画布中…' : (r.standby ? '未到开播时段' : '状态已失效');
+    const tagCls = (!r || offlineWithQueues) ? 'tag' : 'tag warn';
+    const msgTxt = (!r || offlineWithQueues)
       ? (st.remoteOnly
-        ? '手机画布尚未连线。请点右上角「手机配对码」，在手机桌面纯屏画布输入 6 位数字即可自动接管。'
+        ? '手机画布尚未连线（右侧队列已实时同步，可直接改备注或复制通知）。点下方按钮获取 6 位配对码即可连上手机遥控。'
         : '正在同步画布状态，稍候即可在主屏直接完成全部操作。')
       : (r.gateMessage || (r.standby ? '当前不在直播时段，到时间后画布将自动切入。' : '当前状态已失效，请重新连接画布。'));
-    const waitActionHtml = !r && st.remoteOnly
+    const waitActionHtml = (!r || offlineWithQueues) && st.remoteOnly
       ? '<div class="lc-reconnect-bar"><button type="button" class="btn primary" id="lc-pair-open-inline">查看 6 位手机配对码</button></div>'
       : (r && r.unauthorized ? `<div class="lc-reconnect-bar"><button type="button" class="btn primary" id="lc-reconnect-btn"${st.opening ? ' disabled' : ''}>${st.opening ? '<span class="spin"></span>正在重连…' : `<i>${icon('refresh')}</i>重新连接画布`}</button></div>` : '');
-    return `
-      <div class="lc-workspace">
-        <div class="card lc-remote-card">
-          <div class="card-head">
-            <h3><i>${icon('sliders')}</i>${st.remoteOnly ? '手机纯屏遥控台' : '主屏遥控台'}</h3>
-            <span class="${tagCls}">${!r && st.remoteOnly ? '等待手机配对' : tagTxt}</span>
-          </div>
-          <div class="banner ${!r ? 'info' : 'warn'} lc-msg">
-            <i>${icon(!r ? 'info' : 'alert')}</i>
-            <div class="text">${esc(msgTxt)}</div>
-          </div>
-          ${waitActionHtml}
-        </div>
+    let rightRailHtml = `
         <aside class="card lc-queue-rail lc-queue-card" aria-label="直播配将排队管理">
           <div class="lc-col-head lc-rail-head">
             <div class="lc-qtabs lc-qtabs-full" role="tablist">
@@ -3958,8 +4239,63 @@ function lcRenderRemoteDeck(st) {
             </div>
             <kbd class="lc-seg-kbd">Q</kbd>
           </div>
-          <div class="lc-qlist"><div class="empty">${!r ? '等待画布连接后加载队列…' : '暂不可用，请待画布恢复后操作。'}</div></div>
-        </aside>
+          <div class="lc-qlist"><div class="empty">${!r ? '正在同步服务端队列…' : '暂不可用，请待画布恢复后操作。'}</div></div>
+        </aside>`;
+    if (offlineWithQueues) {
+      const waitList = Array.isArray(r.waitingQueue) ? r.waitingQueue : [];
+      const friendList = Array.isArray(r.friendQueue) ? r.friendQueue : [];
+      const histList = Array.isArray(r.history) ? r.history : [];
+      const histCnt = typeof r.historyCount === 'number' ? r.historyCount : histList.length;
+      const activeFriends = friendList.filter((x) => x.stage === 'card_sent' || x.stage === 'accepted');
+      const cardWaitCount = activeFriends.length;
+      const pendingFriendCount = friendList.filter((x) => x.stage === 'pending').length;
+      const activeTab = (st.queueTab === 'waiting' || st.queueTab === 'history') ? st.queueTab : 'friends';
+      const tabPool = activeTab === 'friends'
+        ? (st.showPendingFriends ? friendList : activeFriends)
+        : (activeTab === 'waiting' ? waitList : histList);
+      const noNoteCnt = tabPool.filter((x) => !x.douyin).length;
+      const searchId = activeTab === 'friends' ? 'lc-friend-search' : (activeTab === 'waiting' ? 'lc-wait-search' : 'lc-history-search');
+      const searchVal = activeTab === 'friends' ? st.friendFilter : (activeTab === 'waiting' ? st.waitFilter : st.historyFilter);
+      const searchPlaceholder = activeTab === 'friends' ? '搜游戏名 / 抖音（/）' : (activeTab === 'waiting' ? '搜待配队伍…（/）' : '搜历史记录…（/）');
+      const rowsHtml = activeTab === 'friends'
+        ? lcRenderFriendRows(friendList, st)
+        : (activeTab === 'waiting' ? lcRenderWaitRows(waitList, st) : lcRenderHistoryRows(histList, st));
+      const listId = activeTab === 'friends' ? 'lc-friend-list' : 'lc-wait-list';
+      rightRailHtml = `
+        <aside class="card lc-queue-rail lc-queue-card" aria-label="直播配将排队管理">
+          <div class="lc-col-head lc-rail-head">
+            <div class="lc-qtabs lc-qtabs-full" role="tablist">
+              <button type="button" class="lc-qtab${activeTab === 'friends' ? ' active' : ''}" data-lc-qtab="friends"><span class="lc-qdot is-friend" aria-hidden="true"></span>待发请求<span class="cnt">${cardWaitCount}</span></button>
+              <button type="button" class="lc-qtab${activeTab === 'waiting' ? ' active' : ''}" data-lc-qtab="waiting"><span class="lc-qdot is-wait" aria-hidden="true"></span>待配队列<span class="cnt">${waitList.length}</span></button>
+              <button type="button" class="lc-qtab${activeTab === 'history' ? ' active' : ''}" data-lc-qtab="history" title="切换到历史记录（快捷键 L）">历史<span class="cnt">${histCnt}</span></button>
+            </div>
+            <kbd class="lc-seg-kbd" title="按 Q 键在待发请求 / 待配队列 / 历史间切换">Q</kbd>
+          </div>
+          <div class="lc-rail-toolbar">
+            <div class="lc-search-box">
+              <input type="text" id="${searchId}" class="lc-search-input" value="${esc(searchVal || '')}" placeholder="${searchPlaceholder}" autocomplete="off">
+              ${searchVal ? '<button type="button" class="lc-search-clear" id="lc-search-clear" title="清空搜索">×</button>' : ''}
+            </div>
+            <button type="button" class="btn ghost small lc-nonote-btn${st.onlyNoNote ? ' is-on' : ''}" id="lc-toggle-nonote" title="仅显示还没备注抖音名的观众">未备注${noNoteCnt ? ` (${noNoteCnt})` : ''}</button>
+            ${activeTab === 'friends' && pendingFriendCount ? `<button type="button" class="btn ghost small" id="lc-toggle-pending">${st.showPendingFriends ? '隐藏未同意' : `未同意 (${pendingFriendCount})`}</button>` : ''}
+          </div>
+          <div class="lc-qlist" id="${listId}">${rowsHtml}</div>
+        </aside>`;
+    }
+    return `
+      <div class="lc-workspace">
+        <div class="card lc-remote-card">
+          <div class="card-head">
+            <h3><i>${icon('sliders')}</i>${st.remoteOnly ? '手机纯屏遥控台' : '主屏遥控台'}</h3>
+            <span class="${tagCls}">${(!r || offlineWithQueues) && st.remoteOnly ? '等待手机配对' : tagTxt}</span>
+          </div>
+          <div class="banner ${(!r || offlineWithQueues) ? 'info' : 'warn'} lc-msg">
+            <i>${icon((!r || offlineWithQueues) ? 'info' : 'alert')}</i>
+            <div class="text">${esc(msgTxt)}</div>
+          </div>
+          ${waitActionHtml}
+        </div>
+        ${rightRailHtml}
       </div>
     `;
   }
@@ -4141,7 +4477,7 @@ function lcRenderRemoteDeck(st) {
           <div class="lc-qtabs lc-qtabs-full" role="tablist">
             <button type="button" class="lc-qtab${activeTab === 'friends' ? ' active' : ''}" data-lc-qtab="friends"><span class="lc-qdot is-friend" aria-hidden="true"></span>待发请求<span class="cnt">${cardWaitCount}</span></button>
             <button type="button" class="lc-qtab${activeTab === 'waiting' ? ' active' : ''}" data-lc-qtab="waiting"><span class="lc-qdot is-wait" aria-hidden="true"></span>待配队列<span class="cnt">${waitList.length}</span></button>
-            <button type="button" class="lc-qtab${activeTab === 'history' ? ' active' : ''}" data-lc-qtab="history" title="切换到历史记录（快捷键 L）">历史<span class="cnt">${histList.length}</span></button>
+            <button type="button" class="lc-qtab${activeTab === 'history' ? ' active' : ''}" data-lc-qtab="history" title="切换到历史记录（快捷键 L）">历史<span class="cnt">${typeof r.historyCount === 'number' ? r.historyCount : histList.length}</span></button>
           </div>
           <kbd class="lc-seg-kbd" title="按 Q 键在待发请求 / 待配队列 / 历史间切换">Q</kbd>
         </div>
@@ -4170,15 +4506,14 @@ function lcRefreshFilteredList() {
 
 function lcAutoPhaseLabel(r) {
   if (!r || !r.autoMode) return '';
-  const autoRem = Number(r.autoRemainSec) || 0;
   return {
     waiting: '自动待命',
-    analyzing: '自动·推演中',
-    preview: autoRem ? `自动·展示 ${autoRem}s` : '自动·展示',
-    pure: autoRem ? `自动·截屏 ${autoRem}s` : '自动·截屏',
-    gap: autoRem ? `自动·补强 ${autoRem}s` : '自动·补强',
-    gap_sim: autoRem ? `自动·补强主五 ${autoRem}s` : '自动·补强主五',
-    standby: autoRem ? `自动·引导 ${autoRem}s` : '自动·引导',
+    analyzing: '自动·推演',
+    preview: '自动·主五',
+    pure: '自动·主五',
+    gap: '自动·补强',
+    gap_sim: '自动·补强主五',
+    standby: '自动待命',
   }[r.autoPhase] || '自动运行中';
 }
 
@@ -4199,6 +4534,13 @@ function renderLiveCoach(d = S.data) {
     st.remoteOnline = false;
     st.remoteAge = null;
     st.remote = null;
+    st.playback = null;
+    st.serverCards = null;
+    st.serverHistory = [];
+    st.serverHistoryCount = 0;
+    st.serverHistoryLoadedRev = -1;
+    st.remoteRev = -1;
+    st.remoteStateSeq = -1;
     st.remoteLastToastSeq = 0;
     st.pairCode = '';
     st.pairUrl = '';
@@ -4495,6 +4837,13 @@ function renderLiveCoach(d = S.data) {
     if (st.remoteOnly) {
       st.remoteGen += 1;
       st.remote = null;
+      st.playback = null;
+      st.serverCards = null;
+      st.serverHistory = [];
+      st.serverHistoryCount = 0;
+      st.serverHistoryLoadedRev = -1;
+      st.remoteRev = -1;
+      st.remoteStateSeq = -1;
       st.remoteOnline = false;
       st.remoteAge = null;
       st.remoteLastToastSeq = 0;
@@ -4523,6 +4872,13 @@ function renderLiveCoach(d = S.data) {
     st.remoteOnline = false;
     st.remoteAge = null;
     st.remote = null;
+    st.playback = null;
+    st.serverCards = null;
+    st.serverHistory = [];
+    st.serverHistoryCount = 0;
+    st.serverHistoryLoadedRev = -1;
+    st.remoteRev = -1;
+    st.remoteStateSeq = -1;
     st.remoteLastToastSeq = 0;
     st.pairCode = '';
     st.pairUrl = '';
@@ -4674,6 +5030,7 @@ function renderLiveCoach(d = S.data) {
         st.queueTab = tab;
         st.key = '';
         renderLiveCoach(S.data);
+        if (tab === 'history' && st.remoteOnly) lcEnsureHistoryLoaded();
       }
     });
   });
@@ -4944,12 +5301,14 @@ if (!MINI) {
       st.queueTab = order[(curIdx + 1) % order.length];
       st.key = '';
       renderLiveCoach(S.data);
+      if (st.queueTab === 'history' && st.remoteOnly) lcEnsureHistoryLoaded();
     } else if (noMod && k === 'l') {
       ev.preventDefault();
       const st = S.liveCoach;
       st.queueTab = st.queueTab === 'history' ? 'friends' : 'history';
       st.key = '';
       renderLiveCoach(S.data);
+      if (st.queueTab === 'history' && st.remoteOnly) lcEnsureHistoryLoaded();
     } else if (noMod && k === 'p') {
       ev.preventDefault();
       const st = S.liveCoach;
