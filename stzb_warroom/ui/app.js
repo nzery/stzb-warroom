@@ -3421,6 +3421,8 @@ function lcOpenNoteModal({ id = '', charId = '', name = '', note = '' } = {}) {
 
 function lcCloseNoteModal() {
   const modal = $('lc-note-modal');
+  const inp = $('lc-note-input');
+  if (inp && document.activeElement === inp) inp.blur();
   if (modal) modal.hidden = true;
   S.liveCoach.noteTarget = null;
   S.liveCoach.composing = false;
