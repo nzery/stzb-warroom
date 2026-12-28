@@ -975,7 +975,7 @@ async function checkLiveTool(browser) {
       await page.waitForTimeout(150);
       assert.ok(remoteCmds.some((c) => c && c.type === 'set_view' && c.view === 'gap'), 'Keyboard Space in mobile remote-only mode must forward set_view command');
 
-      // Queue reply copy button copies queue position + ETA + normal-unfriend notice
+      // Queue reply copy button works in BOTH friend_queue (before opening card) and waiting_queue
       await page.evaluate(() => {
         window.__copiedTexts = [];
         Object.defineProperty(navigator, 'clipboard', {
@@ -983,11 +983,20 @@ async function checkLiveTool(browser) {
           value: { writeText: async (txt) => { window.__copiedTexts.push(txt); } },
         });
       });
+      await page.click('[data-lc-qtab="friends"]');
+      await page.locator('[data-lc-copy-friend]').first().waitFor();
+      await page.locator('[data-lc-copy-friend]').first().click();
+      await page.waitForFunction(() => (window.__copiedTexts || []).length >= 1);
+      const copiedFriendReply = await page.evaluate(() => window.__copiedTexts[0]);
+      assert.match(copiedFriendReply, /卡池信息已录入/);
+      assert.match(copiedFriendReply, /删除好友是正常流程/);
+      assert.match(copiedFriendReply, /排第 3 位/);
+
       await page.click('[data-lc-qtab="waiting"]');
       await page.locator('[data-lc-copy-reply]').first().waitFor();
       await page.locator('[data-lc-copy-reply]').nth(1).click();
-      await page.waitForFunction(() => (window.__copiedTexts || []).length >= 1);
-      const copiedReply = await page.evaluate(() => window.__copiedTexts[0]);
+      await page.waitForFunction(() => (window.__copiedTexts || []).length >= 2);
+      const copiedReply = await page.evaluate(() => window.__copiedTexts[1]);
       assert.match(copiedReply, /卡池信息已录入/);
       assert.match(copiedReply, /删除好友是正常流程/);
       assert.match(copiedReply, /分钟/);

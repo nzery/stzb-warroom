@@ -3756,12 +3756,22 @@ function lcNoteBtnHtml({ id = '', charId = '', name = '', note = '', cls = '' })
   return `<button type="button" class="btn ghost${hasNote ? '' : ' lc-note-missing'}${cls ? ` ${cls}` : ''}" data-lc-note-edit="1" data-lc-note-id="${esc(id || '')}" data-lc-note-char="${esc(charId || '')}" data-lc-note-name="${esc(name || '')}" data-lc-note-val="${esc(note || '')}">${hasNote ? '改备注' : '补备注'}</button>`;
 }
 
-function lcBuildQueueReplyText(item, waitList, autoMode = false) {
+function lcBuildQueueReplyText(item, waitList, autoMode = false, { pendingEntry = false } = {}) {
   if (!item || typeof item !== 'object') return '';
+  const list = Array.isArray(waitList) ? waitList : [];
+  if (pendingEntry) {
+    const matched = item.char_id
+      ? list.find((x) => x && x.char_id && String(x.char_id) === String(item.char_id))
+      : null;
+    if (matched) return lcBuildQueueReplyText(matched, list, autoMode, { pendingEntry: false });
+    const projectedRank = list.length + 1;
+    const perMin = autoMode ? 1 : 2;
+    const etaMin = list.length === 0 ? 1 : Math.max(1, list.length * perMin);
+    return `卡池信息已录入，当前排第 ${projectedRank} 位，直播间预计约 ${etaMin} 分钟播放你的配将结果，请到直播间等待避免错过。好友位有限，删除好友是正常流程，不影响排队。`;
+  }
   if (item.active) {
     return '卡池信息已录入，直播间正在播放你的配将结果，请快到直播间查看。好友位有限，稍后删除好友是正常流程，不影响结果。';
   }
-  const list = Array.isArray(waitList) ? waitList : [];
   const rawRank = Number(item.rank) || (list.findIndex((x) => x && x.id === item.id) + 1) || 1;
   const hasActive = list.some((x) => x && x.active);
   const ahead = hasActive ? Math.max(1, rawRank - 1) : Math.max(1, rawRank);
@@ -3877,6 +3887,7 @@ function lcRenderFriendRows(friendList, st) {
         <div class="lc-qitem-foot">
           <div class="lc-qitem-meta">申请 ${esc(item.time || '—')}${item.age ? ` (${esc(item.age)})` : ''}</div>
           <div class="lc-qitem-btns">
+            ${item.stage !== 'pending' ? `<button type="button" class="btn ghost" data-lc-copy-friend="${esc(item.char_id)}" title="点开卡池前一键复制排队与删好友说明，直接粘贴回复游戏聊天">复制通知</button>` : ''}
             ${lcNoteBtnHtml({ charId: item.char_id, name: item.name, note: item.douyin || '' })}
             <button type="button" class="btn ghost" data-lc-cmd="remove_friend" data-lc-char="${esc(item.char_id)}">移除</button>
           </div>
@@ -4659,20 +4670,31 @@ if (!MINI) {
       renderLiveCoach(S.data);
       return;
     }
-    const copyReplyBtn = ev.target.closest('[data-lc-copy-reply]');
+    const copyReplyBtn = ev.target.closest('[data-lc-copy-reply],[data-lc-copy-friend]');
     if (copyReplyBtn && !copyReplyBtn.disabled) {
       blurLcSearch();
       copyReplyBtn.blur();
-      const targetId = copyReplyBtn.dataset.lcCopyReply || '';
       const r = st.remote;
       const wlist = Array.isArray(r?.waitingQueue) ? r.waitingQueue : [];
-      const item = wlist.find((x) => x && String(x.id) === String(targetId));
-      if (!item) return;
-      const text = lcBuildQueueReplyText(item, wlist, Boolean(r?.autoMode));
+      const flist = Array.isArray(r?.friendQueue) ? r.friendQueue : [];
+      let text = '';
+      let okMsg = '';
+      if (copyReplyBtn.hasAttribute('data-lc-copy-friend')) {
+        const charId = copyReplyBtn.dataset.lcCopyFriend || '';
+        const fitem = flist.find((x) => x && String(x.char_id) === String(charId));
+        if (!fitem) return;
+        text = lcBuildQueueReplyText(fitem, wlist, Boolean(r?.autoMode), { pendingEntry: true });
+        okMsg = `已复制「${fitem.name}」的排队与删好友说明`;
+      } else {
+        const targetId = copyReplyBtn.dataset.lcCopyReply || '';
+        const item = wlist.find((x) => x && String(x.id) === String(targetId));
+        if (!item) return;
+        text = lcBuildQueueReplyText(item, wlist, Boolean(r?.autoMode));
+        okMsg = item.active
+          ? `已复制「${item.name}」的正在播放通知`
+          : `已复制「${item.name}」的排队与删好友说明`;
+      }
       if (!text) return;
-      const okMsg = item.active
-        ? `已复制「${item.name}」的正在播放通知`
-        : `已复制「${item.name}」的排队与删好友说明`;
       if (navigator.clipboard?.writeText) {
         navigator.clipboard.writeText(text).then(() => toast(okMsg)).catch(() => {
           try {
