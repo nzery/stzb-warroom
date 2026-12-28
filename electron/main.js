@@ -162,40 +162,46 @@ const MINI_MIN = { width: 360, height: 200 };
 const miniFile = () => path.join(app.getPath('userData'), 'notices-window.json');
 const TOOL_SPEC = {
   landscape: { size: { width: 1280, height: 720 }, min: { width: 960, height: 540 }, ratio: 16 / 9 },
+  classic43: { size: { width: 1080, height: 810 }, min: { width: 720, height: 540 }, ratio: 4 / 3 },
   portrait: { size: { width: 540, height: 960 }, min: { width: 360, height: 640 }, ratio: 9 / 16 },
 };
 const toolFile = () => toolStorePath || path.join(app.getPath('userData'), 'tool-window.json');
 
 function normalizeToolLayout(raw) {
-  return String(raw || '').trim().toLowerCase() === 'portrait' ? 'portrait' : 'landscape';
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'portrait' || val === '9:16' || val === '916') return 'portrait';
+  if (val === 'classic43' || val === '43' || val === '4:3') return 'classic43';
+  return 'landscape';
 }
 
 function fitToolSize(reqW, reqH, layout, workArea) {
-  const spec = TOOL_SPEC[layout];
+  const mode = normalizeToolLayout(layout);
+  const spec = TOOL_SPEC[mode];
   const maxW = Math.max(spec.min.width, Math.floor(workArea.width));
   const maxH = Math.max(spec.min.height, Math.floor(workArea.height));
-  if (layout === 'portrait') {
-    const capH = Math.min(maxH, Math.floor((maxW * 16) / 9));
+  if (mode === 'portrait') {
+    const capH = Math.min(maxH, Math.floor(maxW / spec.ratio));
     const h = Math.max(spec.min.height, Math.min(capH, Math.round(reqH || spec.size.height)));
-    const w = Math.max(spec.min.width, Math.min(maxW, Math.round((h * 9) / 16)));
+    const w = Math.max(spec.min.width, Math.min(maxW, Math.round(h * spec.ratio)));
     return { width: w, height: h };
   }
-  const capW = Math.min(maxW, Math.floor((maxH * 16) / 9));
+  const capW = Math.min(maxW, Math.floor(maxH * spec.ratio));
   const w = Math.max(spec.min.width, Math.min(capW, Math.round(reqW || spec.size.width)));
-  const h = Math.max(spec.min.height, Math.min(maxH, Math.round((w * 9) / 16)));
+  const h = Math.max(spec.min.height, Math.min(maxH, Math.round(w / spec.ratio)));
   return { width: w, height: h };
 }
 
 function toolFullscreenBounds(layout, display) {
   const mode = normalizeToolLayout(layout);
+  const spec = TOOL_SPEC[mode];
   const target = display || screen.getPrimaryDisplay();
   const b = target.bounds;
-  if (mode === 'portrait') {
+  if (mode === 'portrait' || mode === 'classic43') {
     let h = b.height;
-    let w = Math.round((h * 9) / 16);
+    let w = Math.round(h * spec.ratio);
     if (w > b.width) {
       w = b.width;
-      h = Math.round((w * 16) / 9);
+      h = Math.round(w / spec.ratio);
     }
     return {
       x: b.x + Math.round((b.width - w) / 2),
@@ -205,10 +211,10 @@ function toolFullscreenBounds(layout, display) {
     };
   }
   let w = b.width;
-  let h = Math.round((w * 9) / 16);
+  let h = Math.round(w / spec.ratio);
   if (h > b.height) {
     h = b.height;
-    w = Math.round((h * 16) / 9);
+    w = Math.round(h * spec.ratio);
   }
   return {
     x: b.x + Math.round((b.width - w) / 2),
@@ -219,14 +225,20 @@ function toolFullscreenBounds(layout, display) {
 }
 
 function defaultToolBounds(layout, display) {
+  const mode = normalizeToolLayout(layout);
   const target = display || screen.getPrimaryDisplay();
   const wa = target.workArea;
-  const spec = TOOL_SPEC[layout];
-  const wantH = layout === 'portrait'
-    ? Math.max(spec.min.height, wa.height)
-    : spec.size.height;
-  const wantW = layout === 'portrait' ? Math.round((wantH * 9) / 16) : spec.size.width;
-  const sz = fitToolSize(wantW, wantH, layout, wa);
+  const spec = TOOL_SPEC[mode];
+  let wantH = spec.size.height;
+  let wantW = spec.size.width;
+  if (mode === 'portrait') {
+    wantH = Math.max(spec.min.height, wa.height);
+    wantW = Math.round(wantH * spec.ratio);
+  } else if (mode === 'classic43') {
+    wantH = Math.min(1080, Math.max(spec.size.height, Math.round(wa.height * 0.92)));
+    wantW = Math.round(wantH * spec.ratio);
+  }
+  const sz = fitToolSize(wantW, wantH, mode, wa);
   return {
     x: wa.x + Math.max(0, Math.round((wa.width - sz.width) / 2)),
     y: wa.y + Math.max(0, Math.round((wa.height - sz.height) / 2)),
@@ -741,7 +753,7 @@ if (toolOnly) {
   ipcMain.on('tool-state', (event, state) => {
     if (toolWindow && !toolWindow.isDestroyed() && event.sender === toolWindow.webContents
         && state && typeof state === 'object') {
-      if (state.layout === 'portrait' || state.layout === 'landscape') {
+      if (state.layout === 'portrait' || state.layout === 'classic43' || state.layout === 'landscape') {
         if (state.layout !== toolLayout) applyToolLayout(state.layout);
       }
       if (typeof process.send === 'function' && process.connected) {

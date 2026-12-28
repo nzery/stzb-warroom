@@ -121,6 +121,20 @@ const hasRole = (a) => a.state === 'ok' && Boolean(a.role);
 const canNotify = (a) => hasRole(a) && a.features?.notices !== false;
 const showLocal = (a) => canNotify(a) && a.local_notify !== false;
 
+function normalizeCoachLayout(raw) {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'portrait' || val === '9:16' || val === '916') return 'portrait';
+  if (val === 'classic43' || val === '43' || val === '4:3') return 'classic43';
+  return 'landscape';
+}
+
+function coachLayoutLabel(raw) {
+  const val = normalizeCoachLayout(raw);
+  if (val === 'portrait') return '竖屏 9:16';
+  if (val === 'classic43') return '宽屏 4:3';
+  return '横屏 16:9';
+}
+
 const S = {
   data: null, tapped: null, nextFlip: Infinity, page: 'notices', notices: [], logs: [], n: 0, l: 0,
   hiddenBefore: store.get('hiddenBefore', 0), dismissed: new Set(store.get('dismissed', [])),
@@ -147,7 +161,7 @@ const S = {
     winOpen: false, winFull: false, winKey: '', displays: 1, remote: null,
     queueTab: 'friends', showPendingFriends: false, friendFilter: '', waitFilter: '', historyFilter: '',
     onlyNoNote: false, editingNoteKey: '', composing: false, deferredRender: false, pointerDown: false,
-    layout: store.get('coachLayout', 'landscape') === 'portrait' ? 'portrait' : 'landscape',
+    layout: normalizeCoachLayout(store.get('coachLayout', 'landscape')),
     pendingModalCmd: '',
   },
   openRows: new Set(),  // the notice rows opened to their lineups (noticeTable)
@@ -3401,7 +3415,7 @@ if (!MINI && window.warroomWindow) {
     const st = S.liveCoach;
     st.remote = snapshot;
     st.winOpen = true;
-    if (snapshot.layout === 'portrait' || snapshot.layout === 'landscape') {
+    if (snapshot.layout === 'portrait' || snapshot.layout === 'classic43' || snapshot.layout === 'landscape') {
       st.layout = snapshot.layout;
       store.set('coachLayout', snapshot.layout);
     }
@@ -3752,7 +3766,7 @@ function lcRenderRemoteDeck(st) {
           </div>
           ${tryRowHtml}
           <div class="lc-toggle-grid">
-            <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.layout === 'portrait' ? ' is-on' : ''}" data-lc-cmd="toggle_layout" title="切换横屏 16:9 / 竖屏 9:16（快捷键 V）"><span>${r.layout === 'portrait' ? '竖屏 9:16' : '横屏 16:9'}</span><kbd>V</kbd></button>
+            <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${normalizeCoachLayout(r.layout) !== 'landscape' ? ' is-on' : ''}" data-lc-cmd="toggle_layout" title="切换画布比例：16:9 / 4:3 / 9:16（快捷键 V）"><span>${coachLayoutLabel(r.layout)}</span><kbd>V</kbd></button>
             <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.pureMode ? ' is-on' : ''}" data-lc-cmd="toggle_pure" title="隐藏或显示画布排队栏（快捷键 H）"><span>${r.pureMode ? '显示队列' : '隐藏队列'}</span><kbd>H</kbd></button>
             <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.wander ? ' is-on' : ''}" data-lc-cmd="toggle_wander" title="切换常规 / 流浪军模式（快捷键 W）"><span>${r.wander ? '流浪军' : '常规'}</span><kbd>W</kbd></button>
             <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.maskName ? ' is-on' : ''}" data-lc-cmd="toggle_mask" title="切换显名 / 隐名保护（快捷键 M）"><span>${r.maskName ? '已隐名' : '显名'}</span><kbd>M</kbd></button>
@@ -3987,7 +4001,7 @@ function renderLiveCoach(d = S.data) {
         <div>
           <p class="lc-section-label">两种推流方式（任选其一，无需框选）</p>
           <ol class="lc-steps">
-            <li><strong>窗口采集（单屏推荐）</strong>：打开画布后窗口自动匹配 16:9 横屏或 9:16 竖屏比例，在直播伴侣 / OBS 直接选该窗口即可免框选。</li>
+            <li><strong>窗口采集（单屏推荐）</strong>：打开画布后窗口自动匹配 16:9 横屏、4:3 宽屏或 9:16 竖屏比例，在直播伴侣 / OBS 直接选该窗口即可免框选。</li>
             <li><strong>整屏采集（双屏 / 4K 推荐）</strong>：把画布拖到副屏后点「画布全屏」或按 F11，自动无边框铺满整屏。</li>
             <li>开播后焦点留在主屏本页和游戏即可，切人、调队数、切横竖屏、看队列全部在本页完成。</li>
           </ol>
@@ -4041,7 +4055,8 @@ function renderLiveCoach(d = S.data) {
           <span>当前直播账号</span>
           ${acctControl}
           <div class="lc-seg" id="lc-layout-pick" role="group" aria-label="画布方向">
-            <button type="button" class="${st.layout !== 'portrait' ? 'active' : ''}" data-lc-layout="landscape">横屏 16:9</button>
+            <button type="button" class="${st.layout === 'landscape' ? 'active' : ''}" data-lc-layout="landscape">横屏 16:9</button>
+            <button type="button" class="${st.layout === 'classic43' ? 'active' : ''}" data-lc-layout="classic43">宽屏 4:3</button>
             <button type="button" class="${st.layout === 'portrait' ? 'active' : ''}" data-lc-layout="portrait">竖屏 9:16</button>
           </div>
           <span class="lc-acct-meta">${list.length > 1 ? `本机共有 ${list.length} 个账号已开通，切换后立即同步` : '开窗自动匹配所选比例 · 支持免框选窗口采集与 F11 全屏'}</span>
@@ -4081,10 +4096,11 @@ function renderLiveCoach(d = S.data) {
   });
   root.querySelectorAll('[data-lc-layout]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const next = btn.dataset.lcLayout === 'portrait' ? 'portrait' : 'landscape';
+      const next = normalizeCoachLayout(btn.dataset.lcLayout);
       if (next === st.layout) return;
       st.layout = next;
       store.set('coachLayout', next);
+      if (st.winOpen) lcSendCmd({ type: 'set_layout', layout: next });
       st.key = '';
       renderLiveCoach(S.data);
     });
@@ -4253,7 +4269,7 @@ function renderLiveCoach(d = S.data) {
     try {
       const res = await act('live_coach_open', { index: picked.index });
       if (res && typeof res.url === 'string' && res.url.startsWith('https://')) {
-        const chosenLayout = st.layout === 'portrait' ? 'portrait' : 'landscape';
+        const chosenLayout = normalizeCoachLayout(st.layout);
         let launchUrl = res.url;
         try {
           const u = new URL(res.url);
