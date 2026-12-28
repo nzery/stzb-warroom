@@ -3848,7 +3848,7 @@ function renderLiveCoach(d = S.data) {
   const key = JSON.stringify([
     list.map((x) => `${x.index}:${x.label}`),
     picked.index, st.loading, st.error, st.saving, st.opening,
-    st.winOpen, st.winFull, st.winKey, st.displays, st.queueTab, st.showPendingFriends,
+    st.winOpen, st.winFull, st.winKey, st.layout, st.displays, st.queueTab, st.showPendingFriends,
     st.onlyNoNote, st.editingNoteKey,
     info ? [info.official, info.name, info.friend_name, info.live_window, info.phase, info.in_window, info.can_edit, info.cooldown_remaining, info.slots] : null,
     remoteKeyObj,
@@ -3880,11 +3880,11 @@ function renderLiveCoach(d = S.data) {
 
   const heroTitle = info ? info.name : '直播配将';
   const heroDesc = canvasActive
-    ? '画布默认显示纯 16:9 完整画面（可直接窗口采集或全屏推流），所有切人与设置都在下方主屏遥控台完成。'
+    ? '画布默认显示无边框独立画面（支持 16:9 / 4:3 / 9:16 窗口采集或全屏推流），所有切人与设置都在下方主屏遥控台完成。'
     : (info
       ? (info.configured
         ? `约定直播时段 ${info.live_window}（含前后 ${info.grace_minutes || 15} 分钟宽限），点右侧打开独立画布并在本页遥控。`
-        : '当前全天不限时开放，点右侧打开纯 16:9 独立画布，所有操作可在本页直接完成。')
+        : '当前全天不限时开放，点右侧打开独立直播画布（支持 16:9 / 4:3 / 9:16），所有操作可在本页直接完成。')
       : (st.error || '正在读取当前账号的直播配置…'));
 
   const acctControl = list.length > 1
@@ -3982,7 +3982,7 @@ function renderLiveCoach(d = S.data) {
             <span><kbd>K</kbd> 确认已截完</span>
             <span><kbd>R</kbd> 刷新 / 切下一位</span>
             <span><kbd>5</kbd><kbd>4</kbd><kbd>3</kbd> 切换出队数</span>
-            <span><kbd>V</kbd> 切换横/竖屏</span>
+            <span><kbd>V</kbd> 切换画布比例</span>
             <span><kbd>H</kbd> 隐藏排队栏</span>
             <span><kbd>W</kbd> 常规 / 流浪军</span>
             <span><kbd>M</kbd> 显名 / 隐名</span>
@@ -4001,9 +4001,9 @@ function renderLiveCoach(d = S.data) {
         <div>
           <p class="lc-section-label">两种推流方式（任选其一，无需框选）</p>
           <ol class="lc-steps">
-            <li><strong>窗口采集（单屏推荐）</strong>：打开画布后窗口自动匹配 16:9 横屏、4:3 宽屏或 9:16 竖屏比例，在直播伴侣 / OBS 直接选该窗口即可免框选。</li>
-            <li><strong>整屏采集（双屏 / 4K 推荐）</strong>：把画布拖到副屏后点「画布全屏」或按 F11，自动无边框铺满整屏。</li>
-            <li>开播后焦点留在主屏本页和游戏即可，切人、调队数、切横竖屏、看队列全部在本页完成。</li>
+            <li><strong>窗口采集（单屏 / 4:3 / 9:16 推荐）</strong>：打开画布后窗口自动匹配 16:9 横屏、4:3 宽屏或 9:16 竖屏比例，在直播伴侣 / OBS 直接选该窗口即可免框选且零黑边。</li>
+            <li><strong>整屏采集（双屏 16:9 / 4K 推荐）</strong>：把画布拖到副屏后点「画布全屏」或按 F11，16:9 自动铺满整屏，4:3 / 9:16 自动顶满屏幕高度居中（采集 4:3 / 9:16 时建议仍用窗口采集）。</li>
+            <li>开播后焦点留在主屏本页和游戏即可，切人、调队数、切画布比例、看队列全部在本页完成。</li>
           </ol>
         </div>
       </div>

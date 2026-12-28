@@ -516,21 +516,24 @@ function applyToolLayout(nextLayout) {
   }
   const spec = TOOL_SPEC[mode];
   const curDisplay = screen.getDisplayMatching(toolWindow.getBounds());
-  toolWindow.setMinimumSize(spec.min.width, spec.min.height);
   if (toolBorderlessFs) {
+    const fsBounds = toolFullscreenBounds(mode, curDisplay);
     toolWindow.setResizable(true);
+    toolWindow.setMinimumSize(Math.min(spec.min.width, fsBounds.width), Math.min(spec.min.height, fsBounds.height));
     toolWindow.setAspectRatio(0);
-    toolWindow.setBounds(toolFullscreenBounds(mode, curDisplay));
+    toolWindow.setBounds(fsBounds);
     toolWindow.setResizable(false);
   } else {
-    toolWindow.setAspectRatio(spec.ratio);
+    toolWindow.setMinimumSize(spec.min.width, spec.min.height);
     const cur = toolWindow.getBounds();
     const curRatio = cur.width / Math.max(1, cur.height);
     if (prev !== mode || Math.abs(curRatio - spec.ratio) > 0.03) {
       const nextBounds = toolBounds(mode, curDisplay);
+      toolWindow.setAspectRatio(0);
       toolWindow.setBounds(nextBounds);
       toolSavedBounds = nextBounds;
     }
+    toolWindow.setAspectRatio(spec.ratio);
   }
   sendToolWindowStatus();
 }
@@ -544,11 +547,12 @@ function setToolBorderlessFs(on) {
     if (toolWindow.isMinimized()) toolWindow.restore();
     toolSavedBounds = toolWindow.getBounds();
     const display = screen.getDisplayMatching(toolSavedBounds);
+    const fsBounds = toolFullscreenBounds(toolLayout, display);
     toolBorderlessFs = true;
     toolWindow.setResizable(true);
-    toolWindow.setMinimumSize(spec.min.width, spec.min.height);
+    toolWindow.setMinimumSize(Math.min(spec.min.width, fsBounds.width), Math.min(spec.min.height, fsBounds.height));
     toolWindow.setAspectRatio(0);
-    toolWindow.setBounds(toolFullscreenBounds(toolLayout, display));
+    toolWindow.setBounds(fsBounds);
     toolWindow.setResizable(false);
   } else {
     const curDisplay = screen.getDisplayMatching(toolWindow.getBounds());
@@ -574,10 +578,14 @@ function moveToolNextScreen() {
   const target = displays[(idx + 1 + displays.length) % displays.length];
   if (toolWindow.isMinimized()) toolWindow.restore();
   if (toolBorderlessFs) {
+    const spec = TOOL_SPEC[toolLayout];
+    const fsBounds = toolFullscreenBounds(toolLayout, target);
     toolWindow.setResizable(true);
+    toolWindow.setMinimumSize(Math.min(spec.min.width, fsBounds.width), Math.min(spec.min.height, fsBounds.height));
     toolWindow.setAspectRatio(0);
-    toolWindow.setBounds(toolFullscreenBounds(toolLayout, target));
+    toolWindow.setBounds(fsBounds);
     toolWindow.setResizable(false);
+    toolSavedBounds = null;
   } else {
     const wasFullHeight = toolLayout === 'portrait' && curBounds.height >= curDisplay.workArea.height - 8;
     const reqH = wasFullHeight ? target.workArea.height : curBounds.height;
@@ -606,6 +614,7 @@ function openTool(rawUrl, title, key = '', reload = false, layout = 'landscape')
   if (toolWindow && !toolWindow.isDestroyed()) {
     if (toolWindow.isMinimized()) toolWindow.restore();
     const switched = Boolean(nextKey && toolKey && nextKey !== toolKey);
+    const layoutChanged = Boolean(layout && nextLayout !== toolLayout);
     if (layout) applyToolLayout(nextLayout);
     if (reload || switched) {
       if (nextKey) toolKey = nextKey;
@@ -613,8 +622,10 @@ function openTool(rawUrl, title, key = '', reload = false, layout = 'landscape')
       // Distinct query forces a full document load rather than an in-page #hash jump.
       parsed.searchParams.set('_r', String(Date.now()));
       toolWindow.loadURL(parsed.href);
-    }
-    if (!reload && !switched) {
+    } else {
+      if (layoutChanged) {
+        toolWindow.webContents.send('tool-cmd', { type: 'set_layout', layout: nextLayout });
+      }
       toolWindow.show();
       toolWindow.focus();
     }
@@ -627,7 +638,7 @@ function openTool(rawUrl, title, key = '', reload = false, layout = 'landscape')
   toolSavedBounds = null;
   const spec = TOOL_SPEC[toolLayout];
   const bounds = toolBounds(toolLayout);
-  // Frameless normal window locked to the active 16:9 or 9:16 aspect ratio:
+  // Frameless normal window locked to the active 16:9, 4:3, or 9:16 aspect ratio:
   // keeps Alt+Tab 100% responsive and gives zero-letterbox window capture without manual cropping.
   toolWindow = new BrowserWindow({
     ...bounds, minWidth: spec.min.width, minHeight: spec.min.height, title: winTitle, icon,

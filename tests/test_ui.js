@@ -1040,6 +1040,60 @@ async function main() {
   const filteredHtml = vm.runInContext(`renderMustHeroItems(S.personal.recommend.data.showcase.must.options, null, '司马')`, context);
   assert.ok(filteredHtml.includes('司马懿(晋步)') && !filteredHtml.includes('荀彧(魏骑)'), filteredHtml);
 
+  // 3-way tool window layout helpers (16:9 / 4:3 / 9:16) in UI & Electron main geometry
+  for (const [raw, want, label] of [
+    ['landscape', 'landscape', '横屏 16:9'],
+    ['16:9', 'landscape', '横屏 16:9'],
+    ['classic43', 'classic43', '宽屏 4:3'],
+    ['4:3', 'classic43', '宽屏 4:3'],
+    ['43', 'classic43', '宽屏 4:3'],
+    ['portrait', 'portrait', '竖屏 9:16'],
+    ['9:16', 'portrait', '竖屏 9:16'],
+    ['916', 'portrait', '竖屏 9:16'],
+    ['invalid', 'landscape', '横屏 16:9'],
+    [null, 'landscape', '横屏 16:9'],
+  ]) {
+    assert.equal(vm.runInContext(`normalizeCoachLayout(${JSON.stringify(raw)})`, context), want);
+    assert.equal(vm.runInContext(`coachLayoutLabel(${JSON.stringify(raw)})`, context), label);
+  }
+  const mainSrc = fs.readFileSync(path.join(__dirname, '../electron/main.js'), 'utf8');
+  const startIdx = mainSrc.indexOf('const TOOL_SPEC = {');
+  const endIdx = mainSrc.indexOf('function readToolStore()');
+  assert.ok(startIdx > 0 && endIdx > startIdx, 'electron/main.js tool geometry block must be extractable');
+  const geomCtx = vm.createContext({
+    path,
+    app: { getPath: () => '/tmp' },
+    toolStorePath: '',
+    screen: { getPrimaryDisplay: () => ({ bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } }) },
+  });
+  vm.runInContext(mainSrc.slice(startIdx, endIdx), geomCtx);
+  const displays = [
+    { name: '1080p', bounds: { x: 0, y: 0, width: 1920, height: 1080 }, workArea: { x: 0, y: 0, width: 1920, height: 1040 } },
+    { name: '1080p-150dpi', bounds: { x: 0, y: 0, width: 1280, height: 720 }, workArea: { x: 0, y: 0, width: 1280, height: 680 } },
+    { name: '1366x768', bounds: { x: 0, y: 0, width: 1366, height: 768 }, workArea: { x: 0, y: 0, width: 1366, height: 728 } },
+    { name: '1440p', bounds: { x: 1920, y: 0, width: 2560, height: 1440 }, workArea: { x: 1920, y: 0, width: 2560, height: 1400 } },
+    { name: '4k', bounds: { x: 0, y: 0, width: 3840, height: 2160 }, workArea: { x: 0, y: 0, width: 3840, height: 2110 } },
+    { name: 'vertical-2nd', bounds: { x: 1920, y: 0, width: 1080, height: 1920 }, workArea: { x: 1920, y: 0, width: 1080, height: 1880 } },
+  ];
+  for (const disp of displays) {
+    for (const [mode, wantRatio] of [['landscape', 16 / 9], ['classic43', 4 / 3], ['portrait', 9 / 16]]) {
+      geomCtx.__d = disp;
+      const defB = vm.runInContext(`defaultToolBounds(${JSON.stringify(mode)}, __d)`, geomCtx);
+      const fsB = vm.runInContext(`toolFullscreenBounds(${JSON.stringify(mode)}, __d)`, geomCtx);
+      const spec = vm.runInContext(`TOOL_SPEC[${JSON.stringify(mode)}]`, geomCtx);
+      assert.ok(defB.width >= spec.min.width && defB.height >= spec.min.height, `${disp.name} ${mode} default below min`);
+      assert.ok(defB.width <= disp.workArea.width + 1 && defB.height <= disp.workArea.height + 1, `${disp.name} ${mode} default exceeds workArea`);
+      assert.ok(Math.abs((defB.width / defB.height) - wantRatio) < 0.015, `${disp.name} ${mode} default ratio drift: ${defB.width}x${defB.height}`);
+      assert.ok(fsB.width <= disp.bounds.width && fsB.height <= disp.bounds.height, `${disp.name} ${mode} fs exceeds bounds`);
+      assert.ok(fsB.x >= disp.bounds.x && fsB.y >= disp.bounds.y, `${disp.name} ${mode} fs origin out of bounds`);
+      assert.ok(Math.abs((fsB.width / fsB.height) - wantRatio) < 0.015, `${disp.name} ${mode} fs ratio drift: ${fsB.width}x${fsB.height}`);
+    }
+  }
+  assert.equal(vm.runInContext(`normalizeToolLayout('4:3')`, geomCtx), 'classic43');
+  assert.equal(vm.runInContext(`normalizeToolLayout('43')`, geomCtx), 'classic43');
+  assert.equal(vm.runInContext(`normalizeToolLayout('9:16')`, geomCtx), 'portrait');
+  assert.equal(vm.runInContext(`normalizeToolLayout('unknown')`, geomCtx), 'landscape');
+
   console.log('UI startup and refresh regression checks passed');
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

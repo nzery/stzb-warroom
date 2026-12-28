@@ -81,7 +81,7 @@ async function open(browser, width, height, theme, mode = '') {
       window.__emitToolToast = (msg) => window.__toolToastListeners.forEach((fn) => fn(msg));
       window.warroomWindow = {
         openMini() {},
-        openTool(url, title, key, reload) { window.__openedTools = (window.__openedTools || []).concat([{ url, title, key, reload: Boolean(reload) }]); },
+        openTool(url, title, key, reload, layout) { window.__openedTools = (window.__openedTools || []).concat([{ url, title, key, reload: Boolean(reload), layout: layout || '' }]); },
         toolControl(action) { window.__toolControls.push(action); },
         toolCmd(cmd) { window.__toolCmds.push(cmd); },
         onToolWindow(fn) { window.__toolWinListeners.push(fn); return () => {}; },
@@ -555,7 +555,12 @@ async function checkLiveTool(browser) {
       const { page, fixture, sync, shot } = await open(browser, width, height, theme);
       await sync(ready);
       assert.equal(await page.locator('#nav-live-coach').isVisible(), false);
+      const savedUi = {};
       fixture.reply = (body) => {
+        if (body.action === 'set_ui') {
+          savedUi[body.key] = body.value;
+          return { json: { ok: true, result: null } };
+        }
         if (body.action === 'live_coach_info') {
           const isSecond = body.index === 1;
           return { json: { ok: true, result: {
@@ -600,13 +605,17 @@ async function checkLiveTool(browser) {
       assert.equal(await page.isDisabled('#lc-save-btn'), true);
       assert.match(await page.locator('#lc-msg').innerText(), /冲突/);
 
-      // Switch to 2nd enabled account & open canvas
+      // Switch to 2nd enabled account, pick 4:3 wide layout & open canvas
       await page.selectOption('#lc-account-select', '1');
       await page.locator('#page-live_coach h2', { hasText: '示例副号' }).waitFor();
+      await page.click('[data-lc-layout="classic43"]');
+      assert.equal(await page.locator('[data-lc-layout="classic43"]').evaluate((n) => n.classList.contains('active')), true);
       await page.click('#lc-open-btn');
       await page.waitForFunction(() => (window.__openedTools || []).length === 1);
       const opened = await page.evaluate(() => window.__openedTools || []);
       assert.equal(opened[0].key, 'lc:2');
+      assert.equal(opened[0].layout, 'classic43');
+      assert.equal(new URL(opened[0].url).searchParams.get('layout'), 'classic43');
 
       // Save valid non-conflicting slot while canvas is still closed
       await page.selectOption('#lc-start-select', '16:00');
@@ -620,7 +629,7 @@ async function checkLiveTool(browser) {
         window.__emitToolWindow({ open: true, fullscreen: false, key: 'lc:2' });
         window.__lastSnap = {
           connected: true, unauthorized: false, standby: false, gateMessage: '',
-          official: false, allowCopy: true, hideBar: true, pureMode: false, showGuide: false, cutoffActive: false,
+          official: false, allowCopy: true, hideBar: true, pureMode: false, showGuide: false, cutoffActive: false, layout: 'classic43',
           view: 'roster', top: 5, wander: false, maskName: false, confirmedDone: false, viewingHistory: false,
           analyzing: false, loading: false, advancing: false, hasPendingNew: true, selectedCardId: 'c1',
           session: { daily_goal: 100, completed_count: 28, goal_reached: false },
@@ -681,6 +690,19 @@ async function checkLiveTool(browser) {
       await page.locator('#toasts .toast', { hasText: '已复制配将方案' }).waitFor();
 
       // Default right-hand tab is "待发请求" and shows friend queue + search immediately
+      // Verify 4:3 layout toggle button + V hotkey 3-way round-trip sync (4:3 -> 9:16 -> 16:9 -> 4:3)
+      await page.locator('[data-lc-cmd="toggle_layout"]', { hasText: '宽屏 4:3' }).waitFor();
+      const beforeLayoutCmds = await page.evaluate(() => window.__toolCmds.length);
+      await page.keyboard.press('v');
+      await page.waitForFunction((n) => window.__toolCmds.length > n, beforeLayoutCmds);
+      assert.equal(await page.evaluate(() => window.__toolCmds[window.__toolCmds.length - 1].type), 'toggle_layout');
+      for (const [nextL, wantLbl] of [['portrait', '竖屏 9:16'], ['landscape', '横屏 16:9'], ['classic43', '宽屏 4:3']]) {
+        await page.evaluate((l) => window.__emitToolState({ ...window.__lastSnap, layout: l }), nextL);
+        await page.locator('[data-lc-cmd="toggle_layout"]', { hasText: wantLbl }).waitFor();
+        await page.waitForTimeout(30);
+        assert.equal(savedUi.coachLayout, nextL);
+      }
+
       await page.click('#lc-win-full');
       await page.click('[data-lc-cmd="next"]');
       await page.click('[data-lc-cmd="top_4"]');
