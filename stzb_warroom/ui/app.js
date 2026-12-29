@@ -3508,8 +3508,9 @@ function lcBuildMergedRemote(st) {
       douyin: item.douyin_note || '',
       hero_count: Number(item.hero_count) || 0,
       five_red_count: Number(item.five_red_count) || 0,
-      time: lcFmtClock(item.applied_at || item.first_opened_at || item.opened_at),
+      time: lcFmtClock(item.first_opened_at || item.opened_at),
       applied_at: Number(item.applied_at) || 0,
+      first_opened_at: Number(item.first_opened_at || item.opened_at) || 0,
       active: item.id === activeId,
     }))
     : [];
@@ -3520,8 +3521,11 @@ function lcBuildMergedRemote(st) {
       name: item.sender || `主公 #${String(idx + 1).padStart(2, '0')}`,
       douyin: item.douyin_note || '',
       stage: item.stage || 'pending',
-      time: lcFmtClock(item.applied_at),
-      age: lcFmtWaitAge(item.applied_at),
+      time: lcFmtClock(item.stage === 'card_sent' ? (item.card_sent_at || item.accepted_at || item.applied_at) : (item.stage === 'accepted' ? (item.accepted_at || item.applied_at) : item.applied_at)),
+      age: lcFmtWaitAge(item.stage === 'accepted' ? (item.accepted_at || item.applied_at) : item.applied_at),
+      applied_at: Number(item.applied_at) || 0,
+      accepted_at: Number(item.accepted_at) || 0,
+      card_sent_at: Number(item.card_sent_at) || 0,
     }))
     : [];
   const history = Array.isArray(rawHist)
@@ -4091,7 +4095,7 @@ function lcRenderWaitRows(waitList, st) {
   });
   if (!filtered.length) {
     if (kw || st.onlyNoNote) return `<div class="empty">未在待配队列中匹配到符合条件的观众。</div>`;
-    return '<div class="empty">待配队列为空，手机点开观众配将请求后会自动按好友申请时间排入。</div>';
+    return '<div class="empty">待配队列为空，点开观众配将请求后按入队先后排入（不插队）。</div>';
   }
   return filtered.map((item, idx) => {
     const rank = item.rank || (idx + 1);
@@ -4169,7 +4173,7 @@ function lcRenderFriendRows(friendList, st) {
     if (kw || st.onlyNoNote) return `<div class="empty">未匹配到符合条件的观众。</div>`;
     return st.showPendingFriends
       ? '<div class="empty">当前没有待发配将请求或新申请的观众。</div>'
-      : '<div class="empty">当前没有已通过好友等待发配将请求的观众，手机同意好友后会按申请时间排入此处。</div>';
+      : '<div class="empty">当前没有已通过好友等待发配将请求的观众，通过好友后会显示在此处。</div>';
   }
   const stageMap = {
     card_sent: ['已发请求', ' lc-stage-sent'],
@@ -4177,29 +4181,46 @@ function lcRenderFriendRows(friendList, st) {
     pending: ['待同意', ''],
   };
   const stageOrder = { card_sent: 0, accepted: 1, pending: 2 };
+  const stageTs = (it) => {
+    if (it.stage === 'card_sent') return Number(it.card_sent_at || it.accepted_at || it.applied_at) || 0;
+    if (it.stage === 'accepted') return Number(it.accepted_at || it.applied_at) || 0;
+    return Number(it.applied_at) || 0;
+  };
   const ordered = filtered.slice().sort((a, b) => {
     const oa = stageOrder[a.stage] ?? 1;
     const ob = stageOrder[b.stage] ?? 1;
     if (oa !== ob) return oa - ob;
+    const ta = stageTs(a);
+    const tb = stageTs(b);
+    if (ta && tb && ta !== tb) return ta - tb;
     return (Number(a.rank) || 0) - (Number(b.rank) || 0);
   });
+  const nowSec = Date.now() / 1000;
   return ordered.map((item, idx) => {
     const [sLbl, sCls] = stageMap[item.stage] || ['待发请求', ' lc-stage-wait'];
-    const pos = item.rank || (idx + 1);
+    const pos = idx + 1;
     const fSent = item.stage === 'card_sent' && st.notifiedKeys.has(`f:${item.char_id}`);
     const rSent = item.stage === 'accepted' && st.notifiedKeys.has(`r:${item.char_id}`);
+    const acceptedRef = Number(item.accepted_at || item.applied_at) || 0;
+    const isStale = item.stage === 'accepted' && acceptedRef > 0 && (nowSec - acceptedRef) >= 720;
+    const metaLabel = item.stage === 'card_sent'
+      ? `发请求 ${esc(item.time || '—')}`
+      : (item.stage === 'accepted'
+        ? `已通过 ${esc(item.time || '—')}${item.age ? ` (${esc(item.age)})` : ''}`
+        : `申请 ${esc(item.time || '—')}${item.age ? ` (${esc(item.age)})` : ''}`);
     return `
       <div class="lc-qitem${item.stage === 'card_sent' ? ' is-active' : ''}">
         <div class="lc-qitem-head">
           <div class="lc-qitem-title">
             <span class="lc-qrank">${String(pos).padStart(2, '0')}</span>
             <span class="tag${sCls}">${esc(sLbl)}</span>
+            ${isStale ? '<span class="tag">久未发请求</span>' : ''}
             <span class="lc-qname" title="${esc(item.name)}">${esc(item.name)}</span>
           </div>
           ${item.douyin ? `<span class="lc-douyin-hi" title="${esc(item.douyin)}">${esc(item.douyin)}</span>` : '<span class="tag warn">未备注</span>'}
         </div>
         <div class="lc-qitem-foot">
-          <div class="lc-qitem-meta">申请 ${esc(item.time || '—')}${item.age ? ` (${esc(item.age)})` : ''}</div>
+          <div class="lc-qitem-meta">${metaLabel}</div>
           <div class="lc-qitem-btns">
             ${item.stage === 'card_sent'
               ? `<button type="button" class="btn ghost lc-copy-btn${fSent ? ' is-sent' : ''}" data-lc-copy-friend="${esc(item.char_id)}" title="点开卡池前一键复制排队与删好友说明，直接粘贴回复游戏聊天">${fSent ? '已通知' : '复制通知'}</button>`
@@ -4384,7 +4405,7 @@ function lcRenderRemoteDeck(st) {
     : (activeTab === 'waiting'
       ? `
         <div class="lc-qtools">
-          ${renderSearchBar('lc-wait-search', st.waitFilter, '按申请顺序排队 · 搜抖音名或游戏名…')}
+          ${renderSearchBar('lc-wait-search', st.waitFilter, '按入队顺序排队 · 搜抖音名或游戏名…')}
           ${noNoteBtnHtml}
         </div>
         <div class="lc-qlist" id="lc-wait-list">${waitRows}</div>

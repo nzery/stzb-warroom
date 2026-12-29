@@ -964,8 +964,9 @@ async function checkLiveTool(browser) {
           { id: 'c2', char_id: 'mc2', sender: '益州先锋', douyin_note: '率土小王', hero_count: 62, five_red_count: 6, opened_at: 1798111360 },
         ],
         friend_queue: [
-          { char_id: 'u9', sender: '江东少年', douyin_note: '小周', stage: 'card_sent', applied_at: 1798111200 },
-          { char_id: 'u10', sender: '西凉义士', douyin_note: '', stage: 'accepted', applied_at: 1798111240 },
+          { char_id: 'u9b', sender: '江东晚发卡', douyin_note: '小晚', stage: 'card_sent', applied_at: 1798111100, accepted_at: 1798111110, card_sent_at: 1798111260 },
+          { char_id: 'u9', sender: '江东少年', douyin_note: '小周', stage: 'card_sent', applied_at: 1798111200, accepted_at: 1798111205, card_sent_at: 1798111210 },
+          { char_id: 'u10', sender: '西凉义士', douyin_note: '', stage: 'accepted', applied_at: Math.floor(Date.now() / 1000) - 960, accepted_at: Math.floor(Date.now() / 1000) - 900 },
         ],
         history: [],
         history_count: 1,
@@ -1001,6 +1002,10 @@ async function checkLiveTool(browser) {
       // Even while phone is OFFLINE, right-hand queue rail is live from authoritative server cards and edits go straight to live_coach_queue!
       await page.click('#lc-pair-close');
       await page.locator('#lc-friend-list', { hasText: '江东少年' }).waitFor();
+      const friendOrder = await page.evaluate(() => Array.from(document.querySelectorAll('#lc-friend-list .lc-qname')).map((el) => el.textContent));
+      assert.deepEqual(friendOrder, ['江东少年', '江东晚发卡', '西凉义士'], `Expected card_sent sorted by card_sent_at then accepted, got ${friendOrder.join(',')}`);
+      await page.locator('#lc-friend-list', { hasText: '久未发请求' }).waitFor();
+      await page.locator('#lc-friend-list', { hasText: '发请求 ' }).first().waitFor();
       await page.locator('#lc-friend-search').waitFor();
       // Waiting tab in offline mode hides '上屏' (canvas offline) and sends exact server action names promote_card / skip_card
       await page.click('[data-lc-qtab="waiting"]');
@@ -1103,14 +1108,13 @@ async function checkLiveTool(browser) {
       assert.match(copiedFriendReply, /预计约 4 分钟/);
       assert.equal(await page.locator('[data-lc-copy-friend]').first().innerText(), '已通知');
 
-      if (await page.locator('[data-lc-copy-friend]').count() >= 2) {
-        assert.equal(await page.locator('[data-lc-copy-friend]').nth(1).innerText(), '催发请求');
-        await page.locator('[data-lc-copy-friend]').nth(1).click();
-        await page.waitForFunction(() => (window.__copiedTexts || []).length >= 2);
-        const copiedRemind = await page.evaluate(() => window.__copiedTexts[1]);
-        assert.match(copiedRemind, /请尽快发送配将请求给我/);
-        assert.equal(await page.locator('[data-lc-copy-friend]').nth(1).innerText(), '已催发');
-      }
+      const remindBtn = page.locator('[data-lc-copy-friend="u10"]');
+      assert.equal(await remindBtn.innerText(), '催发请求');
+      await remindBtn.click();
+      await page.waitForFunction(() => (window.__copiedTexts || []).length >= 2);
+      const copiedRemind = await page.evaluate(() => window.__copiedTexts[1]);
+      assert.match(copiedRemind, /请尽快发送配将请求给我/);
+      assert.equal(await remindBtn.innerText(), '已催发');
 
       await page.click('[data-lc-qtab="waiting"]');
       await page.locator('[data-lc-copy-reply]').first().waitFor();
