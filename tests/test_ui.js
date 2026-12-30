@@ -1040,6 +1040,73 @@ async function main() {
   const filteredHtml = vm.runInContext(`renderMustHeroItems(S.personal.recommend.data.showcase.must.options, null, '司马')`, context);
   assert.ok(filteredHtml.includes('司马懿(晋步)') && !filteredHtml.includes('荀彧(魏骑)'), filteredHtml);
 
+  // Better-top prompt bar: stays visible even alongside unlock bar, does not duplicate better_hint
+  // inside unlock details or plain prefs-note, escapes HTML, guards invalid targets, and switches via personalClick.
+  const betterHtmlLocked = vm.runInContext(`(() => {
+    const d = S.personal.recommend.data;
+    d.showcase.top = 5;
+    d.showcase.unlock = { mode: 'alliance', reports: 500, max_reports: 2000, unlocked: 2, top: 5, next_threshold: 1000, remaining: 500 };
+    d.showcase.better_top = 4;
+    d.showcase.better_hint = '当前按主 5 队需凑满 5 队，可切换主 4 队对比 <tag>。';
+    d.note = '保留 3 队，新增推荐 2 队。' + d.showcase.better_hint + '同盟战报达标后自动解锁。';
+    S.personal.recommend.mustOpen = false;
+    S.personal.recommend.key = '';
+    renderPersonal('recommend');
+    return $('personal-recommend').innerHTML;
+  })()`, context);
+  assert.ok(betterHtmlLocked.includes('sc-better-bar') && betterHtmlLocked.includes('sc-unlock-bar'), betterHtmlLocked);
+  assert.ok(betterHtmlLocked.includes('data-pfilter="top" data-value="4"') && betterHtmlLocked.includes('切主 4 队对比'), betterHtmlLocked);
+  assert.ok(betterHtmlLocked.includes('&lt;tag&gt;') && !betterHtmlLocked.includes('<tag>'), betterHtmlLocked);
+  assert.equal(betterHtmlLocked.split('可切换主 4 队对比').length - 1, 1, 'better_hint must not duplicate into unlock help');
+  assert.ok(!betterHtmlLocked.includes('style='), 'better-top bar HTML must have zero inline style attributes');
+  const betterHtmlMixed = vm.runInContext(`(() => {
+    const d = S.personal.recommend.data;
+    d.showcase.unlock = null;
+    d.note = '保留 3 队，新增推荐 2 队。' + d.showcase.better_hint;
+    S.personal.recommend.key = '';
+    renderPersonal('recommend');
+    return $('personal-recommend').innerHTML;
+  })()`, context);
+  assert.ok(betterHtmlMixed.includes('sc-better-bar') && betterHtmlMixed.includes('prefs-note') && betterHtmlMixed.includes('保留 3 队'), betterHtmlMixed);
+  assert.equal(betterHtmlMixed.split('可切换主 4 队对比').length - 1, 1, 'better_hint must not duplicate into prefs-note');
+  const betterHtmlNoDup = vm.runInContext(`(() => {
+    const d = S.personal.recommend.data;
+    d.note = d.showcase.better_hint;
+    S.personal.recommend.key = '';
+    renderPersonal('recommend');
+    return $('personal-recommend').innerHTML;
+  })()`, context);
+  assert.ok(betterHtmlNoDup.includes('sc-better-bar') && !betterHtmlNoDup.includes('prefs-note'), betterHtmlNoDup);
+  const betterHtmlInvalid = vm.runInContext(`(() => {
+    const d = S.personal.recommend.data;
+    d.showcase.better_top = 5;
+    S.personal.recommend.key = '';
+    renderPersonal('recommend');
+    return $('personal-recommend').innerHTML;
+  })()`, context);
+  assert.ok(!betterHtmlInvalid.includes('sc-better-bar'), 'better_top >= top must not render bar');
+  // Simulate clicking the 1-click switch button via personalClick: updates top=4 while keeping keep/wander.
+  const clickedQuery = await vm.runInContext(`(async () => {
+    S.personal.recommend.query = { top: '5', keep: '1', wander: '0' };
+    const fakeBtn = { type: 'button', dataset: { pfilter: 'top', value: '4' } };
+    const fakeEv = { target: { closest: (sel) => (sel === '[data-pfilter]' ? fakeBtn : null) } };
+    personalClick(fakeEv);
+    await new Promise((r) => setTimeout(r, 10));
+    return S.personal.recommend.query;
+  })()`, context);
+  assert.equal(clickedQuery.top, '4');
+  assert.equal(clickedQuery.keep, '1');
+  assert.equal(clickedQuery.wander, '0');
+  const betterHtmlCleared = vm.runInContext(`(() => {
+    const d = S.personal.recommend.data;
+    d.showcase.better_top = null;
+    d.showcase.better_hint = null;
+    S.personal.recommend.key = '';
+    renderPersonal('recommend');
+    return $('personal-recommend').innerHTML;
+  })()`, context);
+  assert.ok(!betterHtmlCleared.includes('sc-better-bar'), betterHtmlCleared);
+
   // 3-way tool window layout helpers (16:9 / 4:3 / 9:16) in UI & Electron main geometry
   for (const [raw, want, label] of [
     ['landscape', 'landscape', '横屏 16:9'],
@@ -1093,6 +1160,34 @@ async function main() {
   assert.equal(vm.runInContext(`normalizeToolLayout('43')`, geomCtx), 'classic43');
   assert.equal(vm.runInContext(`normalizeToolLayout('9:16')`, geomCtx), 'portrait');
   assert.equal(vm.runInContext(`normalizeToolLayout('unknown')`, geomCtx), 'landscape');
+
+  // Silent update is hidden from banners/about; chat mention push hides when notices are disabled
+  const silentHidden = vm.runInContext(`(() => {
+    const d = {
+      app_version: '1.40.27',
+      site: '',
+      tokens: [{ state: 'ok', approved: true, role: { id: 1, label: '甲 · 盟 · 100区' }, features: { notices: false } }],
+      capture: { state: 'running', connections: 1 },
+      notices_enabled: false,
+      settings: {},
+      update: { version: '1.40.28', state: 'ready', notes: '', silent: true },
+      chat: { state: 'online', name: '路人甲', using: 0, mention_push: false, phone: false, messages: [] },
+    };
+    S.data = d;
+    S.page = 'about';
+    render();
+    const aboutText = $('update-state').textContent;
+    const bannerHtml = $('banners').innerHTML;
+    S.page = 'chat';
+    renderChat(d);
+    const mentionHidden = $('chat-mention-tip').classList.contains('hidden');
+    const optsHidden = $('chat-opts').hidden;
+    return { aboutText, hasUpdateBanner: bannerHtml.includes('1.40.28'), mentionHidden, optsHidden };
+  })()`, context);
+  assert.equal(silentHidden.aboutText, '');
+  assert.equal(silentHidden.hasUpdateBanner, false);
+  assert.equal(silentHidden.mentionHidden, true);
+  assert.equal(silentHidden.optsHidden, false);
 
   console.log('UI startup and refresh regression checks passed');
 }

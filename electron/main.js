@@ -600,6 +600,8 @@ function moveToolNextScreen() {
   sendToolWindowStatus();
 }
 
+const ALLOWED_TOOL_HOST = String(process.env.ST_TOOL_HOST || '').trim().toLowerCase() || 'stzb.nzery.dev';
+
 function openTool(rawUrl, title, key = '', reload = false, layout = 'landscape') {
   let parsed;
   try {
@@ -607,7 +609,8 @@ function openTool(rawUrl, title, key = '', reload = false, layout = 'landscape')
   } catch {
     return;
   }
-  if (parsed.protocol !== 'https:' || parsed.pathname !== '/live') return;
+  if (parsed.protocol !== 'https:' || parsed.port || parsed.pathname !== '/live') return;
+  if (parsed.hostname.toLowerCase() !== ALLOWED_TOOL_HOST) return;
   const toolOrigin = parsed.origin;
   const winTitle = String(title || '工作台').slice(0, 40);
   const nextKey = String(key || '');

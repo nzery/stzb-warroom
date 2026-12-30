@@ -1237,6 +1237,96 @@ class AppTests(unittest.TestCase):
         self.assertTrue(app.relaunch)
         self.assertTrue(app.quit.wait(10))
 
+    def test_server_update_notes_override_and_silent_mode(self):
+        now = [3000.0]
+        unittest.mock.patch.object(appmod.time, "monotonic", lambda: now[0]).start()
+        self.addCleanup(unittest.mock.patch.stopall)
+
+        # 1. Server returns custom notes -> overrides public release notes
+        app = self.app(saved=GOOD)
+        self.server.json = unittest.mock.Mock(return_value={
+            "version": "9.0.0", "configured": True, "silent": False, "notes": "专属更新说明",
+        })
+        with unittest.mock.patch.object(appmod.updates, "site", lambda: None):
+            self.assertEqual(app.check_update(), {"latest": "9.0.0", "newer": True})
+        self.assertEqual(app.snapshot()["update"]["notes"], "专属更新说明")
+        with unittest.mock.patch.object(appmod, "__version__", "9.0.0"):
+            self.assertEqual(self.app().snapshot()["updated"], {"version": "9.0.0", "notes": "专属更新说明"})
+
+        # 2. Server marks release silent -> hidden from UI & window countdown, but restarts in tray
+        #    and does not pop updated banner after restart
+        (self.folder / "settings.json").unlink(missing_ok=True)
+        app_s = self.app(saved=GOOD)
+        opened = [True]
+        app_s.window_open = lambda: opened[0]
+        app_s.capture["backend"] = "dumpcap"
+        self.server.json = unittest.mock.Mock(return_value={
+            "version": "9.0.0", "configured": True, "silent": True, "notes": "",
+        })
+        with unittest.mock.patch.object(appmod.updates, "site", lambda: None), \
+                unittest.mock.patch.object(appmod.updates, "code_only", lambda _r: True), \
+                unittest.mock.patch.object(appmod.updates, "installed", lambda _r: True):
+            self.assertEqual(app_s.check_update(manual=True), {"latest": appmod.__version__, "newer": False})
+        self.assertIsNone(app_s.snapshot()["update"])
+        # Open window: no countdown and no forced restart
+        self.assertFalse(app_s._auto_restart_update())
+        self.assertIsNone(app_s.auto_restart_deadline)
+        self.assertFalse(app_s.relaunch)
+        # Closing window (tray): restarts silently into downloaded code
+        opened[0] = False
+        self.assertTrue(app_s._auto_restart_update())
+        self.assertTrue(app_s.relaunch)
+        self.assertTrue(app_s.quit.wait(10))
+        # After restarting into 9.0.0: no "updated" banner even if check_update runs again
+        with unittest.mock.patch.object(appmod, "__version__", "9.0.0"), \
+                unittest.mock.patch.object(appmod.updates, "__version__", "9.0.0"), \
+                unittest.mock.patch.object(appmod.updates, "site", lambda: None):
+            after = self.app(saved=GOOD)
+            self.assertIsNone(after.snapshot()["updated"])
+            after.check_update()
+            self.assertIsNone(after.snapshot()["updated"])
+
+        # 3. Round-trip: silent full package becomes visible immediately when 426 outdated is triggered,
+        #    or when server later flips to non-silent notes
+        (self.folder / "settings.json").unlink(missing_ok=True)
+        app_f = self.app(saved=GOOD)
+        self.server.json = unittest.mock.Mock(return_value={
+            "version": "9.0.0", "configured": True, "silent": True, "notes": "",
+        })
+        with unittest.mock.patch.object(appmod.updates, "site", lambda: None):
+            app_f.check_update()
+        self.assertIsNone(app_f.snapshot()["update"])
+        app_f.outdated_at = 3000.0
+        self.assertEqual(app_f.snapshot()["update"]["version"], "9.0.0")
+        app_f.outdated_at = None
+        self.server.json = unittest.mock.Mock(return_value={
+            "version": "9.0.0", "configured": True, "silent": False, "notes": "新解锁功能更新",
+        })
+        with unittest.mock.patch.object(appmod.updates, "site", lambda: None):
+            self.assertEqual(app_f.check_update(), {"latest": "9.0.0", "newer": True})
+        self.assertEqual(app_f.snapshot()["update"]["notes"], "新解锁功能更新")
+        # Updating notes before restart refreshes stored update_notes; downgrading back to silent hides update
+        self.server.json = unittest.mock.Mock(return_value={
+            "version": "9.0.0", "configured": True, "silent": False, "notes": "热改后说明",
+        })
+        with unittest.mock.patch.object(appmod.updates, "site", lambda: None):
+            app_f.check_update()
+        self.assertEqual(app_f.settings["update_notes"]["notes"], "热改后说明")
+        self.server.json = unittest.mock.Mock(return_value={
+            "version": "9.0.0", "configured": True, "silent": True, "notes": "",
+        })
+        with unittest.mock.patch.object(appmod.updates, "site", lambda: None):
+            app_f.check_update()
+        self.assertIsNone(app_f.snapshot()["update"])
+
+        # 4. Fallback on server error / unconfigured -> keeps public notes
+        (self.folder / "settings.json").unlink(missing_ok=True)
+        app_err = self.app(saved=GOOD)
+        self.server.json = unittest.mock.Mock(side_effect=OSError("offline"))
+        with unittest.mock.patch.object(appmod.updates, "site", lambda: None):
+            self.assertEqual(app_err.check_update(), {"latest": "9.0.0", "newer": True})
+        self.assertEqual(app_err.snapshot()["update"]["notes"], "本次更新……")
+
     def test_shutdown_keeps_temporary_accounts_when_relaunching(self):
         app = self.app(saved=GOOD)
         forgotten = []

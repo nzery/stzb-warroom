@@ -53,6 +53,7 @@ PERSONAL_PAGES = ("players", "recommend")
 PHONE = "/v1/client/phone"
 PHONE_PARTS = ("guide", "node", "rules", "sub")  # what the phone page asks for at a time
 DIAGNOSTICS = "/v1/client/diagnostics"
+UPDATE_NOTES = "/v1/client/update-notes"
 DIAGNOSTICS_MAX = 60000  # characters the server takes
 LOG_FILE = "app.log"
 LOG_MAX_BYTES = 256 * 1024  # rotate app.log -> app.log.1 (~512 KB total cap)
@@ -174,8 +175,10 @@ class App:
         self._phone_rejected = set()  # paused until a successful account check
         self._phone_links = {}  # short-lived copy handles, per account
         self._kept_source = None  # running PktMonCapture kept across add/remove token to avoid repeat UAC prompts
-        self.update = None  # a newer release: {"version", "url", "code_only", "state", "error"}
+        self.update = None  # a newer release: {"version", "url", "code_only", "state", "error", "notes", "silent"}
         self.update_lock = threading.Lock()  # one download at a time
+        self._recheck_update = False
+        self._update_caps = None
         self._transport_downloading = False
         self._transport_retry = None
         # The downloaded version the launcher could not start, so the exe's own runs: only a start changes it.
@@ -349,6 +352,11 @@ class App:
                             if self.capture.get("state") in ("starting", "running") and self.capture.get("backend")
                             else self.capture_method()[0])
             update = dict(self.update) if self.update else None
+            if update:
+                if update.get("silent") and self.outdated_at is None:
+                    update = None
+                else:
+                    update.pop("silent", None)
             if update and self.auto_restart_at is not None and self.auto_restart_version == update.get("version"):
                 update["auto_restart_at"] = self.auto_restart_at
             return {
@@ -2084,38 +2092,88 @@ class App:
 
     # release check, diagnostics -----------------------------------------------------
 
+    def _account_caps_sig(self):
+        with self.lock:
+            checked = [self.accounts.get(t) for t in self.tokens if isinstance(self.accounts.get(t), dict)]
+            approved = sum(1 for a in checked if a.get("approved") and a.get("role"))
+            notices = any(self._status_notices_enabled(a) for a in checked if a.get("approved") and a.get("role"))
+            extra = any(a.get("live_coach") is True for a in checked if a.get("approved"))
+            return (approved, notices, extra)
+
+    def _fetch_update_notes(self, version):
+        """Ask the server for release notes tailored to this computer's tokens, or None to fall back."""
+        with self.lock:
+            tokens = [t for t in self.tokens
+                      if (self.accounts.get(t) or {}).get("state") != "invalid"]
+        if not tokens or not getattr(self, "server", None):
+            return None
+        try:
+            data = self.server.json(f"{UPDATE_NOTES}?{urlencode({'v': str(version)})}", tokens, timeout=8)
+        except Exception:
+            return None
+        if not isinstance(data, dict) or data.get("configured") is not True:
+            return None
+        text = str(data.get("notes") or "").strip()[:updates.NOTES_LIMIT]
+        return {"silent": bool(data.get("silent")), "notes": text}
+
     def check_update(self, *, manual=False):
         """Look for a newer release. When only its code is needed it is downloaded right away
         (in the background) and runs from the next start; otherwise the player downloads it."""
+        with self.lock:
+            self._recheck_update = False
         release = updates.latest(self.opener)
         newer = updates.newer(release)
+        ver = release["version"]
+        policy = self._fetch_update_notes(ver) if (newer or ver == __version__) else None
+        if policy is not None:
+            effective_notes = policy["notes"]
+            silent = policy["silent"]
+        else:
+            effective_notes = release.get("notes") or ""
+            silent = False
         update = None
         if newer:
             code_only = updates.code_only(release)
-            update = {"version": release["version"], "url": release["url"], "code_only": code_only,
+            update = {"version": ver, "url": release["url"], "code_only": code_only,
                       "state": "ready" if code_only and updates.installed(release) else
                       "downloading" if code_only else "available", "error": None,
-                      "notes": release.get("notes") or ""}
+                      "notes": effective_notes, "silent": silent}
         with self.lock:
+            forced = self.outdated_at is not None
             busy = self.update and self.update["state"] == "downloading" and update and \
                 self.update["version"] == update["version"]
-            if not busy:
+            if busy:
+                self.update["notes"] = effective_notes
+                self.update["silent"] = silent
+            else:
                 self.update = update
+            self._update_caps = self._account_caps_sig()
             # Kept, so the first start of that version says what it brought (``updated``); also when this
             # already is the newest version and nothing was kept for it (updated by a version before this one).
             kept = self.settings.get("update_notes")
             kept = kept if isinstance(kept, dict) else {}
-            target = update or (release if release["version"] == __version__ else None)
-            if target and release.get("notes") and kept.get("version") != target["version"]:
-                self.settings["update_notes"] = {"version": target["version"], "notes": release["notes"]}
-                self._write_settings()
-        result = {"latest": release["version"], "newer": newer}
+            target = update or (release if ver == __version__ else None)
+            if target:
+                if silent and policy is not None:
+                    desired = {"version": target["version"], "notes": "", "silent": True, "shown": True}
+                    if kept != desired:
+                        self.settings["update_notes"] = desired
+                        self._write_settings()
+                elif effective_notes:
+                    same_ver = kept.get("version") == target["version"]
+                    was_silent = same_ver and kept.get("silent") is True and not kept.get("notes")
+                    unshown_changed = same_ver and not kept.get("shown") and kept.get("notes") != effective_notes
+                    if not same_ver or was_silent or unshown_changed:
+                        self.settings["update_notes"] = {"version": target["version"], "notes": effective_notes}
+                        self._write_settings()
+        hide_update = bool(update and update.get("silent") and not forced)
+        result = {"latest": __version__, "newer": False} if hide_update else {"latest": ver, "newer": newer}
         if update and update["state"] == "downloading" and not busy:
             threading.Thread(target=self._download_update, args=(release,), name="update", daemon=True).start()
         elif not busy:
             if update and update["state"] == "ready":
                 self.poke.set()
-            message = self._check_transport(release, manual=manual and not newer)
+            message = self._check_transport(release, manual=manual and (not newer or hide_update))
             if message:
                 result["repair"] = message
         self.touch()
@@ -2239,12 +2297,19 @@ class App:
                     changed = True
             else:
                 version = update["version"]
+                silent_wait = bool(update.get("silent") and self.outdated_at is None)
                 if not self.window_open():
                     self.relaunch = True
                     self.auto_restart_deadline = None
                     self.auto_restart_at = None
                     self.auto_restart_version = None
                     trigger = version
+                elif silent_wait:
+                    if self.auto_restart_deadline is not None:
+                        self.auto_restart_deadline = None
+                        self.auto_restart_at = None
+                        self.auto_restart_version = None
+                        changed = True
                 else:
                     now_mono = time.monotonic()
                     if self.auto_restart_version != version or self.auto_restart_deadline is None:
@@ -2478,10 +2543,15 @@ class App:
                 checked = {t: now if t in due else checked[t] for t in self.tokens}
             if due:
                 self.check_accounts(asked, due=due)
+                caps = self._account_caps_sig()
+                with self.lock:
+                    if self.update and self._update_caps is not None and caps != self._update_caps:
+                        self._recheck_update = True
             if self.outdated_at is not None and self._update_outdated():
                 return
-            if now >= next_update:
-                next_update = now + UPDATE_EVERY + random.uniform(0, UPDATE_JITTER)
+            if now >= next_update or self._recheck_update:
+                if now >= next_update:
+                    next_update = now + UPDATE_EVERY + random.uniform(0, UPDATE_JITTER)
                 try:
                     self.check_update()
                 except ValueError:

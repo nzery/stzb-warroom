@@ -407,7 +407,8 @@ function render() {
   $('about-version').textContent = d.app_version;
   $('site-link').classList.toggle('hidden', !d.site);
   if (d.site) $('site-link').href = d.site;
-  $('update-state').textContent = d.update ? UPDATE_STATE[d.update.state]?.(d.update.version) || ''
+  const visibleUpdate = d.update && !d.update.silent ? d.update : null;
+  $('update-state').textContent = visibleUpdate ? UPDATE_STATE[visibleUpdate.state]?.(visibleUpdate.version) || ''
     : d.load_failed ? '上次更新未能启动，当前仍在使用原版本。' : S.updateMessage || '';
 }
 
@@ -581,7 +582,8 @@ function renderBanners(d, visible = visibleNotices()) {
   for (const hint of d.hints || []) {
     if (!S.dismissed.has(hint.id)) parts.push(banner('warn', 'info', esc(hint.text), '', hint.id));
   }
-  if (d.update) parts.push(updateBanner(d.update, d));
+  const visibleUpdate = d.update && !d.update.silent ? d.update : null;
+  if (visibleUpdate) parts.push(updateBanner(visibleUpdate, d));
   else if (d.load_failed) parts.push(banner('warn', 'info', `下载的新版本 <b>${esc(d.load_failed)}</b> 在这台电脑上没能启动，现在用的还是 ${esc(d.app_version)}。请下载完整安装包，解压后替换原来的程序文件夹。`));
   // The first start of a new version: what it brought, until the player closes it.
   const updatedId = d.updated ? 'updated-' + d.updated.version : '';
@@ -1561,6 +1563,20 @@ function scGapPanel(kind, item, gap, wander, top) {
     + `</div></div>${focusHtml}</section>`;
 }
 
+function scBetterTopBar(sc) {
+  const target = Number(sc && sc.better_top);
+  const curTop = Number(sc && sc.top) || 5;
+  if (!Number.isInteger(target) || target < 3 || target >= curTop || target > 4) return '';
+  const wander = Boolean(sc && sc.wander);
+  const hint = (sc && sc.better_hint)
+    ? String(sc.better_hint)
+    : `当前方案精简为主 ${target} 队时，整体单队${wander ? '胜率' : '强度'}更高。`;
+  return `<div class="sc-better-bar">`
+    + `<div class="sc-better-l"><span class="sc-better-tag">精简更强</span><span class="sc-better-txt">${esc(hint)}</span></div>`
+    + `<button type="button" class="btn small sc-better-btn" data-pfilter="top" data-value="${target}">切主 ${target} 队对比</button>`
+    + `</div>`;
+}
+
 function showcaseView(d) {
   const sc = d && d.showcase;
   if (!sc || typeof sc !== 'object') return '';
@@ -1579,13 +1595,17 @@ function showcaseView(d) {
   const teams = sc.teams || [];
   if (!teams.length) return '';
   const kpiHtml = scKpiBar(sc.summary, wander);
-  const unlockHtml = scUnlockBar(sc.unlock, d.note, teams.length);
-  const showPlainNote = !unlockHtml && d.note;
-  const noteHtml = showPlainNote ? `<p class="muted prefs-note">${esc(d.note)}</p>` : '';
+  const betterHtml = scBetterTopBar(sc);
+  let cleanNote = d.note ? String(d.note) : '';
+  if (cleanNote && betterHtml && sc.better_hint) {
+    cleanNote = cleanNote.replace(String(sc.better_hint), '').trim();
+  }
+  const unlockHtml = scUnlockBar(sc.unlock, cleanNote, teams.length);
+  const noteHtml = (!unlockHtml && cleanNote) ? `<p class="muted prefs-note">${esc(cleanNote)}</p>` : '';
   const oddFeatured = teams.length === 1 || teams.length === 3 || teams.length === 5;
   const boardCls = `sc-board${teams.length === 1 ? ' is-single' : ''}`;
   const cardsHtml = teams.map((t, idx) => scTeamCard(t, oddFeatured && idx === 0, wander)).join('');
-  return `<div class="sc-wrap">${kpiHtml}${unlockHtml}${noteHtml}<div class="${boardCls}">${cardsHtml}</div></div>`;
+  return `<div class="sc-wrap">${kpiHtml}${betterHtml}${unlockHtml}${noteHtml}<div class="${boardCls}">${cardsHtml}</div></div>`;
 }
 
 const level = (value) => (['good', 'bad', 'warn', 'muted'].includes(value) ? ` ${value}` : '');
@@ -2496,9 +2516,11 @@ function renderChat(d) {
     }).join('')}</div>` : '';
   }
   // @ pushes (2026-11-12): an admin's @ always reaches the phone; another player's only when switched on.
+  const chatNoticesOn = noticesEnabled(d) && !(d.tokens?.[c.using]?.features?.notices === false);
   $('chat-opts').hidden = c.state !== 'online' || typeof c.mention_push !== 'boolean';
+  $('chat-mention-tip').classList.toggle('hidden', !chatNoticesOn);
   if (!S.busy.has('chat-mention')) $('chat-mention').checked = c.mention_push === true;
-  $('chat-mention').disabled = !c.phone;
+  $('chat-mention').disabled = !chatNoticesOn || !c.phone;
   // Said on hovering 通知提醒, not beside it (2026-11-13 user).
   $('chat-mention-tip').title = c.phone ? '勾选后其他成员 @ 你时也会发出手机推送' : '先绑定手机推送，才能接收群聊提醒';
   const canSend = c.state === 'online';
@@ -3506,6 +3528,7 @@ function lcBuildMergedRemote(st) {
       rank: idx + 1,
       name: item.sender || `配将卡 ${item.id}`,
       douyin: item.douyin_note || '',
+      note_source: item.note_source || '',
       hero_count: Number(item.hero_count) || 0,
       five_red_count: Number(item.five_red_count) || 0,
       time: lcFmtClock(item.first_opened_at || item.opened_at),
@@ -3520,6 +3543,10 @@ function lcBuildMergedRemote(st) {
       rank: idx + 1,
       name: item.sender || `主公 #${String(idx + 1).padStart(2, '0')}`,
       douyin: item.douyin_note || '',
+      note_source: item.note_source || '',
+      card_opened: Boolean(item.card_opened),
+      chat_candidates: Array.isArray(item.chat_candidates) ? item.chat_candidates : [],
+      recent_chats: Array.isArray(item.recent_chats) ? item.recent_chats : [],
       stage: item.stage || 'pending',
       time: lcFmtClock(item.stage === 'card_sent' ? (item.card_sent_at || item.accepted_at || item.applied_at) : (item.stage === 'accepted' ? (item.accepted_at || item.applied_at) : item.applied_at)),
       age: lcFmtWaitAge(item.stage === 'accepted' ? (item.accepted_at || item.applied_at) : item.applied_at),
@@ -3534,6 +3561,7 @@ function lcBuildMergedRemote(st) {
       char_id: item.char_id || '',
       name: item.sender || `配将卡 ${item.id}`,
       douyin: item.douyin_note || '',
+      note_source: item.note_source || '',
       hero_count: Number(item.hero_count) || 0,
       five_red_count: Number(item.five_red_count) || 0,
       status: item.status || 'done',
@@ -3604,7 +3632,15 @@ function lcBuildMergedRemote(st) {
 }
 
 function lcApplyServerCards(st, cards) {
-  if (!cards || typeof cards !== 'object') return;
+  if (!cards || typeof cards !== 'object' || Array.isArray(cards)) return;
+  if (typeof cards.rev === 'number' && st.remoteRev >= 0 && cards.rev < st.remoteRev) {
+    if (!cards.history_omitted && Array.isArray(cards.history) && st.serverHistoryLoadedRev < cards.rev) {
+      st.serverHistory = cards.history;
+      st.serverHistoryLoadedRev = cards.rev;
+      st.remote = lcBuildMergedRemote(st);
+    }
+    return;
+  }
   st.serverCards = cards;
   if (typeof cards.rev === 'number') st.remoteRev = cards.rev;
   if (typeof cards.history_count === 'number') st.serverHistoryCount = cards.history_count;
@@ -3709,7 +3745,11 @@ async function lcRunRemoteEventLoop(gen) {
       if (st.queueTab === 'history' && st.serverHistoryLoadedRev !== st.remoteRev && st.remoteRev >= 0) {
         lcEnsureHistoryLoaded();
       }
-      // Guard against tight spin if mock/legacy server replies immediately with no delta
+      // Guard against tight spin in standby or if mock/legacy server replies immediately with no delta
+      if (res.standby) {
+        await lcSleepInterruptible(st, 8000);
+        continue;
+      }
       const elapsed = Date.now() - t0;
       if (!isFirst && !changed && elapsed < 250) {
         await lcSleepInterruptible(st, 600);
@@ -3818,7 +3858,10 @@ function lcSendCmd(cmd) {
       // Queue mutations go directly to authoritative server CoachStore (works even if phone canvas is offline!)
       act('live_coach_queue', { index: st.index, body: qBody })
         .then((res) => {
-          const cards = res && res.cards ? res.cards : (res && res.waiting_queue ? res : null);
+          // NOTE: store.list_cards() itself contains a legacy `cards` Array; never treat an Array as the envelope!
+          const cards = res && res.cards && typeof res.cards === 'object' && !Array.isArray(res.cards)
+            ? res.cards
+            : (res && Array.isArray(res.waiting_queue) ? res : null);
           if (cards) {
             if (cards.history_omitted) st.serverHistoryLoadedRev = -1;
             lcApplyServerCards(st, cards);
@@ -4054,36 +4097,72 @@ function lcNoteBtnHtml({ id = '', charId = '', name = '', note = '', cls = '' })
   return `<button type="button" class="btn ghost${hasNote ? '' : ' lc-note-missing'}${cls ? ` ${cls}` : ''}" data-lc-note-edit="1" data-lc-note-id="${esc(id || '')}" data-lc-note-char="${esc(charId || '')}" data-lc-note-name="${esc(name || '')}" data-lc-note-val="${esc(note || '')}">${hasNote ? '改备注' : '补备注'}</button>`;
 }
 
-function lcBuildQueueReplyText(item, waitList, autoMode = false, { pendingEntry = false } = {}) {
+const LC_SWEET_SPOT_SEC = 300;
+
+function lcPaceStepSec(queueLen, autoMode, cutoffActive = false) {
+  if (!autoMode) return 120;
+  if (cutoffActive) return 46;
+  if (queueLen >= 8) return 46;
+  if (queueLen >= 4) return 68;
+  return 90;
+}
+
+function lcComputeQueueEtaMinutes(item, waitList, autoMode = false, { pendingEntry = false, cutoffActive = false, nowSec = Date.now() / 1000 } = {}) {
+  const list = Array.isArray(waitList) ? waitList : [];
+  if (pendingEntry) {
+    const step = lcPaceStepSec(list.length + 1, autoMode, cutoffActive);
+    const queueSec = list.length * step;
+    const effSec = (!cutoffActive && autoMode) ? Math.max(LC_SWEET_SPOT_SEC, queueSec) : Math.max(60, queueSec);
+    return Math.max(cutoffActive ? 1 : (autoMode ? 5 : 1), Math.round(effSec / 60));
+  }
+  const rawRank = Number(item.rank) || (list.findIndex((x) => x && x.id === item.id) + 1) || 1;
+  const ahead = Math.max(0, rawRank - 1);
+  const step = lcPaceStepSec(list.length, autoMode, cutoffActive);
+  const queueSec = ahead * step;
+  const entered = Number(item.first_opened_at || item.opened_at) || 0;
+  const sweetRem = (!cutoffActive && autoMode && entered > 0)
+    ? Math.max(0, Math.min(LC_SWEET_SPOT_SEC, (entered + LC_SWEET_SPOT_SEC) - nowSec))
+    : 0;
+  const effSec = Math.max(queueSec, sweetRem);
+  if (effSec < 45) return 0;
+  return Math.max(1, Math.round(effSec / 60));
+}
+
+function lcBuildQueueReplyText(item, waitList, autoMode = false, { pendingEntry = false, cutoffActive = false } = {}) {
   if (!item || typeof item !== 'object') return '';
   const list = Array.isArray(waitList) ? waitList : [];
+  const hasNote = Boolean(String(item.douyin || '').trim());
   if (pendingEntry) {
     const matched = item.char_id
       ? list.find((x) => x && x.char_id && String(x.char_id) === String(item.char_id))
       : null;
-    if (matched) return lcBuildQueueReplyText(matched, list, autoMode, { pendingEntry: false });
+    if (matched) return lcBuildQueueReplyText(matched, list, autoMode, { pendingEntry: false, cutoffActive });
     if (item.stage === 'accepted') {
-      return '好友已通过，请尽快发送配将请求给我，收到后就帮你录入排队。';
+      return hasNote
+        ? '好友已通过，请尽快发送配将请求给我，收到后就帮你录入排队。'
+        : '好友已通过，请先回复你的抖音昵称，并把配将请求发给我，收到后就帮你录入排队。';
     }
-    if (list.length === 0) {
-      return '卡池信息已录入，直播间马上播放你的配将结果，请到直播间等待避免错过。好友位有限，删除好友是正常流程，不影响排队。';
+    const etaMin = lcComputeQueueEtaMinutes(item, list, autoMode, { pendingEntry: true, cutoffActive });
+    if (!hasNote) {
+      return `配将请求已收到，请直接回复你的抖音昵称，备注好后立刻排进直播间队列，预计约 ${etaMin} 分钟播放，请到抖音直播间等待截屏保存避免错过。好友位有限，删除好友是正常流程，不影响排队。`;
     }
-    const perMin = autoMode ? 1 : 2;
-    const etaMin = Math.max(1, list.length * perMin);
-    return `卡池信息已录入，直播间预计约 ${etaMin} 分钟播放你的配将结果，请到直播间等待避免错过。好友位有限，删除好友是正常流程，不影响排队。`;
+    if (list.length === 0 && (!autoMode || cutoffActive)) {
+      return '卡池信息已录入，直播间马上播放你的配将结果，请到抖音直播间等待截屏保存避免错过。好友位有限，删除好友是正常流程，不影响排队。';
+    }
+    return `卡池信息已录入，直播间预计约 ${etaMin} 分钟播放你的配将结果，请到抖音直播间等待截屏保存避免错过。好友位有限，删除好友是正常流程，不影响排队。`;
   }
   if (item.active) {
-    return '卡池信息已录入，直播间正在播放你的配将结果，快去看看吧。好友位有限，删除好友是正常流程，不影响查看。';
+    return '卡池信息已录入，直播间正在播放你的配将结果，快去抖音直播间截屏保存吧。好友位有限，删除好友是正常流程，不影响查看。';
   }
-  const rawRank = Number(item.rank) || (list.findIndex((x) => x && x.id === item.id) + 1) || 1;
-  const hasActive = list.some((x) => x && x.active);
-  const ahead = hasActive ? Math.max(0, rawRank - 1) : Math.max(0, rawRank - 1);
-  if (ahead === 0) {
-    return '卡池信息已录入，直播间马上播放你的配将结果，请到直播间等待避免错过。好友位有限，删除好友是正常流程，不影响排队。';
+  const etaMin = lcComputeQueueEtaMinutes(item, list, autoMode, { pendingEntry: false, cutoffActive });
+  if (!hasNote) {
+    const waitPart = etaMin > 0 ? `预计约 ${etaMin} 分钟播放` : '即将播放';
+    return `配将请求已收到，请直接回复你的抖音昵称，备注好后立刻排进直播间队列，${waitPart}，请到抖音直播间等待截屏保存避免错过。好友位有限，删除好友是正常流程，不影响排队。`;
   }
-  const perMin = autoMode ? 1 : 2;
-  const etaMin = Math.max(1, ahead * perMin);
-  return `卡池信息已录入，直播间预计约 ${etaMin} 分钟播放你的配将结果，请到直播间等待避免错过。好友位有限，删除好友是正常流程，不影响排队。`;
+  if (etaMin <= 0) {
+    return '卡池信息已录入，直播间马上播放你的配将结果，请到抖音直播间等待截屏保存避免错过。好友位有限，删除好友是正常流程，不影响排队。';
+  }
+  return `卡池信息已录入，直播间预计约 ${etaMin} 分钟播放你的配将结果，请到抖音直播间等待截屏保存避免错过。好友位有限，删除好友是正常流程，不影响排队。`;
 }
 
 function lcRenderWaitRows(waitList, st) {
@@ -4110,10 +4189,12 @@ function lcRenderWaitRows(waitList, st) {
             <span class="lc-qname" title="${esc(item.name)}">${esc(item.name)}</span>
             ${item.active ? '<span class="tag">当前</span>' : ''}
           </div>
-          ${item.douyin ? `<span class="lc-douyin-hi" title="${esc(item.douyin)}">${esc(item.douyin)}</span>` : '<span class="tag warn">未备注</span>'}
+          ${item.douyin
+            ? `<span class="lc-douyin-wrap"><span class="lc-douyin-hi" title="${esc(item.douyin)}">${esc(item.douyin)}</span>${(item.note_source === 'auto_rule' || item.note_source === 'auto_ai') ? '<span class="tag lc-auto-note-tag" title="由私聊自动识别备注，可点改备注调整">自动</span>' : ''}</span>`
+            : '<span class="tag warn">未备注</span>'}
         </div>
         <div class="lc-qitem-foot">
-          <div class="lc-qitem-meta">${item.hero_count} 将 · ${item.five_red_count} 满红${item.time ? ` · ${esc(item.time)}` : ''}</div>
+          <div class="lc-qitem-meta">${Number(item.hero_count) || 0} 将 · ${Number(item.five_red_count) || 0} 满红${item.time ? ` · ${esc(item.time)}` : ''}</div>
           <div class="lc-qitem-btns">
             <button type="button" class="btn ghost lc-copy-btn${sent ? ' is-sent' : ''}" data-lc-copy-reply="${esc(item.id)}" title="复制排队与删好友说明，直接粘贴回复游戏内聊天">${sent ? '已通知' : '复制通知'}</button>
             ${lcNoteBtnHtml({ id: item.id, charId: item.char_id || '', name: item.name, note: item.douyin || '' })}
@@ -4145,10 +4226,12 @@ function lcRenderHistoryRows(histList, st) {
             <span class="lc-qname" title="${esc(item.name)}">${esc(item.name)}</span>
             ${item.status === 'skipped' ? '<span class="tag">已跳过</span>' : ''}
           </div>
-          ${item.douyin ? `<span class="lc-douyin-hi" title="${esc(item.douyin)}">${esc(item.douyin)}</span>` : '<span class="tag warn">未备注</span>'}
+          ${item.douyin
+            ? `<span class="lc-douyin-wrap"><span class="lc-douyin-hi" title="${esc(item.douyin)}">${esc(item.douyin)}</span>${(item.note_source === 'auto_rule' || item.note_source === 'auto_ai') ? '<span class="tag lc-auto-note-tag" title="由私聊自动识别备注，可点改备注调整">自动</span>' : ''}</span>`
+            : '<span class="tag warn">未备注</span>'}
         </div>
         <div class="lc-qitem-foot">
-          <div class="lc-qitem-meta">${item.hero_count} 将 · ${item.five_red_count} 满红${item.time ? ` · ${esc(item.time)}` : ''}</div>
+          <div class="lc-qitem-meta">${Number(item.hero_count) || 0} 将 · ${Number(item.five_red_count) || 0} 满红${item.time ? ` · ${esc(item.time)}` : ''}</div>
           <div class="lc-qitem-btns">
             ${lcNoteBtnHtml({ id: item.id, charId: item.char_id || '', name: item.name, note: item.douyin || '' })}
             ${!st.remote?.canvasOffline ? `<button type="button" class="btn ghost" data-lc-cmd="select_history" data-lc-id="${esc(item.id)}">回看</button>` : ''}
@@ -4214,11 +4297,21 @@ function lcRenderFriendRows(friendList, st) {
           <div class="lc-qitem-title">
             <span class="lc-qrank">${String(pos).padStart(2, '0')}</span>
             <span class="tag${sCls}">${esc(sLbl)}</span>
+            ${!item.douyin && item.card_opened ? '<span class="tag lc-stage-opened" title="已点开卡池暂存，补备注后自动入队">已点卡</span>' : ''}
             ${isStale ? '<span class="tag">久未发请求</span>' : ''}
             <span class="lc-qname" title="${esc(item.name)}">${esc(item.name)}</span>
           </div>
-          ${item.douyin ? `<span class="lc-douyin-hi" title="${esc(item.douyin)}">${esc(item.douyin)}</span>` : '<span class="tag warn">未备注</span>'}
+          ${item.douyin
+            ? `<span class="lc-douyin-wrap"><span class="lc-douyin-hi" title="${esc(item.douyin)}">${esc(item.douyin)}</span>${(item.note_source === 'auto_rule' || item.note_source === 'auto_ai') ? '<span class="tag lc-auto-note-tag" title="由私聊自动识别备注，可点改备注调整">自动</span>' : ''}</span>`
+            : '<span class="tag warn">未备注</span>'}
         </div>
+        ${!item.douyin && ((Array.isArray(item.chat_candidates) && item.chat_candidates.length) || (Array.isArray(item.recent_chats) && item.recent_chats.length))
+          ? `<div class="lc-cand-row">${
+              Array.isArray(item.chat_candidates) && item.chat_candidates.length
+                ? `<span class="lc-cand-lbl">私聊候选</span>${item.chat_candidates.slice(0, 4).map((c) => `<button type="button" class="btn ghost lc-cand-chip${c.recommended ? ' is-rec' : ''}" data-lc-quick-note="${esc(c.text)}" data-lc-char="${esc(item.char_id)}" data-lc-name="${esc(item.name)}" title="点击直接设为该观众抖音备注">${c.recommended ? '★ ' : ''}${esc(c.text)}</button>`).join('')}`
+                : `<span class="lc-cand-lbl">私聊</span><span class="lc-cand-msg" title="${esc(item.recent_chats.join(' / '))}">「${esc(item.recent_chats[item.recent_chats.length - 1])}」</span>`
+            }</div>`
+          : ''}
         <div class="lc-qitem-foot">
           <div class="lc-qitem-meta">${metaLabel}</div>
           <div class="lc-qitem-btns">
@@ -4361,7 +4454,7 @@ function lcRenderRemoteDeck(st) {
         ${lcNoteBtnHtml({ id: cur.id, charId: cur.char_id || '', name: cur.name, note: cur.douyin || '', cls: 'lc-now-edit' })}
       </div>
       <div class="lc-now-sub">
-        <span class="lc-now-stats">${cur.hero_count} 将 · ${cur.five_red_count} 满红${cur.sum_ratio != null ? ` · ${cur.team_count} 队总交换比 ${cur.sum_ratio.toFixed(2)}` : ''}</span>
+        <span class="lc-now-stats">${Number(cur.hero_count) || 0} 将 · ${Number(cur.five_red_count) || 0} 满红${typeof cur.sum_ratio === 'number' && Number.isFinite(cur.sum_ratio) ? ` · ${Number(cur.team_count) || 0} 队总交换比 ${cur.sum_ratio.toFixed(2)}` : ''}</span>
         <div class="lc-now-badges">${statusBadges}</div>
       </div>
     `
@@ -4419,15 +4512,16 @@ function lcRenderRemoteDeck(st) {
       `);
 
   const tryOptions = Array.isArray(r.tryOptions) ? r.tryOptions : [];
-  const tryRowHtml = (r.view === 'gap' && tryOptions.length)
-    ? `<div class="lc-try-row">
+  const hasTryBtns = Boolean(r.view === 'gap' && tryOptions.length);
+  // Fixed-height slot prevents vertical layout jump when auto-broadcast transitions roster <-> gap
+  const tryRowHtml = `<div class="lc-try-row${hasTryBtns ? '' : ' is-idle'}">
         <span class="lc-try-lbl">模拟补强</span>
-        <div class="lc-try-btns">
-          <button type="button" class="btn ghost small${!r.tryTarget ? ' is-on' : ''}" data-lc-try="">补强概览</button>
-          ${tryOptions.map((o) => `<button type="button" class="btn ghost small${r.tryTarget === o.value ? ' is-on' : ''}" data-lc-try="${esc(o.value)}">${esc(o.label)}</button>`).join('')}
-        </div>
-      </div>`
-    : '';
+        <div class="lc-try-btns">${
+          hasTryBtns
+            ? `<button type="button" class="btn ghost small${!r.tryTarget ? ' is-on' : ''}" data-lc-try="">补强概览</button>${tryOptions.map((o) => `<button type="button" class="btn ghost small${r.tryTarget === o.value ? ' is-on' : ''}" data-lc-try="${esc(o.value)}">${esc(o.label)}</button>`).join('')}`
+            : '<span class="lc-try-placeholder">切至「补强」视图后可模拟补齐武将 / 战法</span>'
+        }</div>
+      </div>`;
 
   return `
     <div class="lc-workspace">
@@ -4527,15 +4621,24 @@ function lcRefreshFilteredList() {
 
 function lcAutoPhaseLabel(r) {
   if (!r || !r.autoMode) return '';
-  return {
+  let base = {
     waiting: '自动待命',
     analyzing: '自动·推演',
     preview: '自动·主五',
     pure: '自动·主五',
     gap: '自动·补强',
     gap_sim: '自动·补强主五',
-    standby: '自动待命',
+    standby: '自动·倒计时',
   }[r.autoPhase] || '自动运行中';
+  if (r.autoPhase === 'standby' && Number(r.autoStandbyUntil) > Date.now()) {
+    const sec = Math.max(0, Math.ceil((Number(r.autoStandbyUntil) - Date.now()) / 1000));
+    const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+    const ss = String(sec % 60).padStart(2, '0');
+    base = `自动·倒计时 ${mm}:${ss}`;
+  } else if (r.autoPaceTier) {
+    base = `${base}·${r.autoPaceTier}`;
+  }
+  return base;
 }
 
 function renderLiveCoach(d = S.data) {
@@ -5091,13 +5194,13 @@ if (!MINI) {
         const charId = copyReplyBtn.dataset.lcCopyFriend || '';
         const fitem = flist.find((x) => x && String(x.char_id) === String(charId));
         if (!fitem) return;
-        text = lcBuildQueueReplyText(fitem, wlist, Boolean(r?.autoMode), { pendingEntry: true });
+        text = lcBuildQueueReplyText(fitem, wlist, Boolean(r?.autoMode), { pendingEntry: true, cutoffActive: Boolean(r?.cutoffActive) });
         if (fitem.stage === 'accepted') {
-          okMsg = `已复制「${fitem.name}」的催发请求提醒`;
+          okMsg = fitem.douyin ? `已复制「${fitem.name}」的催发请求提醒` : `已复制「${fitem.name}」的催发请求与抖音昵称提醒`;
           markKey = `r:${fitem.char_id}`;
           markLabel = '已催发';
         } else {
-          okMsg = `已复制「${fitem.name}」的排队与删好友说明`;
+          okMsg = fitem.douyin ? `已复制「${fitem.name}」的排队与删好友说明` : `已复制「${fitem.name}」的排队与索要抖音昵称说明`;
           markKey = `f:${fitem.char_id}`;
           markLabel = '已通知';
         }
@@ -5105,7 +5208,7 @@ if (!MINI) {
         const targetId = copyReplyBtn.dataset.lcCopyReply || '';
         const item = wlist.find((x) => x && String(x.id) === String(targetId));
         if (!item) return;
-        text = lcBuildQueueReplyText(item, wlist, Boolean(r?.autoMode));
+        text = lcBuildQueueReplyText(item, wlist, Boolean(r?.autoMode), { cutoffActive: Boolean(r?.cutoffActive) });
         okMsg = item.active
           ? `已复制「${item.name}」的正在播放通知`
           : `已复制「${item.name}」的排队与删好友说明`;
@@ -5140,6 +5243,21 @@ if (!MINI) {
       } else {
         toast(text);
       }
+      return;
+    }
+    const quickNoteBtn = ev.target.closest('[data-lc-quick-note]');
+    if (quickNoteBtn && !quickNoteBtn.disabled) {
+      blurLcSearch();
+      quickNoteBtn.blur();
+      const charId = String(quickNoteBtn.dataset.lcChar || '').trim();
+      const note = String(quickNoteBtn.dataset.lcQuickNote || '').trim().slice(0, 32);
+      const who = String(quickNoteBtn.dataset.lcName || '').trim();
+      if (!charId || !note) return;
+      lcApplyLocalNote({ charId, note });
+      lcSendCmd({ type: 'set_note', char_id: charId, note });
+      toast(who ? `已为「${who}」备注抖音名：${note}` : `已备注抖音名：${note}`);
+      S.liveCoach.key = '';
+      if (S.page === 'live_coach') renderLiveCoach(S.data);
       return;
     }
     const noteBtn = ev.target.closest('[data-lc-note-edit]');
@@ -5522,3 +5640,17 @@ const first = location.hash.slice(1) || 'notices';
 show(PAGES[first] ? first : 'notices');
 refresh();
 connect();
+if (!MINI) {
+  // Lightweight local 1s countdown text tick for remote standby screen (zero DOM rebuild, zero network)
+  setInterval(() => {
+    if (S.page !== 'live_coach') return;
+    const r = S.liveCoach.remote;
+    if (!r || !r.autoMode || r.autoPhase !== 'standby' || !(Number(r.autoStandbyUntil) > 0)) return;
+    const lbl = lcAutoPhaseLabel(r);
+    const badge = $('lc-auto-badge');
+    if (badge && badge.textContent !== lbl) badge.textContent = lbl;
+    const btnLbl = $('lc-auto-btn-lbl');
+    const nextBtnTxt = `${lbl} · 停止`;
+    if (btnLbl && btnLbl.textContent !== nextBtnTxt) btnLbl.textContent = nextBtnTxt;
+  }, 1000);
+}

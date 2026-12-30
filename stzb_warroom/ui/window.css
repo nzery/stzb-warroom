@@ -623,6 +623,19 @@ body:not(.mini) #notice-list .notice .body.view .vtable { margin: 3px 0 0; borde
   background: linear-gradient(135deg, color-mix(in srgb, var(--red) 16%, transparent), var(--sc-gold-soft)); }
 .sc-grade.lv-sp .sc-grade-code { color: var(--red); }
 
+.sc-better-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap;
+  padding: 8px 13px; border-radius: var(--radius);
+  background: linear-gradient(90deg, var(--sc-gold-soft), var(--sc-card-bg) 72%);
+  border: 1px solid var(--sc-gold-line); box-shadow: var(--card-shine); }
+.sc-better-l { display: flex; align-items: center; gap: 8px; flex: 1 1 240px; min-width: 0; }
+.sc-better-tag { flex: none; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  color: var(--sc-gold-hi); background: var(--sc-gold-soft); border: 1px solid var(--sc-gold-line); white-space: nowrap; }
+.sc-better-txt { font-size: 12.5px; color: var(--text); line-height: 1.45; }
+.sc-better-btn { flex: none; font-weight: 650; border-color: var(--sc-gold-line); color: var(--sc-gold-hi);
+  background: var(--sc-gold-soft); }
+.btn.sc-better-btn:hover:not(:disabled) { border-color: var(--sc-gold);
+  background: color-mix(in srgb, var(--sc-gold) 22%, transparent); }
+
 .sc-unlock-bar { padding: 9px 13px; border-radius: var(--radius); background: var(--sc-card-bg);
   border: 1px solid var(--sc-gold-line); box-shadow: var(--card-shine); display: grid; gap: 6px; }
 .sc-unlock-top { display: flex; align-items: center; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; }
@@ -1106,7 +1119,7 @@ body:not(.mini) #notice-list .notice .body.view .vtable { margin: 3px 0 0; borde
 .lc-now-name.is-idle { color: var(--muted); font-weight: 600; max-width: none; }
 .lc-now-id .tag { flex-shrink: 0; max-width: 136px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lc-now-head .lc-now-edit { flex-shrink: 0; height: 26px; padding: 0 9px; font-size: 11.5px; }
-.lc-now-sub { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; font-size: 12px; color: var(--muted); }
+.lc-now-sub { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 24px; min-height: 24px; font-size: 12px; color: var(--muted); }
 .lc-now-stats { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lc-now-badges { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .lc-now-badges .btn { height: 22px; padding: 0 7px; font-size: 11px; }
@@ -1219,8 +1232,16 @@ body:not(.mini) #notice-list .notice .body.view .vtable { margin: 3px 0 0; borde
 .lc-search-clear:hover { color: var(--text); background: color-mix(in srgb, var(--text) 18%, transparent); }
 .lc-stage-sent { background: var(--negative); color: var(--red); border: 1px solid color-mix(in srgb, var(--red) 35%, var(--line)); flex-shrink: 0; }
 .lc-stage-wait { background: var(--warning); color: var(--amber); border: 1px solid color-mix(in srgb, var(--amber) 35%, var(--line)); flex-shrink: 0; }
+.lc-stage-opened { background: var(--soft); color: var(--accent); border: 1px solid var(--accent-line); flex-shrink: 0; }
+.lc-douyin-wrap { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; max-width: 152px; }
 .lc-douyin-hi { color: var(--accent); font-weight: 650; font-size: 11.5px; padding: 1px 6px; border-radius: 4px;
   background: var(--soft); border: 1px solid var(--accent-line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 112px; flex-shrink: 0; }
+.lc-auto-note-tag { font-size: 10px; padding: 0 4px; line-height: 16px; color: #10b981; background: color-mix(in srgb, #10b981 14%, var(--panel)); border: 1px solid color-mix(in srgb, #10b981 36%, var(--line)); flex-shrink: 0; }
+.lc-cand-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; padding-top: 2px; }
+.lc-cand-lbl { font-size: 10.5px; color: var(--muted); flex-shrink: 0; }
+.lc-cand-chip { height: 22px; padding: 0 7px; font-size: 11px; border-radius: 999px; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lc-cand-chip.is-rec { color: var(--accent); border-color: var(--accent-line); background: var(--soft); font-weight: 650; }
+.lc-cand-msg { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
 .lc-note-missing { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 45%, var(--line)); }
 .lc-copy-btn { color: var(--accent); border-color: var(--accent-line); background: var(--soft); font-weight: 600; }
 .lc-copy-btn:hover { background: color-mix(in srgb, var(--accent) 16%, var(--panel)); }
@@ -1244,12 +1265,15 @@ body:not(.mini) #notice-list .notice .body.view .vtable { margin: 3px 0 0; borde
 .lc-pair-url-row code { flex: 1; min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .lc-pair-steps { margin: 0 0 14px; padding-left: 18px; font-size: 12.5px; line-height: 1.65; color: var(--muted); }
 .lc-pair-steps li + li { margin-top: 4px; }
-.lc-try-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 9px; border-radius: var(--radius-sm);
-  background: var(--panel2); border: 1px solid var(--line); }
-.lc-try-lbl { font-size: 11.5px; color: var(--muted); white-space: nowrap; font-weight: 600; }
-.lc-try-btns { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
-.lc-try-btns .btn { height: 26px; padding: 0 8px; font-size: 11.5px; }
+.lc-try-row { display: flex; align-items: center; gap: 6px; min-height: 40px; padding: 6px 9px; border-radius: var(--radius-sm);
+  background: var(--panel2); border: 1px solid var(--line); overflow: hidden; }
+.lc-try-row.is-idle { opacity: 0.72; }
+.lc-try-lbl { font-size: 11.5px; color: var(--muted); white-space: nowrap; font-weight: 600; flex-shrink: 0; }
+.lc-try-btns { display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; overflow-x: auto; min-width: 0; flex: 1; scrollbar-width: none; }
+.lc-try-btns::-webkit-scrollbar { display: none; }
+.lc-try-btns .btn { height: 26px; padding: 0 8px; font-size: 11.5px; flex-shrink: 0; }
 .lc-try-btns .btn.is-on { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.lc-try-placeholder { font-size: 11.5px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 26px; }
 
 /* Single-select must-include hero popover in recommend toolbar */
 .must-wrap { position: relative; }

@@ -966,7 +966,16 @@ async function checkLiveTool(browser) {
         friend_queue: [
           { char_id: 'u9b', sender: '江东晚发卡', douyin_note: '小晚', stage: 'card_sent', applied_at: 1798111100, accepted_at: 1798111110, card_sent_at: 1798111260 },
           { char_id: 'u9', sender: '江东少年', douyin_note: '小周', stage: 'card_sent', applied_at: 1798111200, accepted_at: 1798111205, card_sent_at: 1798111210 },
-          { char_id: 'u10', sender: '西凉义士', douyin_note: '', stage: 'accepted', applied_at: Math.floor(Date.now() / 1000) - 960, accepted_at: Math.floor(Date.now() / 1000) - 900 },
+          {
+            char_id: 'u10', sender: '西凉义士', douyin_note: '', stage: 'accepted', card_opened: true,
+            chat_candidates: [{ text: '林河', recommended: true, source: 'ai' }, { text: '老哥', recommended: false, source: 'chat' }],
+            recent_chats: ['老哥', '林河'],
+            applied_at: Math.floor(Date.now() / 1000) - 960, accepted_at: Math.floor(Date.now() / 1000) - 900,
+          },
+        ],
+        cards: [
+          { id: 'c1', char_id: 'mc1', sender: '荆州太守', douyin_note: '老铁888', hero_count: 86, five_red_count: 14, opened_at: 1798111300 },
+          { id: 'c2', char_id: 'mc2', sender: '益州先锋', douyin_note: '率土小王', hero_count: 62, five_red_count: 6, opened_at: 1798111360 },
         ],
         history: [],
         history_count: 1,
@@ -987,10 +996,14 @@ async function checkLiveTool(browser) {
       queueReplyFn = (qbody) => {
         if (qbody.action === 'set_note') {
           const item = mobileServerCards.friend_queue.find((x) => x.char_id === qbody.char_id);
-          if (item) item.douyin_note = qbody.note;
+          if (item) {
+            item.douyin_note = qbody.note;
+            if (qbody.note) item.chat_candidates = [];
+          }
           mobileServerCards.rev += 1;
         }
-        return { ...mobileServerCards };
+        // Mirror real server store.list_cards() payload which includes legacy `cards` Array!
+        return { ...mobileServerCards, cards: [...mobileServerCards.waiting_queue] };
       };
       await page.evaluate(() => window.__emitToolWindow({ open: false, fullscreen: false, key: '' }));
       await page.locator('#lc-mobile-btn').waitFor();
@@ -1027,6 +1040,8 @@ async function checkLiveTool(browser) {
       await page.fill('#lc-note-input', '离线直改');
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => document.querySelector('#lc-friend-list')?.innerText.includes('离线直改'));
+      // Regression guard: legacy `cards` Array returned by live_coach_queue must NEVER wipe friend_queue or waiting_queue!
+      assert.equal(await page.locator('#lc-friend-list .lc-qitem').count(), 3, 'live_coach_queue response with legacy cards Array must NOT empty friend_queue');
       assert.equal(queueOps.length, beforeQueueOps + 1, 'Queue note edit must go directly to live_coach_queue');
       assert.equal(queueOps[queueOps.length - 1].action, 'set_note');
       assert.equal(queueOps[queueOps.length - 1].note, '离线直改');
@@ -1113,8 +1128,43 @@ async function checkLiveTool(browser) {
       await remindBtn.click();
       await page.waitForFunction(() => (window.__copiedTexts || []).length >= 2);
       const copiedRemind = await page.evaluate(() => window.__copiedTexts[1]);
-      assert.match(copiedRemind, /请尽快发送配将请求给我/);
+      assert.match(copiedRemind, /请先回复你的抖音昵称，并把配将请求发给我/);
       assert.equal(await remindBtn.innerText(), '已催发');
+
+      // One-click private chat candidate chip sets Douyin note without opening modal
+      const candChip = page.locator('[data-lc-quick-note="林河"][data-lc-char="u10"]');
+      await candChip.waitFor();
+      assert.ok((await candChip.innerText()).includes('★ 林河'), 'AI-recommended candidate chip must show star marker');
+      const opsBeforeQuick = queueOps.length;
+      await candChip.click();
+      await page.waitForFunction(() => document.querySelector('#lc-friend-list')?.innerText.includes('林河'));
+      assert.equal(queueOps[opsBeforeQuick]?.action, 'set_note');
+      assert.equal(queueOps[opsBeforeQuick]?.char_id, 'u10');
+      assert.equal(queueOps[opsBeforeQuick]?.note, '林河');
+
+      // Layout zero-shift check during autoMode roster <-> gap transitions (try-row keeps fixed height!)
+      const topBeforeGap = await page.locator('.lc-toggle-grid').evaluate((el) => Math.round(el.getBoundingClientRect().top));
+      const subHBefore = await page.locator('.lc-now-sub').evaluate((el) => Math.round(el.getBoundingClientRect().height));
+      remotePollReply = {
+        ok: true, online: true, age_sec: 0.2, mode: 'mobile', rev: mobileServerCards.rev, state_seq: 2,
+        playback: {
+          ...slimMobilePlayback,
+          autoMode: true, autoPhase: 'gap', autoPaceTier: '蓄水', view: 'gap',
+          tryOptions: [{ value: 'h100021', label: '+曹操' }, { value: 'both', label: '+两者' }],
+        },
+      };
+      await page.locator('.lc-try-row [data-lc-try="h100021"]').waitFor({ timeout: 4000 });
+      const topDuringGap = await page.locator('.lc-toggle-grid').evaluate((el) => Math.round(el.getBoundingClientRect().top));
+      const subHDuring = await page.locator('.lc-now-sub').evaluate((el) => Math.round(el.getBoundingClientRect().height));
+      assert.equal(topDuringGap, topBeforeGap, `Toggle grid shifted vertically on roster->gap: ${topBeforeGap} -> ${topDuringGap}`);
+      assert.equal(subHDuring, subHBefore, `Now-sub row height changed: ${subHBefore} -> ${subHDuring}`);
+
+      // In autoMode (5-minute sweet-spot), newly sent card_sent replies must quote >= 5 minutes!
+      await page.locator('[data-lc-copy-friend]').first().click();
+      await page.waitForFunction((n) => (window.__copiedTexts || []).length > n, 2);
+      const copiedAutoSweet = await page.evaluate(() => window.__copiedTexts.at(-1));
+      assert.match(copiedAutoSweet, /预计约 5 分钟/, `Expected 5-min sweet-spot ETA in autoMode, got: ${copiedAutoSweet}`);
+      assert.match(copiedAutoSweet, /请到抖音直播间等待截屏保存/, `Expected Douyin screenshot hint, got: ${copiedAutoSweet}`);
 
       await page.click('[data-lc-qtab="waiting"]');
       await page.locator('[data-lc-copy-reply]').first().waitFor();
@@ -1158,6 +1208,47 @@ async function checkLiveTool(browser) {
     await checkBattleTime(browser);
     await checkRecovery(browser);
     await checkLiveTool(browser);
+    // Real-CSS visibility check: #chat-mention-tip must actually be invisible (not overridden by display:inline-flex)
+    // when notices are disabled, while #chat-web-logout stays visible; and silent update shows no update banner.
+    {
+      const pg = await open(browser, 1036, 622, 'light');
+      const liteChat = {
+        ...ready,
+        notices_enabled: false,
+        tokens: ready.tokens.map((a) => ({ ...a, features: { notices: false } })),
+        update: { version: '9.9.9', state: 'ready', notes: '', silent: true },
+        chat: { state: 'online', name: '路人甲', using: 0, mention_push: false, phone: false, messages: [] },
+      };
+      await pg.sync(liteChat);
+      assert.equal(await pg.page.locator('#banners').innerText().then((t) => t.includes('9.9.9')), false);
+      await pg.page.click('[data-page="chat"]');
+      await pg.page.locator('#chat-web-logout').waitFor({ state: 'visible' });
+      assert.equal(await pg.page.locator('#chat-mention-tip').isVisible(), false, 'chat-mention-tip must be hidden in real CSS');
+      assert.equal(await pg.page.locator('#chat-web-logout').isVisible(), true, 'chat-web-logout must remain visible');
+      // Mixed multi-account: notices_enabled=true overall, but active chat speaker has features.notices=false
+      await pg.sync({
+        ...liteChat,
+        notices_enabled: true,
+        tokens: [
+          { ...ready.tokens[0], features: { notices: false } },
+          { ...ready.tokens[0], token: 'sta_b', name: '二号', features: { notices: true } },
+        ],
+        chat: { state: 'online', name: '路人甲', using: 0, mention_push: false, phone: false, messages: [] },
+      });
+      assert.equal(await pg.page.locator('#chat-mention-tip').isVisible(), false, 'per-speaker notices=false must hide chat-mention-tip');
+      await pg.sync({
+        ...liteChat,
+        notices_enabled: true,
+        tokens: [
+          { ...ready.tokens[0], features: { notices: false } },
+          { ...ready.tokens[0], token: 'sta_b', name: '二号', features: { notices: true } },
+        ],
+        chat: { state: 'online', name: '路人乙', using: 1, mention_push: false, phone: true, messages: [] },
+      });
+      assert.equal(await pg.page.locator('#chat-mention-tip').isVisible(), true, 'notices=true speaker must show chat-mention-tip');
+      assert.deepEqual(pg.fixture.errors, []);
+      await pg.page.close();
+    }
     for (const theme of ['light', 'classic']) {
       const popup = await open(browser, 640, 120, theme, 'banner');
       await popup.page.waitForSelector('.banner.in');

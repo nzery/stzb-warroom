@@ -5,6 +5,8 @@ const proto = window.location.protocol;
 const host = window.location.hostname;
 const pathname = window.location.pathname;
 
+const ALLOWED_TOOL_HOST = String((typeof process !== 'undefined' && process.env && process.env.ST_TOOL_HOST) || '').trim().toLowerCase() || 'stzb.nzery.dev';
+
 if (proto === 'http:' && host === '127.0.0.1') {
   contextBridge.exposeInMainWorld('warroomWindow', {
     openMini: () => ipcRenderer.send('mini-open'),
@@ -30,7 +32,7 @@ if (proto === 'http:' && host === '127.0.0.1') {
       return () => ipcRenderer.removeListener('tool-toast', handler);
     },
   });
-} else if (proto === 'https:' && pathname === '/live') {
+} else if (proto === 'https:' && !window.location.port && pathname === '/live' && host.toLowerCase() === ALLOWED_TOOL_HOST) {
   contextBridge.exposeInMainWorld('warroomBridge', {
     emitState: (state) => ipcRenderer.send('tool-state', state),
     emitToast: (msg) => ipcRenderer.send('tool-toast', String(msg || '')),
