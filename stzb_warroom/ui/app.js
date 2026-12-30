@@ -4438,6 +4438,7 @@ function lcRenderRemoteDeck(st) {
 
   // Fixed-height 3-row viewer + progress card (identical geometry whether idle or active)
   const statusBadges = [
+    r.preview ? '<span class="tag warn">12.30推演·非真实数据</span>' : '',
     autoOn ? `<span class="tag lc-auto-badge" id="lc-auto-badge">${esc(autoPhaseLabel)}</span>` : '',
     cur && cur.is_history ? '<span class="tag warn">历史补截中</span>' : '',
     r.analyzing ? '<button type="button" class="btn ghost lc-kbd-btn" data-lc-cmd="skip_ceremony">跳过动画<kbd>Space</kbd></button>' : '',
@@ -4579,6 +4580,7 @@ function lcRenderRemoteDeck(st) {
             ${!st.remoteOnly ? `<button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${normalizeCoachLayout(r.layout) !== 'landscape' ? ' is-on' : ''}" data-lc-cmd="toggle_layout" title="切换画布比例：16:9 / 4:3 / 9:16（快捷键 V）"><span>${coachLayoutLabel(r.layout)}</span><kbd>V</kbd></button>` : ''}
             <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.pureMode ? ' is-on' : ''}" data-lc-cmd="toggle_pure" title="隐藏或显示画布排队栏（快捷键 H）"><span>${r.pureMode ? '显示队列' : '隐藏队列'}</span><kbd>H</kbd></button>
             <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.wander ? ' is-on' : ''}" data-lc-cmd="toggle_wander" title="切换常规 / 流浪军模式（快捷键 W）"><span>${r.wander ? '流浪军' : '常规'}</span><kbd>W</kbd></button>
+            <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.preview ? ' is-warn' : ''}" data-lc-cmd="toggle_preview" title="切换 12.30 新版本推演模式（非更新后真实数据；快捷键 N）"><span>${r.preview ? '12.30推演中' : '12.30推演'}</span><kbd>N</kbd></button>
             <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.maskName ? ' is-on' : ''}" data-lc-cmd="toggle_mask" title="切换显名 / 隐名保护（快捷键 M）"><span>${r.maskName ? '已隐名' : '显名'}</span><kbd>M</kbd></button>
             <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.cutoffActive ? ' is-warn' : ''}" data-lc-cmd="toggle_cutoff" title="切换截单提示（快捷键 J）"><span>${r.cutoffActive ? '已截单' : '截单'}</span><kbd>J</kbd></button>
             ${!st.remoteOnly ? `<button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.showGuide ? ' is-warn' : ''}" data-lc-cmd="toggle_guide" title="开关直播选区红框（快捷键 G）"><span>${r.showGuide ? '关闭红框' : '选区红框'}</span><kbd>G</kbd></button>` : ''}
@@ -5302,6 +5304,7 @@ if (!MINI) {
         top_3: { type: 'set_top', top: 3 },
         toggle_layout: { type: 'toggle_layout' },
         toggle_wander: { type: 'toggle_wander' },
+        toggle_preview: { type: 'toggle_preview' },
         toggle_mask: { type: 'toggle_mask' },
         toggle_pure: { type: 'toggle_pure' },
         toggle_auto: { type: 'toggle_auto' },
@@ -5411,6 +5414,9 @@ if (!MINI) {
     } else if (noMod && k === 'w') {
       ev.preventDefault();
       lcSendCmd({ type: 'toggle_wander' });
+    } else if (noMod && k === 'n') {
+      ev.preventDefault();
+      lcSendCmd({ type: 'toggle_preview' });
     } else if (noMod && k === 'm') {
       ev.preventDefault();
       lcSendCmd({ type: 'toggle_mask' });

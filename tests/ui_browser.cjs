@@ -926,6 +926,11 @@ async function checkLiveTool(browser) {
         window.__emitToolState({ ...window.__lastSnap, view: 'gap', analyzing: false, autoMode: false });
       });
       await page.keyboard.press('Space');
+      await page.keyboard.press('n');
+      await page.evaluate(() => {
+        window.__emitToolState({ ...window.__lastSnap, preview: true });
+      });
+      await page.locator('.lc-now-badges .tag', { hasText: '12.30推演·非真实数据' }).waitFor();
 
       const cmds = await page.evaluate(() => ({ cmds: window.__toolCmds, ctrls: window.__toolControls }));
       assert.ok(cmds.ctrls.includes('fullscreen'));
@@ -937,6 +942,7 @@ async function checkLiveTool(browser) {
       assert.ok(cmds.cmds.some((c) => c.type === 'set_view' && c.view === 'roster'));
       assert.ok(cmds.cmds.some((c) => c.type === 'skip_ceremony'));
       assert.ok(cmds.cmds.some((c) => c.type === 'toggle_wander'));
+      assert.ok(cmds.cmds.some((c) => c.type === 'toggle_preview'));
       assert.ok(cmds.cmds.some((c) => c.type === 'toggle_mask'));
       assert.ok(cmds.cmds.some((c) => c.type === 'toggle_cutoff'));
       assert.ok(cmds.cmds.some((c) => c.type === 'toggle_guide'));
