@@ -3004,3 +3004,149 @@ class NativeWebView2ShellTests(unittest.TestCase):
             self.assertEqual(opened2, [window2.url])
             self.assertTrue(window2._browser_fallback)
             self.assertFalse(window2._browser_fallback_no_wv2)
+
+    def test_live_coach_lan_renderer_validation_auth_and_direct_start_stop(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from stzb_warroom.app import normalize_lan_renderer_url
+
+        # URL normalization & SSRF boundary checks
+        self.assertEqual(normalize_lan_renderer_url(""), "")
+        self.assertEqual(normalize_lan_renderer_url("10.0.0.2:18899"), "http://10.0.0.2:18899")
+        self.assertEqual(normalize_lan_renderer_url("http://127.0.0.1:18899/"), "http://127.0.0.1:18899")
+        for bad in (
+            "https://10.0.0.2:18899",
+            "http://example.com:18899",
+            "http://1.2.3.4:18899",
+            "http://169.254.169.254:18899",
+            "http://100.64.0.1:18899",
+            "http://0.0.0.0:18899",
+            "http://10.0.0.2",
+            "http://10.0.0.2:18899/api",
+            "http://user:pw@10.0.0.2:18899",
+        ):
+            with self.assertRaises(ValueError, msg=bad):
+                normalize_lan_renderer_url(bad)
+
+        received = []
+        reply_view = {"mode": "same"}
+
+        class FakeLanRenderer(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                return
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or "0")
+                body = json.loads(self.rfile.read(n).decode("utf-8")) if n else {}
+                received.append((self.path, body))
+                host = self.headers.get("Host") or f"127.0.0.1:{self.server.server_port}"
+                if self.path == "/api/start":
+                    if reply_view["mode"] == "redirect":
+                        self.send_response(307)
+                        self.send_header("Location", "http://1.2.3.4:80/steal")
+                        self.end_headers()
+                        return
+                    if reply_view["mode"] == "same":
+                        vurl = f"http://{host}/view"
+                    elif reply_view["mode"] == "evil":
+                        vurl = "http://10.0.0.99:9999/view"
+                    else:
+                        vurl = ""
+                    out = {
+                        "ok": True,
+                        "running": True,
+                        "layout": body.get("layout") or "landscape",
+                        "width": 1440 if body.get("layout") == "classic43" else 1920,
+                        "height": 1080,
+                        "view_url": vurl,
+                        "output_mode": "hdmi" if not vurl else "webrtc",
+                    }
+                elif self.path == "/api/stop":
+                    out = {"ok": True}
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                raw = json.dumps(out).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        lan_srv = ThreadingHTTPServer(("127.0.0.1", 0), FakeLanRenderer)
+        lan_thread = threading.Thread(target=lan_srv.serve_forever, daemon=True)
+        lan_thread.start()
+        self.addCleanup(lan_srv.shutdown)
+        self.addCleanup(lan_srv.server_close)
+        lan_base = f"http://127.0.0.1:{lan_srv.server_port}"
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            plain_vault(self)
+            vault.save(root / "tokens.bin", GOOD)
+            srv = FakeServer()
+            orig_json = srv.json
+
+            def coach_json(path, token, body=None, timeout=45):
+                if path.startswith("/v1/client/status"):
+                    base = orig_json(path, token, body=body, timeout=timeout)
+                    base["live_coach"] = True
+                    return base
+                if path == "/v1/client/live-coach/open":
+                    return {
+                        "url": "https://stzb.nzery.dev/live#o=lco_testtoken0123456789012345678901",
+                        "title": "直播配将",
+                        "key": "lc:official",
+                        "layout": "landscape",
+                    }
+                return orig_json(path, token, body=body, timeout=timeout)
+
+            # Fail-closed: before live_coach=True is verified, snapshot hides renderer and all actions are rejected.
+            app = App(srv, root, opener=lambda *a, **k: Response(b"{}"))
+            self.assertNotIn("live_coach_renderer", app.snapshot()["settings"])
+            with self.assertRaises(ValueError):
+                app.live_coach_renderer_set(lan_base)
+            with self.assertRaises(ValueError):
+                app.live_coach_renderer_start(0)
+            with self.assertRaises(ValueError):
+                app.live_coach_renderer_stop(0)
+
+            # Enable live_coach and verify end-to-end start/stop + open_url forwarding + view_url origin guard.
+            srv.json = coach_json
+            app.check_accounts()
+            self.assertEqual(app.snapshot()["settings"].get("live_coach_renderer"), "")
+            saved = app.live_coach_renderer_set(lan_base)
+            self.assertEqual(saved["url"], lan_base)
+            self.assertEqual(app.snapshot()["settings"].get("live_coach_renderer"), lan_base)
+
+            res = app.live_coach_renderer_start(0, layout="classic43", preview=True)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["view_url"], f"{lan_base}/view")
+            self.assertEqual((res["width"], res["height"]), (1440, 1080))
+            self.assertEqual(received[-1][0], "/api/start")
+            self.assertEqual(received[-1][1]["layout"], "classic43")
+            self.assertTrue(received[-1][1]["preview"])
+            self.assertIn("#o=lco_", received[-1][1]["open_url"])
+
+            # HTTP 307 redirect must be blocked (never forward lco_ token to redirected host).
+            reply_view["mode"] = "redirect"
+            with self.assertRaisesRegex(ValueError, "重定向"):
+                app.live_coach_renderer_start(0, layout="landscape")
+
+            # Cross-origin view_url from a misbehaving renderer is stripped (SSRF/open-redirect guard).
+            reply_view["mode"] = "evil"
+            res_evil = app.live_coach_renderer_start(0, layout="landscape")
+            self.assertEqual(res_evil["view_url"], "")
+
+            # Future HDMI direct-output mode returns empty view_url cleanly.
+            reply_view["mode"] = "hdmi"
+            res_hdmi = app.live_coach_renderer_start(0, layout="landscape")
+            self.assertEqual(res_hdmi["view_url"], "")
+            self.assertEqual(res_hdmi["output_mode"], "hdmi")
+
+            self.assertTrue(app.live_coach_renderer_stop(0)["ok"])
+            self.assertEqual(received[-1][0], "/api/stop")
+
+            # Clearing config removes setting cleanly.
+            self.assertEqual(app.live_coach_renderer_set("")["url"], "")
+            self.assertEqual(app.snapshot()["settings"].get("live_coach_renderer"), "")

@@ -360,6 +360,23 @@
     </form>
   </div>
 </div>
+<div id="lc-renderer-modal" class="modal-mask" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="lc-renderer-title">
+    <h3 id="lc-renderer-title">外置局域网渲染设置</h3>
+    <p class="modal-hint">配置同一局域网内的独立渲染主机后，可一键启动远程画布渲染、免输配对码，并自动以目标分辨率打开无边框窗口。</p>
+    <form id="lc-renderer-form">
+      <input id="lc-renderer-input" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="例如 http://192.168.x.x:18899（留空关闭）">
+      <p class="modal-hint">仅支持局域网私有 IPv4 地址；保存后会记住在本机，后续换采集卡直连仍可一键启停。</p>
+      <p id="lc-renderer-err" class="modal-err" hidden></p>
+      <div class="modal-actions lc-note-actions">
+        <button class="btn ghost small" type="button" id="lc-renderer-clear">清除配置</button>
+        <span class="lc-note-spacer" aria-hidden="true"></span>
+        <button class="btn ghost small" type="button" id="lc-renderer-cancel">取消</button>
+        <button class="btn primary small" type="submit" id="lc-renderer-submit">保存配置</button>
+      </div>
+    </form>
+  </div>
+</div>
 <div id="gone" class="gone hidden">
   <div role="status"><span class="mark big"><i data-icon="layers"></i></span><h2>暂时连不上本机程序</h2><p>窗口会自动重连。如果程序已退出，请双击 stzb-warroom.exe 重新打开。</p></div>
 </div>

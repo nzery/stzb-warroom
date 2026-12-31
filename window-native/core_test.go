@@ -98,6 +98,67 @@ func TestValidateToolURLAndSameOrigin(t *testing.T) {
 	if IsExternalHTTP("http:///no-host") || !IsExternalHTTP("https://example.com/a") {
 		t.Fatalf("IsExternalHTTP host check failed")
 	}
+
+	// Private LAN /view stream player validation.
+	for _, valid := range []string{
+		"http://10.0.0.2:18899/view",
+		"http://192.168.0.2:18899/view",
+		"http://172.16.0.5:8080/view",
+		"http://127.0.0.1:18899/view",
+	} {
+		if _, kind, ok := ValidateAnyToolURL(valid); !ok || kind != "lan_view" {
+			t.Fatalf("expected valid lan_view URL %q, got kind=%q ok=%v", valid, kind, ok)
+		}
+	}
+	for _, invalid := range []string{
+		"https://10.0.0.2:18899/view",
+		"http://10.0.0.2/view",
+		"http://10.0.0.2:18899/other",
+		"http://10.0.0.2:18899/view?a=1",
+		"http://10.0.0.2:18899/view#x",
+		"http://user:pass@10.0.0.2:18899/view",
+		"http://example.com:18899/view",
+		"http://1.2.3.4:18899/view",
+	} {
+		if _, _, ok := ValidateAnyToolURL(invalid); ok {
+			t.Fatalf("expected invalid LAN URL %q to be rejected", invalid)
+		}
+	}
+}
+
+func TestResolveExactPhysToolBounds(t *testing.T) {
+	// 4K monitor @ 200% DPI: exact 1920x1080 and 1440x1080 stay 1:1 physical pixels without DPI inflation.
+	uhd := DisplayInfo{
+		ID:       0,
+		Bounds:   Rect{X: 0, Y: 0, Width: 3840, Height: 2160},
+		WorkArea: Rect{X: 0, Y: 0, Width: 3840, Height: 2080},
+		DPI:      192,
+	}
+	r1, _, ok := ResolveExactPhysToolBounds(1920, 1080, []DisplayInfo{uhd}, &uhd)
+	if !ok || r1.Width != 1920 || r1.Height != 1080 {
+		t.Fatalf("expected exact 1920x1080 on 4K@200%%, got %+v ok=%v", r1, ok)
+	}
+	r2, _, ok := ResolveExactPhysToolBounds(1440, 1080, []DisplayInfo{uhd}, &uhd)
+	if !ok || r2.Width != 1440 || r2.Height != 1080 {
+		t.Fatalf("expected exact 1440x1080 on 4K@200%%, got %+v ok=%v", r2, ok)
+	}
+
+	// 1080p monitor @ 150% DPI: 1920x1080 uses full Bounds (1920x1080) instead of shrinking for taskbar;
+	// 9:16 portrait 1080x1920 scales proportionally inside 1920x1080 without overflowing.
+	fhd := DisplayInfo{
+		ID:       1,
+		Bounds:   Rect{X: 0, Y: 0, Width: 1920, Height: 1080},
+		WorkArea: Rect{X: 0, Y: 0, Width: 1920, Height: 1020},
+		DPI:      144,
+	}
+	r3, _, ok := ResolveExactPhysToolBounds(1920, 1080, []DisplayInfo{fhd}, &fhd)
+	if !ok || r3.Width != 1920 || r3.Height != 1080 {
+		t.Fatalf("expected exact 1920x1080 on 1080p@150%%, got %+v ok=%v", r3, ok)
+	}
+	r4, _, ok := ResolveExactPhysToolBounds(1080, 1920, []DisplayInfo{fhd}, &fhd)
+	if !ok || r4.Height != 1080 || r4.Width != 608 {
+		t.Fatalf("expected proportional 608x1080 fit for portrait on 1080p, got %+v ok=%v", r4, ok)
+	}
 }
 
 func TestHighDPIAndNegativeCoordSecondaryDisplayGeometry(t *testing.T) {
@@ -187,23 +248,34 @@ func TestSanitizeASCIIUA(t *testing.T) {
 }
 
 func TestBridgeJSContainsExpectedAPIsAndGuards(t *testing.T) {
-	js := BridgeJS("http://127.0.0.1:54321")
+	jsMain := BridgeJS("http://127.0.0.1:54321", "main")
 	for _, needle := range []string{
 		"window.top !== window",
 		"http://127.0.0.1:54321",
+		`bridgeRole = "main"`,
 		"warroomWindow",
-		"warroomBridge",
 		"openMini",
 		"openTool",
+		"physW",
+		"physH",
 		"toolControl",
 		"toolCmd",
-		"emitState",
-		"copyText",
+	} {
+		if !strings.Contains(jsMain, needle) {
+			t.Fatalf("BridgeJS(main) missing %q", needle)
+		}
+	}
+	jsLan := BridgeJS("http://127.0.0.1:18899", "lan_view")
+	for _, needle := range []string{
+		`bridgeRole = "lan_view"`,
+		"http://127.0.0.1:18899",
+		"bridgeRole === 'main'",
+		"isOfficialTool = (bridgeRole === 'official')",
 		"tool-drag",
 		"tool-resize",
 	} {
-		if !strings.Contains(js, needle) {
-			t.Fatalf("BridgeJS missing %q", needle)
+		if !strings.Contains(jsLan, needle) {
+			t.Fatalf("BridgeJS(lan_view) missing %q", needle)
 		}
 	}
 }

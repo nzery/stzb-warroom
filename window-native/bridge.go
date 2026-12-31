@@ -7,8 +7,8 @@ import (
 
 // BridgeJS returns the document-start script injected into WebView2 so the existing
 // stzb_warroom/ui/app.js and remote /live pages work without code changes.
-// Scoped strictly to top-level documents matching expectedOrigin.
-func BridgeJS(expectedOrigin string) string {
+// Scoped strictly by explicit window role ("main", "official", "lan_view") and expectedOrigin.
+func BridgeJS(expectedOrigin, role string) string {
 	host := AllowedToolHost()
 	return fmt.Sprintf(`(function() {
   if (window.top !== window) return;
@@ -19,6 +19,7 @@ func BridgeJS(expectedOrigin string) string {
   var pathname = window.location.pathname;
   var origin = window.location.origin;
   var expectedOrigin = %q;
+  var bridgeRole = %q;
   var allowedToolHost = %q;
   var wv = window.chrome && window.chrome.webview;
   var sendMsg = wv && typeof wv.postMessage === 'function' ? wv.postMessage.bind(wv) : null;
@@ -54,16 +55,18 @@ func BridgeJS(expectedOrigin string) string {
     });
   }
 
-  if (proto === 'http:' && host === '127.0.0.1' && (!expectedOrigin || origin === expectedOrigin)) {
+  if (bridgeRole === 'main' && proto === 'http:' && host === '127.0.0.1' && (!expectedOrigin || origin === expectedOrigin)) {
     window.warroomWindow = Object.freeze({
       openMini: function() { post('mini-open', null); },
-      openTool: function(url, title, key, reload, layout) {
+      openTool: function(url, title, key, reload, layout, physW, physH) {
         post('tool-open', {
           url: String(url || ''),
           title: String(title || ''),
           key: String(key || ''),
           reload: Boolean(reload),
-          layout: String(layout || 'landscape')
+          layout: String(layout || 'landscape'),
+          physW: Number(physW) > 0 ? Math.round(Number(physW)) : 0,
+          physH: Number(physH) > 0 ? Math.round(Number(physH)) : 0
         });
       },
       toolControl: function(action) { post('tool-control', String(action || '')); },
@@ -72,17 +75,21 @@ func BridgeJS(expectedOrigin string) string {
       onToolWindow: function(fn) { return addListener('tool-window-status', fn); },
       onToolToast: function(fn) { return addListener('tool-toast', fn); }
     });
-  } else if (proto === 'https:' && !window.location.port && pathname === '/live' && host.toLowerCase() === allowedToolHost) {
+  } else if ((bridgeRole === 'official' && proto === 'https:' && !window.location.port && pathname === '/live' && host.toLowerCase() === allowedToolHost)
+      || (bridgeRole === 'lan_view' && proto === 'http:' && pathname === '/view' && expectedOrigin && origin === expectedOrigin)) {
+    var isOfficialTool = (bridgeRole === 'official');
     var toolFullscreen = false;
     addListener('tool-cmd', function(cmd) {
       if (cmd && cmd.type === 'set_fs') toolFullscreen = Boolean(cmd.fullscreen);
     });
-    window.warroomBridge = Object.freeze({
-      emitState: function(state) { if (state && typeof state === 'object') post('tool-state', state); },
-      emitToast: function(msg) { post('tool-toast', String(msg || '')); },
-      copyText: function(text) { post('tool-copy', String(text || '')); },
-      onCommand: function(fn) { return addListener('tool-cmd', fn); }
-    });
+    if (isOfficialTool) {
+      window.warroomBridge = Object.freeze({
+        emitState: function(state) { if (state && typeof state === 'object') post('tool-state', state); },
+        emitToast: function(msg) { post('tool-toast', String(msg || '')); },
+        copyText: function(text) { post('tool-copy', String(text || '')); },
+        onCommand: function(fn) { return addListener('tool-cmd', fn); }
+      });
+    }
 
     // Frameless edge resize (6px hot zone) + CSS -webkit-app-region: drag bridge.
     var EDGE = 6;
@@ -130,7 +137,7 @@ func BridgeJS(expectedOrigin string) string {
       }
     }, true);
   }
-})();`, expectedOrigin, strings.ToLower(host))
+})();`, expectedOrigin, role, strings.ToLower(host))
 }
 
 // ToolStatus mirrors electron/main.js tool-window-status payload.
@@ -150,6 +157,8 @@ type ToolIPCMessage struct {
 	Key    string         `json:"key,omitempty"`
 	Reload bool           `json:"reload,omitempty"`
 	Layout string         `json:"layout,omitempty"`
+	PhysW  int            `json:"physW,omitempty"`
+	PhysH  int            `json:"physH,omitempty"`
 	Action string         `json:"action,omitempty"`
 	Cmd    map[string]any `json:"cmd,omitempty"`
 	Status *ToolStatus    `json:"status,omitempty"`

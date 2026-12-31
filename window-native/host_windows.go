@@ -47,6 +47,9 @@ type webWindow struct {
 	shown             bool
 	allowExternal     bool
 	isTool            bool
+	toolKind          string // "official" | "lan_view"
+	exactPhysW        int
+	exactPhysH        int
 	dpi               int
 	minWidthDIP       int
 	minHeightDIP      int
@@ -471,7 +474,15 @@ func (a *AppHost) attachWebView(w *webWindow, bgDark bool) {
 				ctrl.putVisible(true)
 
 				if enableWebMsg {
-					if err := wv.addScriptOnDocumentCreated(BridgeJS(w.allowedOrigin)); err != nil {
+					role := "main"
+					if w.kind == "tool" {
+						if w.toolKind == "lan_view" {
+							role = "lan_view"
+						} else {
+							role = "official"
+						}
+					}
+					if err := wv.addScriptOnDocumentCreated(BridgeJS(w.allowedOrigin, role)); err != nil {
 						a.diag.Error("wv2-bridge-inject kind=%s err=%v", w.kind, err)
 					}
 				}
@@ -480,6 +491,13 @@ func (a *AppHost) attachWebView(w *webWindow, bgDark bool) {
 					args := (*navStartingArgs)(unsafe.Pointer(argsPtr))
 					target := args.uri()
 					if target == "" || strings.HasPrefix(target, "about:") {
+						return S_OK
+					}
+					if w.kind == "tool" && w.toolKind == "lan_view" {
+						parsedNav, okNav := ValidateLanViewURL(target)
+						if !okNav || !SameOrigin(parsedNav.String(), w.allowedOrigin) {
+							args.putCancel(true)
+						}
 						return S_OK
 					}
 					if !SameOrigin(target, w.allowedOrigin) {
@@ -728,9 +746,11 @@ func (a *AppHost) handleMainWebMessage(raw string) {
 			Key    string `json:"key"`
 			Reload bool   `json:"reload"`
 			Layout string `json:"layout"`
+			PhysW  int    `json:"physW"`
+			PhysH  int    `json:"physH"`
 		}
 		if json.Unmarshal(msg.Payload, &p) == nil {
-			a.openToolInMain(p.URL, p.Title, p.Key, p.Reload, p.Layout)
+			a.openToolInMain(p.URL, p.Title, p.Key, p.Reload, p.Layout, p.PhysW, p.PhysH)
 		}
 	case "tool-control":
 		var action string
@@ -1106,8 +1126,8 @@ func (a *AppHost) stopToolProc() {
 	}
 }
 
-func (a *AppHost) openToolInMain(rawURL, title, key string, reload bool, layout string) {
-	u, ok := ValidateToolURL(rawURL)
+func (a *AppHost) openToolInMain(rawURL, title, key string, reload bool, layout string, physW, physH int) {
+	u, _, ok := ValidateAnyToolURL(rawURL)
 	if !ok {
 		return
 	}
@@ -1123,6 +1143,8 @@ func (a *AppHost) openToolInMain(rawURL, title, key string, reload bool, layout 
 		Key:    key,
 		Reload: reload,
 		Layout: NormalizeToolLayout(layout),
+		PhysW:  physW,
+		PhysH:  physH,
 	})
 }
 
@@ -1139,8 +1161,8 @@ func (a *AppHost) controlToolInMain(action string) {
 
 // --- Tool Window Implementation (runs inside --tool-only child process) ---
 
-func (a *AppHost) openToolWindow(rawURL, title, key string, reload bool, layout string) {
-	parsed, ok := ValidateToolURL(rawURL)
+func (a *AppHost) openToolWindow(rawURL, title, key string, reload bool, layout string, physW, physH int) {
+	parsed, toolKind, ok := ValidateAnyToolURL(rawURL)
 	if !ok {
 		return
 	}
@@ -1149,6 +1171,17 @@ func (a *AppHost) openToolWindow(rawURL, title, key string, reload bool, layout 
 		title = "工作台"
 	}
 	nextLayout := NormalizeToolLayout(layout)
+	useExactPhys := toolKind == "lan_view" && physW >= 320 && physH >= 240 && physW <= 7680 && physH <= 4320
+
+	if a.toolWin != nil && a.toolWin.isAlive() {
+		if a.toolWin.toolKind != toolKind || !SameOrigin(parsed.String(), a.toolWin.allowedOrigin) {
+			// Switching between official HTTPS canvas and LAN video view requires a fresh window/origin binding.
+			// Clear a.toolWin before DestroyWindow so onClose does not emit PostQuitMessage in --tool-only mode.
+			oldWin := a.toolWin
+			a.toolWin = nil
+			procDestroyWindow.Call(oldWin.hwnd)
+		}
+	}
 
 	if a.toolWin != nil && a.toolWin.isAlive() {
 		if r, _, _ := procIsIconic.Call(a.toolWin.hwnd); r != 0 {
@@ -1156,7 +1189,16 @@ func (a *AppHost) openToolWindow(rawURL, title, key string, reload bool, layout 
 		}
 		switched := key != "" && a.toolKey != "" && key != a.toolKey
 		layoutChanged := layout != "" && nextLayout != a.toolLayout
-		if layout != "" {
+		physChanged := (useExactPhys && (a.toolWin.exactPhysW != physW || a.toolWin.exactPhysH != physH)) ||
+			(!useExactPhys && (a.toolWin.exactPhysW != 0 || a.toolWin.exactPhysH != 0))
+		if useExactPhys {
+			a.toolWin.exactPhysW = physW
+			a.toolWin.exactPhysH = physH
+		} else {
+			a.toolWin.exactPhysW = 0
+			a.toolWin.exactPhysH = 0
+		}
+		if layout != "" || physChanged {
 			a.applyToolLayout(nextLayout)
 		}
 		if reload || switched {
@@ -1164,12 +1206,14 @@ func (a *AppHost) openToolWindow(rawURL, title, key string, reload bool, layout 
 				a.toolKey = key
 			}
 			procSetWindowTextW.Call(a.toolWin.hwnd, uintptr(unsafe.Pointer(utf16Ptr(title))))
-			q := parsed.Query()
-			q.Set("_r", fmt.Sprintf("%d", time.Now().UnixMilli()))
-			parsed.RawQuery = q.Encode()
+			if toolKind == "official" {
+				q := parsed.Query()
+				q.Set("_r", fmt.Sprintf("%d", time.Now().UnixMilli()))
+				parsed.RawQuery = q.Encode()
+			}
 			a.toolWin.navigate(parsed.String())
 		} else {
-			if layoutChanged {
+			if layoutChanged && toolKind == "official" {
 				a.toolWin.postEvent("tool-cmd", map[string]any{"type": "set_layout", "layout": nextLayout})
 			}
 			if a.toolWin.shown {
@@ -1185,7 +1229,21 @@ func (a *AppHost) openToolWindow(rawURL, title, key string, reload bool, layout 
 	a.toolLayout = nextLayout
 	spec := ToolSpecs[nextLayout]
 	displays := getDisplays()
-	bounds, disp := ResolveToolBounds(a.toolStorePath(), nextLayout, displays, nil)
+	var bounds Rect
+	var disp DisplayInfo
+	if useExactPhys {
+		var okExact bool
+		bounds, disp, okExact = ResolveExactPhysToolBounds(physW, physH, displays, nil)
+		if !okExact {
+			bounds, disp = ResolveToolBounds(a.toolStorePath(), nextLayout, displays, nil)
+		}
+	} else {
+		bounds, disp = ResolveToolBounds(a.toolStorePath(), nextLayout, displays, nil)
+	}
+	ratio := spec.Ratio
+	if useExactPhys {
+		ratio = float64(physW) / float64(physH)
+	}
 
 	style := uint32(WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN)
 	hInst, _, _ := procGetModuleHandleW.Call(0)
@@ -1209,11 +1267,20 @@ func (a *AppHost) openToolWindow(rawURL, title, key string, reload bool, layout 
 		pendingURL:    parsed.String(),
 		allowExternal: false,
 		isTool:        true,
+		toolKind:      toolKind,
+		exactPhysW:    0,
+		exactPhysH:    0,
 		borderless:    true,
 		dpi:           NormalizeDPI(disp.DPI),
 		minWidthDIP:   spec.MinW,
 		minHeightDIP:  spec.MinH,
-		aspectRatio:   spec.Ratio,
+		aspectRatio:   ratio,
+	}
+	if useExactPhys {
+		w.exactPhysW = physW
+		w.exactPhysH = physH
+		w.minWidthDIP = 320
+		w.minHeightDIP = 240
 	}
 	w.onNavResult = func(ok bool, errStatus uint32) {
 		if ok {
@@ -1255,7 +1322,11 @@ func (a *AppHost) openToolWindow(rawURL, title, key string, reload bool, layout 
 		return false
 	}
 	w.onMessage = func(src, raw string) {
-		if _, valid := ValidateToolURL(src); !valid {
+		if w.toolKind == "lan_view" {
+			if !SameOrigin(src, w.allowedOrigin) {
+				return
+			}
+		} else if _, valid := ValidateToolURL(src); !valid {
 			return
 		}
 		var msg struct {
@@ -1263,6 +1334,22 @@ func (a *AppHost) openToolWindow(rawURL, title, key string, reload bool, layout 
 			Payload json.RawMessage `json:"payload"`
 		}
 		if json.Unmarshal([]byte(raw), &msg) != nil {
+			return
+		}
+		if w.toolKind == "lan_view" {
+			switch msg.Type {
+			case "tool-drag":
+				if !w.borderlessFS && isMouseLeftDown() {
+					procReleaseCapture.Call()
+					procSendMessageW.Call(w.hwnd, WM_NCLBUTTONDOWN, HTCAPTION, packCursorLParam())
+				}
+			case "tool-resize":
+				var edge int
+				if !w.borderlessFS && isMouseLeftDown() && json.Unmarshal(msg.Payload, &edge) == nil && edge >= HTLEFT && edge <= HTBOTTOMRIGHT {
+					procReleaseCapture.Call()
+					procSendMessageW.Call(w.hwnd, WM_NCLBUTTONDOWN, uintptr(edge), packCursorLParam())
+				}
+			}
 			return
 		}
 		switch msg.Type {
@@ -1301,7 +1388,7 @@ func (a *AppHost) openToolWindow(rawURL, title, key string, reload bool, layout 
 		}
 	}
 	w.onBoundsChange = func() {
-		if !w.borderlessFS {
+		if !w.borderlessFS && w.toolKind != "lan_view" {
 			procSetTimer.Call(w.hwnd, toolSaveTimerID, 500, 0)
 		}
 	}
@@ -1311,11 +1398,11 @@ func (a *AppHost) openToolWindow(rawURL, title, key string, reload bool, layout 
 		delete(a.winMap, w.hwnd)
 		if a.toolWin == w {
 			a.toolWin = nil
-		}
-		a.toolKey = ""
-		a.sendToolWindowStatus()
-		if a.cfg.ToolOnly {
-			procPostQuitMessage.Call(0)
+			a.toolKey = ""
+			a.sendToolWindowStatus()
+			if a.cfg.ToolOnly {
+				procPostQuitMessage.Call(0)
+			}
 		}
 	}
 
@@ -1338,12 +1425,27 @@ func (a *AppHost) applyToolLayout(nextLayout string) {
 	spec := ToolSpecs[mode]
 	displays := getDisplays()
 	curDisp := PickDisplayForRect(displays, getWindowRect(w.hwnd))
-	w.minWidthDIP = spec.MinW
-	w.minHeightDIP = spec.MinH
+	ratio := spec.Ratio
+	if w.exactPhysW > 0 && w.exactPhysH > 0 {
+		w.minWidthDIP = 320
+		w.minHeightDIP = 240
+		ratio = float64(w.exactPhysW) / float64(w.exactPhysH)
+	} else {
+		w.minWidthDIP = spec.MinW
+		w.minHeightDIP = spec.MinH
+	}
 	if w.borderlessFS {
 		fs := ToolFullscreenBounds(mode, curDisp)
 		w.aspectRatio = 0
 		procSetWindowPos.Call(w.hwnd, 0, uintptr(fs.X), uintptr(fs.Y), uintptr(fs.Width), uintptr(fs.Height), SWP_NOZORDER|SWP_FRAMECHANGED)
+	} else if w.exactPhysW > 0 && w.exactPhysH > 0 {
+		if next, _, okExact := ResolveExactPhysToolBounds(w.exactPhysW, w.exactPhysH, displays, &curDisp); okExact {
+			w.aspectRatio = 0
+			procSetWindowPos.Call(w.hwnd, 0, uintptr(next.X), uintptr(next.Y), uintptr(next.Width), uintptr(next.Height), SWP_NOZORDER|SWP_FRAMECHANGED)
+			cp := next
+			w.savedBounds = &cp
+		}
+		w.aspectRatio = ratio
 	} else {
 		cur := getWindowRect(w.hwnd)
 		curRatio := float64(cur.Width) / float64(maxInt(1, cur.Height))
@@ -1382,17 +1484,29 @@ func (a *AppHost) setToolBorderlessFS(on bool) {
 		cur := getWindowRect(w.hwnd)
 		disp := PickDisplayForRect(displays, cur)
 		w.borderlessFS = false
-		w.minWidthDIP = spec.MinW
-		w.minHeightDIP = spec.MinH
-		target, _ := ResolveToolBounds(a.toolStorePath(), a.toolLayout, displays, &disp)
-		if w.savedBounds != nil {
-			r := float64(w.savedBounds.Width) / float64(maxInt(1, w.savedBounds.Height))
-			if r-spec.Ratio <= 0.04 && spec.Ratio-r <= 0.04 {
-				target = *w.savedBounds
+		if w.exactPhysW > 0 && w.exactPhysH > 0 {
+			w.minWidthDIP = 320
+			w.minHeightDIP = 240
+			ratio := float64(w.exactPhysW) / float64(w.exactPhysH)
+			target, _, okExact := ResolveExactPhysToolBounds(w.exactPhysW, w.exactPhysH, displays, &disp)
+			if !okExact {
+				target, _ = ResolveToolBounds(a.toolStorePath(), a.toolLayout, displays, &disp)
 			}
+			w.aspectRatio = ratio
+			procSetWindowPos.Call(w.hwnd, 0, uintptr(target.X), uintptr(target.Y), uintptr(target.Width), uintptr(target.Height), SWP_NOZORDER|SWP_FRAMECHANGED)
+		} else {
+			w.minWidthDIP = spec.MinW
+			w.minHeightDIP = spec.MinH
+			target, _ := ResolveToolBounds(a.toolStorePath(), a.toolLayout, displays, &disp)
+			if w.savedBounds != nil {
+				r := float64(w.savedBounds.Width) / float64(maxInt(1, w.savedBounds.Height))
+				if r-spec.Ratio <= 0.04 && spec.Ratio-r <= 0.04 {
+					target = *w.savedBounds
+				}
+			}
+			w.aspectRatio = spec.Ratio
+			procSetWindowPos.Call(w.hwnd, 0, uintptr(target.X), uintptr(target.Y), uintptr(target.Width), uintptr(target.Height), SWP_NOZORDER|SWP_FRAMECHANGED)
 		}
-		w.aspectRatio = spec.Ratio
-		procSetWindowPos.Call(w.hwnd, 0, uintptr(target.X), uintptr(target.Y), uintptr(target.Width), uintptr(target.Height), SWP_NOZORDER|SWP_FRAMECHANGED)
 	}
 	w.postEvent("tool-cmd", map[string]any{"type": "set_fs", "fullscreen": w.borderlessFS})
 	a.sendToolWindowStatus()
@@ -1427,6 +1541,13 @@ func (a *AppHost) moveToolNextScreen() {
 		fs := ToolFullscreenBounds(a.toolLayout, target)
 		procSetWindowPos.Call(w.hwnd, 0, uintptr(fs.X), uintptr(fs.Y), uintptr(fs.Width), uintptr(fs.Height), SWP_NOZORDER|SWP_FRAMECHANGED)
 		w.savedBounds = nil
+	} else if w.exactPhysW > 0 && w.exactPhysH > 0 {
+		if phys, _, okExact := ResolveExactPhysToolBounds(w.exactPhysW, w.exactPhysH, displays, &target); okExact {
+			procSetWindowPos.Call(w.hwnd, 0, uintptr(phys.X), uintptr(phys.Y), uintptr(phys.Width), uintptr(phys.Height), SWP_NOZORDER|SWP_FRAMECHANGED)
+			w.dpi = NormalizeDPI(target.DPI)
+			cp := phys
+			w.savedBounds = &cp
+		}
 	} else {
 		curDIP := PhysRectToDIP(cur, curDisp)
 		curDispDIP := DisplayToDIP(curDisp)
@@ -1617,6 +1738,10 @@ func globalWndProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 				minH := scaleDPI(w.minHeightDIP, w.dpi)
 				if w.borderlessFS {
 					minW, minH = 320, 240
+				} else if w.exactPhysW > 0 && w.exactPhysH > 0 {
+					// Use physical minimums so 200% DPI does not inflate narrow portrait windows past their exact width.
+					minW = minInt(320, w.exactPhysW)
+					minH = minInt(240, w.exactPhysH)
 				} else if w.isTool {
 					disp := PickDisplayForRect(getDisplays(), getWindowRect(hwnd))
 					if minW > disp.WorkArea.Width {
@@ -1628,6 +1753,14 @@ func globalWndProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 				}
 				mmi.PtMinTrackSize.X = int32(minW)
 				mmi.PtMinTrackSize.Y = int32(minH)
+				if w.exactPhysW > 0 && w.exactPhysH > 0 {
+					if int(mmi.PtMaxTrackSize.X) > 0 && int(mmi.PtMaxTrackSize.X) < w.exactPhysW {
+						mmi.PtMaxTrackSize.X = int32(w.exactPhysW)
+					}
+					if int(mmi.PtMaxTrackSize.Y) > 0 && int(mmi.PtMaxTrackSize.Y) < w.exactPhysH {
+						mmi.PtMaxTrackSize.Y = int32(w.exactPhysH)
+					}
+				}
 				return 0
 			}
 		case WM_SIZING:
@@ -1636,6 +1769,10 @@ func globalWndProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 				disp := PickDisplayForRect(getDisplays(), Rect{X: int(rc.Left), Y: int(rc.Top), Width: int(rc.Right - rc.Left), Height: int(rc.Bottom - rc.Top)})
 				minW := minInt(scaleDPI(w.minWidthDIP, w.dpi), maxInt(320, disp.WorkArea.Width))
 				minH := minInt(scaleDPI(w.minHeightDIP, w.dpi), maxInt(240, disp.WorkArea.Height))
+				if w.exactPhysW > 0 && w.exactPhysH > 0 {
+					minW = minInt(320, w.exactPhysW)
+					minH = minInt(240, w.exactPhysH)
+				}
 				adj := ConstrainAspectRect(
 					Rect{X: int(rc.Left), Y: int(rc.Top), Width: int(rc.Right - rc.Left), Height: int(rc.Bottom - rc.Top)},
 					int(wparam), w.aspectRatio, minW, minH,
@@ -1682,7 +1819,24 @@ func globalWndProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			w.dpi = NormalizeDPI(int(wparam & 0xFFFF))
 			if lparam != 0 && !w.borderlessFS && !w.suppressDPIChange {
 				sug := (*w32Rect)(unsafe.Pointer(lparam))
-				procSetWindowPos.Call(hwnd, 0, uintptr(sug.Left), uintptr(sug.Top), uintptr(sug.Right-sug.Left), uintptr(sug.Bottom-sug.Top), SWP_NOZORDER|SWP_NOACTIVATE)
+				if w.exactPhysW > 0 && w.exactPhysH > 0 {
+					// Preserve drag anchor (sug.Left, sug.Top) and apply exact physical dimensions on target display.
+					displays := getDisplays()
+					sugRect := Rect{X: int(sug.Left), Y: int(sug.Top), Width: maxInt(1, int(sug.Right-sug.Left)), Height: maxInt(1, int(sug.Bottom-sug.Top))}
+					targetDisp := PickDisplayForRect(displays, sugRect)
+					ref := targetDisp.WorkArea
+					if w.exactPhysW > ref.Width || w.exactPhysH > ref.Height {
+						ref = targetDisp.Bounds
+					}
+					fw, fh := FitExactPhysSize(w.exactPhysW, w.exactPhysH, ref)
+					if fw > 0 && fh > 0 {
+						w.suppressDPIChange = true
+						procSetWindowPos.Call(hwnd, 0, uintptr(sug.Left), uintptr(sug.Top), uintptr(fw), uintptr(fh), SWP_NOZORDER|SWP_NOACTIVATE)
+						w.suppressDPIChange = false
+					}
+				} else {
+					procSetWindowPos.Call(hwnd, 0, uintptr(sug.Left), uintptr(sug.Top), uintptr(sug.Right-sug.Left), uintptr(sug.Bottom-sug.Top), SWP_NOZORDER|SWP_NOACTIVATE)
+				}
 			}
 			w.resizeWebView()
 			if w.controller != nil {
@@ -1788,7 +1942,7 @@ func main() {
 				app.postUI(func() {
 					switch msg.Type {
 					case "open":
-						app.openToolWindow(msg.URL, msg.Title, msg.Key, msg.Reload, msg.Layout)
+						app.openToolWindow(msg.URL, msg.Title, msg.Key, msg.Reload, msg.Layout, msg.PhysW, msg.PhysH)
 					case "control":
 						app.controlToolWindow(msg.Action)
 					case "cmd":

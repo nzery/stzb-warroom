@@ -23,6 +23,7 @@ server lets chat.
 import base64
 import collections
 import hashlib
+import ipaddress
 import json
 import os
 import platform
@@ -31,6 +32,7 @@ import re
 import sys
 import threading
 import time
+import urllib.request
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -53,6 +55,46 @@ PERSONAL_PAGES = ("players", "recommend")
 PHONE = "/v1/client/phone"
 PHONE_PARTS = ("guide", "node", "rules", "sub")  # what the phone page asks for at a time
 DIAGNOSTICS = "/v1/client/diagnostics"
+
+
+_LAN_RENDERER_NETS = (
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+    ipaddress.IPv4Network("127.0.0.0/8"),
+)
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError("外置渲染服务返回异常重定向")
+
+
+def normalize_lan_renderer_url(raw):
+    """Validate an optional RFC1918/loopback IPv4 HTTP renderer base URL (empty string clears it)."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if "://" not in text:
+        text = "http://" + text
+    parsed = urlsplit(text)
+    if parsed.scheme != "http" or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError("请输入局域网地址，例如 http://192.168.x.x:18899")
+    if parsed.path not in ("", "/"):
+        raise ValueError("请只填写局域网服务根地址（无需路径）")
+    try:
+        port = parsed.port
+    except ValueError:
+        raise ValueError("端口格式无效") from None
+    if port is None or port < 1 or port > 65535:
+        raise ValueError("请填写有效端口号（1-65535）")
+    try:
+        ip = ipaddress.ip_address(parsed.hostname or "")
+    except ValueError:
+        raise ValueError("仅支持局域网 IPv4 地址") from None
+    if not isinstance(ip, ipaddress.IPv4Address) or not any(ip in net for net in _LAN_RENDERER_NETS):
+        raise ValueError("仅支持私有局域网 IPv4 地址")
+    return f"http://{ip}:{port}"
 UPDATE_NOTES = "/v1/client/update-notes"
 DIAGNOSTICS_MAX = 60000  # characters the server takes
 LOG_FILE = "app.log"
@@ -359,6 +401,20 @@ class App:
                     update.pop("silent", None)
             if update and self.auto_restart_at is not None and self.auto_restart_version == update.get("version"):
                 update["auto_restart_at"] = self.auto_restart_at
+            has_live_coach = any(
+                isinstance(self.accounts.get(t), dict) and self.accounts[t].get("live_coach") is True
+                for t in self.tokens
+            )
+            settings_view = {"keep_running": self.settings["keep_running"], "phone_exit": self.settings["phone_exit"],
+                             "autostart": winsys.autostart(), "autostart_available": winsys.autostart_command() is not None,
+                             "dumpcap": self.find_dumpcap()[0], "dumpcap_picked": self._picked(),
+                             "pktmon": bool(self.find_pktmon()), "capture_mode": capture_mode,
+                             "capture_backend": self.settings.get("capture_backend", "auto"),
+                             "in_temp_dir": winsys.running_from_temp(),
+                             "window_missing": bool(winsys.window_missing_files()),
+                             "windows": winsys.WINDOWS}
+            if has_live_coach:
+                settings_view["live_coach_renderer"] = self._live_coach_renderer_url()
             return {
                 "version": self.version, "app_version": __version__, "site": site(),
                 "relogin": {"short": relogins[0][1] if relogins else "",
@@ -371,14 +427,7 @@ class App:
                 "notices": [n for n in self.notices if n["seq"] > notices_after],
                 "logs": [line for line in self.logs if line["seq"] > logs_after],
                 "phone": self._phone_status(),
-                "settings": {"keep_running": self.settings["keep_running"], "phone_exit": self.settings["phone_exit"],
-                             "autostart": winsys.autostart(), "autostart_available": winsys.autostart_command() is not None,
-                             "dumpcap": self.find_dumpcap()[0], "dumpcap_picked": self._picked(),
-                             "pktmon": bool(self.find_pktmon()), "capture_mode": capture_mode,
-                             "capture_backend": self.settings.get("capture_backend", "auto"),
-                             "in_temp_dir": winsys.running_from_temp(),
-                             "window_missing": bool(winsys.window_missing_files()),
-                             "windows": winsys.WINDOWS},
+                "settings": settings_view,
                 "update": update,
                 "load_failed": self.load_failed,
                 "updated": self._updated(),
@@ -1541,6 +1590,117 @@ class App:
         if not isinstance(value, dict):
             raise ValueError("服务返回异常，请稍后再试")
         return value
+
+    def _live_coach_renderer_url(self):
+        raw = self.settings.get("live_coach_renderer")
+        if isinstance(raw, str) and raw.strip():
+            try:
+                return normalize_lan_renderer_url(raw)
+            except ValueError:
+                pass
+        env_raw = os.environ.get("ST_REMOTE_RENDERER")
+        if env_raw and env_raw.strip():
+            try:
+                return normalize_lan_renderer_url(env_raw)
+            except ValueError:
+                pass
+        return ""
+
+    def live_coach_renderer_set(self, url):
+        """Save or clear optional private-LAN external renderer base URL."""
+        self._live_coach_token(None)
+        clean = normalize_lan_renderer_url(url)
+        with self.lock:
+            if clean:
+                self.settings["live_coach_renderer"] = clean
+            else:
+                self.settings.pop("live_coach_renderer", None)
+            self._write_settings()
+        self.touch()
+        return {"url": clean}
+
+    def _lan_renderer_request(self, base_url, path, body=None, timeout=15):
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+        headers = {"Accept": "application/json"}
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(
+            f"{base_url}{path}",
+            data=data,
+            headers=headers,
+            method="POST" if data is not None else "GET",
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                raw = resp.read(256 * 1024)
+        except HTTPError as exc:
+            try:
+                err_data = json.loads(exc.read(16 * 1024).decode("utf-8", "replace"))
+                err_msg = err_data.get("error") if isinstance(err_data, dict) else ""
+            except Exception:
+                err_msg = ""
+            raise ValueError(err_msg or f"外置渲染服务返回错误（HTTP {exc.code}）") from None
+        except (URLError, OSError, TimeoutError):
+            raise ValueError("连不上局域网渲染服务，请确认已启动且在同一局域网") from None
+        try:
+            parsed = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            raise ValueError("外置渲染服务返回格式异常") from None
+        if not isinstance(parsed, dict):
+            raise ValueError("外置渲染服务返回格式异常")
+        return parsed
+
+    def live_coach_renderer_start(self, index, layout=None, preview=None):
+        """Issue a short-lived launch URL and instruct the configured LAN renderer to start directly without pairing code."""
+        self._live_coach_token(index)
+        with self.lock:
+            base_url = self._live_coach_renderer_url()
+        if not base_url:
+            raise ValueError("请先配置局域网渲染服务地址")
+        opened = self.open_live_coach(index)
+        eff_layout = layout if layout in ("landscape", "classic43", "portrait") else (opened.get("layout") or "landscape")
+        payload = {"layout": eff_layout, "open_url": opened["url"]}
+        if isinstance(preview, bool):
+            payload["preview"] = preview
+        res = self._lan_renderer_request(base_url, "/api/start", body=payload, timeout=20)
+        if res.get("ok") is False:
+            raise ValueError(str(res.get("error") or "启动外置渲染失败"))
+        raw_view = str(res.get("view_url") or "").strip()
+        safe_view = ""
+        if raw_view:
+            p_base = urlsplit(base_url)
+            p_view = urlsplit(raw_view)
+            if (p_view.scheme == "http" and p_view.hostname == p_base.hostname and p_view.port == p_base.port
+                    and p_view.path == "/view" and not p_view.query and not p_view.fragment):
+                safe_view = f"{base_url}/view"
+        resp_layout = res.get("layout") if res.get("layout") in ("landscape", "classic43", "portrait") else eff_layout
+        raw_w = res.get("width")
+        raw_h = res.get("height")
+        width = int(raw_w) if isinstance(raw_w, int) and 320 <= raw_w <= 7680 else 0
+        height = int(raw_h) if isinstance(raw_h, int) and 240 <= raw_h <= 4320 else 0
+        return {
+            "ok": True,
+            "view_url": safe_view,
+            "layout": resp_layout,
+            "width": width,
+            "height": height,
+            "title": opened.get("title") or "工作台",
+            "key": opened.get("key") or "",
+            "output_mode": str(res.get("output_mode") or "webrtc"),
+        }
+
+    def live_coach_renderer_stop(self, index):
+        """Stop the configured LAN renderer to release GPU/resources."""
+        self._live_coach_token(index)
+        with self.lock:
+            base_url = self._live_coach_renderer_url()
+        if not base_url:
+            return {"ok": True}
+        res = self._lan_renderer_request(base_url, "/api/stop", body={}, timeout=6)
+        if res.get("ok") is False:
+            raise ValueError(str(res.get("error") or "停止外置渲染失败"))
+        return {"ok": True}
 
     def live_coach_window(self, index, live_start, live_end):
         """Save self-service daily time window for an enabled account."""

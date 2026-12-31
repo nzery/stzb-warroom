@@ -7,10 +7,10 @@ const pathname = window.location.pathname;
 
 const ALLOWED_TOOL_HOST = String((typeof process !== 'undefined' && process.env && process.env.ST_TOOL_HOST) || '').trim().toLowerCase() || 'stzb.nzery.dev';
 
-if (proto === 'http:' && host === '127.0.0.1') {
+if (proto === 'http:' && host === '127.0.0.1' && pathname !== '/view') {
   contextBridge.exposeInMainWorld('warroomWindow', {
     openMini: () => ipcRenderer.send('mini-open'),
-    openTool: (url, title, key, reload, layout) => ipcRenderer.send('tool-open', url, title, key, Boolean(reload), layout),
+    openTool: (url, title, key, reload, layout, physW, physH) => ipcRenderer.send('tool-open', url, title, key, Boolean(reload), layout, Number(physW) || 0, Number(physH) || 0),
     toolControl: (action) => ipcRenderer.send('tool-control', action),
     toolCmd: (cmd) => ipcRenderer.send('tool-cmd', cmd),
     onToolState: (fn) => {

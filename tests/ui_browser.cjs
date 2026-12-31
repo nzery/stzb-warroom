@@ -82,7 +82,11 @@ async function open(browser, width, height, theme, mode = '') {
       window.__emitToolToast = (msg) => window.__toolToastListeners.forEach((fn) => fn(msg));
       window.warroomWindow = {
         openMini() {},
-        openTool(url, title, key, reload, layout) { window.__openedTools = (window.__openedTools || []).concat([{ url, title, key, reload: Boolean(reload), layout: layout || '' }]); },
+        openTool(url, title, key, reload, layout, physW, physH) {
+          window.__openedTools = (window.__openedTools || []).concat([{
+            url, title, key, reload: Boolean(reload), layout: layout || '', physW: Number(physW) || 0, physH: Number(physH) || 0,
+          }]);
+        },
         toolControl(action) { window.__toolControls.push(action); },
         toolCmd(cmd) { window.__toolCmds.push(cmd); },
         onToolWindow(fn) { window.__toolWinListeners.push(fn); return () => {}; },
@@ -1255,6 +1259,87 @@ async function checkLiveTool(browser) {
       // Exit remote-only mode round-trip cleanly restores landing view
       await page.click('#lc-remote-exit');
       await page.locator('#lc-mobile-btn').waitFor();
+
+      // Optional LAN external renderer flow: configure -> one-click start with exact physical pixels -> toggle layout V -> stop
+      const lanStarts = [];
+      let lanStopped = 0;
+      const prevReply = fixture.reply;
+      fixture.reply = (body) => {
+        if (body.action === 'live_coach_renderer_set') {
+          const url = body.url || '';
+          fixture.data.settings = { ...fixture.data.settings, live_coach_renderer: url };
+          return { json: { ok: true, result: { url } } };
+        }
+        if (body.action === 'live_coach_renderer_start') {
+          lanStarts.push(body);
+          const lay = body.layout || 'landscape';
+          const dims = lay === 'classic43' ? [1440, 1080] : (lay === 'portrait' ? [1080, 1920] : [1920, 1080]);
+          return {
+            json: {
+              ok: true,
+              result: {
+                ok: true,
+                view_url: 'http://10.0.0.2:18899/view',
+                layout: lay,
+                width: dims[0],
+                height: dims[1],
+                title: '官方直播',
+                key: 'lc:official',
+                output_mode: 'webrtc',
+              },
+            },
+          };
+        }
+        if (body.action === 'live_coach_renderer_stop') {
+          lanStopped += 1;
+          return { json: { ok: true, result: { ok: true } } };
+        }
+        return prevReply(body);
+      };
+
+      await page.click('#lc-renderer-cfg');
+      await page.locator('#lc-renderer-modal:not([hidden])').waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('#lc-renderer-modal[hidden]').waitFor({ state: 'attached' });
+      await page.click('#lc-renderer-cfg');
+      await page.locator('#lc-renderer-modal:not([hidden])').waitFor();
+      await page.fill('#lc-renderer-input', 'http://10.0.0.2:18899');
+      await page.click('#lc-renderer-submit');
+      await page.locator('#lc-renderer-btn').waitFor();
+      await page.click('[data-lc-layout="landscape"]');
+
+      await page.click('#lc-renderer-btn');
+      await page.locator('#lc-renderer-stop').waitFor();
+      assert.equal(lanStarts.length, 1);
+      assert.equal(lanStarts[0].preview, false, 'Cold start must explicitly disable stale patch preview');
+      const lastOpened = await page.evaluate(() => (window.__openedTools || []).at(-1));
+      assert.equal(lastOpened.url, 'http://10.0.0.2:18899/view');
+      assert.equal(lastOpened.key, 'lc:lan');
+      assert.equal(lastOpened.physW, 1920);
+      assert.equal(lastOpened.physH, 1080);
+
+      // Simulate playback online -> close local view window -> reopen view window without restarting renderer
+      await page.evaluate(() => window.__emitToolWindow({ open: true, fullscreen: false, key: 'lc:lan', layout: 'landscape', displays: 1 }));
+      await page.locator('#lc-win-close').waitFor();
+      await page.evaluate(() => window.__emitToolWindow({ open: false, fullscreen: false, key: '', layout: 'landscape', displays: 1 }));
+      await page.locator('#lc-renderer-view').waitFor();
+      const openedBeforeReopen = await page.evaluate(() => (window.__openedTools || []).length);
+      await page.click('#lc-renderer-view');
+      assert.equal(await page.evaluate(() => (window.__openedTools || []).length), openedBeforeReopen + 1);
+      assert.equal(lanStarts.length, 1, 'Reopening view window must not restart GPU pipeline');
+
+      // Press V to switch layout -> restarts renderer at 4:3 (1440x1080) and resizes window
+      await page.evaluate(() => window.__emitToolWindow({ open: true, fullscreen: false, key: 'lc:lan', layout: 'landscape', displays: 1 }));
+      await page.locator('[data-lc-cmd="toggle_layout"]').waitFor();
+      await page.click('[data-lc-cmd="toggle_layout"]');
+      await page.waitForFunction(() => (window.__openedTools || []).some((x) => x.physW === 1440 && x.physH === 1080));
+      assert.equal(lanStarts.length, 2);
+      assert.equal(lanStarts[1].layout, 'classic43');
+
+      // Stop remote renderer closes view window, stops GPU pipeline, and exits cleanly
+      await page.click('#lc-renderer-stop');
+      await page.locator('#lc-renderer-btn').waitFor();
+      assert.equal(lanStopped, 1);
 
       assert.deepEqual(fixture.errors, []);
       await page.close();

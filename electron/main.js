@@ -74,7 +74,11 @@ let banner = null;
 let mini = null;
 let toolWindow = null;
 let toolKey = '';
+let toolKind = 'official';
+let toolWindowOrigin = '';
 let toolLayout = 'landscape';
+let toolExactPhys = null;
+let toolReplacing = false;
 let toolBorderlessFs = false;
 let toolSavedBounds = null;
 // In main process: isolated child Electron process hosting the livestream canvas so its GPU/Viz
@@ -477,22 +481,75 @@ function ensureToolProc() {
   return child;
 }
 
-function openToolInMain(rawUrl, title, key = '', reload = false, layout = 'landscape') {
+function isPrivateIPv4(host) {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(host || ''));
+  if (!m) return false;
+  const o = m.slice(1).map((x) => Number(x));
+  if (o.some((n) => n < 0 || n > 255)) return false;
+  return o[0] === 10 || o[0] === 127 || (o[0] === 172 && o[1] >= 16 && o[1] <= 31) || (o[0] === 192 && o[1] === 168);
+}
+
+function classifyToolUrl(rawUrl) {
   let parsed;
   try {
     parsed = new URL(String(rawUrl || ''));
   } catch {
-    return;
+    return null;
   }
-  if (parsed.protocol !== 'https:' || parsed.pathname !== '/live') return;
+  if (parsed.protocol === 'https:' && !parsed.port && parsed.pathname === '/live'
+      && parsed.hostname.toLowerCase() === ALLOWED_TOOL_HOST) {
+    return { parsed, kind: 'official' };
+  }
+  if (parsed.protocol === 'http:' && parsed.port && !parsed.username && !parsed.password
+      && parsed.pathname === '/view' && !parsed.search && !parsed.hash && isPrivateIPv4(parsed.hostname)) {
+    const port = Number(parsed.port);
+    if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+      return { parsed, kind: 'lan_view' };
+    }
+  }
+  return null;
+}
+
+function exactPhysBoundsDip(physW, physH, display) {
+  const target = display || screen.getPrimaryDisplay();
+  const scale = target.scaleFactor || 1;
+  const wantW = Math.max(320, Math.round(physW / scale));
+  const wantH = Math.max(240, Math.round(physH / scale));
+  const ref = (wantW <= target.workArea.width && wantH <= target.workArea.height) ? target.workArea : target.bounds;
+  let w = wantW;
+  let h = wantH;
+  if (w > ref.width || h > ref.height) {
+    const ratio = physW / physH;
+    w = Math.min(wantW, ref.width);
+    h = Math.round(w / ratio);
+    if (h > ref.height) {
+      h = ref.height;
+      w = Math.round(h * ratio);
+    }
+  }
+  w = Math.max(320, Math.min(ref.width, w));
+  h = Math.max(240, Math.min(ref.height, h));
+  return {
+    x: ref.x + Math.max(0, Math.round((ref.width - w) / 2)),
+    y: ref.y + Math.max(0, Math.round((ref.height - h) / 2)),
+    width: w,
+    height: h,
+  };
+}
+
+function openToolInMain(rawUrl, title, key = '', reload = false, layout = 'landscape', physW = 0, physH = 0) {
+  const hit = classifyToolUrl(rawUrl);
+  if (!hit) return;
   ensureToolProc();
   sendToToolProc({
     type: 'open',
-    url: parsed.href,
+    url: hit.parsed.href,
     title: String(title || '工作台').slice(0, 40),
     key: String(key || ''),
     reload: Boolean(reload),
     layout: normalizeToolLayout(layout),
+    physW: Number(physW) > 0 ? Math.round(Number(physW)) : 0,
+    physH: Number(physH) > 0 ? Math.round(Number(physH)) : 0,
   });
 }
 
@@ -558,12 +615,21 @@ function setToolBorderlessFs(on) {
     const curDisplay = screen.getDisplayMatching(toolWindow.getBounds());
     toolBorderlessFs = false;
     toolWindow.setResizable(true);
-    toolWindow.setMinimumSize(spec.min.width, spec.min.height);
-    const savedOk = toolSavedBounds
-      && Math.abs((toolSavedBounds.width / Math.max(1, toolSavedBounds.height)) - spec.ratio) <= 0.04;
-    toolWindow.setAspectRatio(0);
-    toolWindow.setBounds(savedOk ? toolSavedBounds : toolBounds(toolLayout, curDisplay));
-    toolWindow.setAspectRatio(spec.ratio);
+    if (toolExactPhys) {
+      toolWindow.setMinimumSize(320, 240);
+      const nb = exactPhysBoundsDip(toolExactPhys.w, toolExactPhys.h, curDisplay);
+      toolWindow.setAspectRatio(0);
+      toolWindow.setBounds(nb);
+      toolWindow.setAspectRatio(toolExactPhys.w / toolExactPhys.h);
+      toolSavedBounds = nb;
+    } else {
+      toolWindow.setMinimumSize(spec.min.width, spec.min.height);
+      const savedOk = toolSavedBounds
+        && Math.abs((toolSavedBounds.width / Math.max(1, toolSavedBounds.height)) - spec.ratio) <= 0.04;
+      toolWindow.setAspectRatio(0);
+      toolWindow.setBounds(savedOk ? toolSavedBounds : toolBounds(toolLayout, curDisplay));
+      toolWindow.setAspectRatio(spec.ratio);
+    }
   }
   toolWindow.webContents.send('tool-cmd', { type: 'set_fs', fullscreen: toolBorderlessFs });
   sendToolWindowStatus();
@@ -587,6 +653,12 @@ function moveToolNextScreen() {
     toolWindow.setBounds(fsBounds);
     toolWindow.setResizable(false);
     toolSavedBounds = null;
+  } else if (toolExactPhys) {
+    const nb = exactPhysBoundsDip(toolExactPhys.w, toolExactPhys.h, target);
+    toolWindow.setAspectRatio(0);
+    toolWindow.setBounds(nb);
+    toolWindow.setAspectRatio(toolExactPhys.w / toolExactPhys.h);
+    toolSavedBounds = nb;
   } else {
     const wasFullHeight = toolLayout === 'portrait' && curBounds.height >= curDisplay.workArea.height - 8;
     const reqH = wasFullHeight ? target.workArea.height : curBounds.height;
@@ -602,32 +674,58 @@ function moveToolNextScreen() {
 
 const ALLOWED_TOOL_HOST = String(process.env.ST_TOOL_HOST || '').trim().toLowerCase() || 'stzb.nzery.dev';
 
-function openTool(rawUrl, title, key = '', reload = false, layout = 'landscape') {
-  let parsed;
-  try {
-    parsed = new URL(String(rawUrl || ''));
-  } catch {
-    return;
-  }
-  if (parsed.protocol !== 'https:' || parsed.port || parsed.pathname !== '/live') return;
-  if (parsed.hostname.toLowerCase() !== ALLOWED_TOOL_HOST) return;
+function openTool(rawUrl, title, key = '', reload = false, layout = 'landscape', physW = 0, physH = 0) {
+  const hit = classifyToolUrl(rawUrl);
+  if (!hit) return;
+  const { parsed, kind } = hit;
   const toolOrigin = parsed.origin;
   const winTitle = String(title || '工作台').slice(0, 40);
   const nextKey = String(key || '');
   const nextLayout = normalizeToolLayout(layout);
+  const nextExact = (kind === 'lan_view' && physW >= 320 && physH >= 240 && physW <= 7680 && physH <= 4320)
+    ? { w: Math.round(physW), h: Math.round(physH) }
+    : null;
+  let replacingOld = null;
+  if (toolWindow && !toolWindow.isDestroyed() && (toolKind !== kind || toolWindowOrigin !== toolOrigin)) {
+    replacingOld = toolWindow;
+    toolReplacing = true;
+    toolWindow = null;
+  }
   if (toolWindow && !toolWindow.isDestroyed()) {
     if (toolWindow.isMinimized()) toolWindow.restore();
     const switched = Boolean(nextKey && toolKey && nextKey !== toolKey);
     const layoutChanged = Boolean(layout && nextLayout !== toolLayout);
-    if (layout) applyToolLayout(nextLayout);
+    toolExactPhys = nextExact;
+    if (nextExact) {
+      const curDisplay = screen.getDisplayMatching(toolWindow.getBounds());
+      toolLayout = nextLayout;
+      if (toolBorderlessFs) {
+        const fsBounds = toolFullscreenBounds(nextLayout, curDisplay);
+        toolWindow.setResizable(true);
+        toolWindow.setMinimumSize(Math.min(320, fsBounds.width), Math.min(240, fsBounds.height));
+        toolWindow.setAspectRatio(0);
+        toolWindow.setBounds(fsBounds);
+        toolWindow.setResizable(false);
+      } else {
+        const nb = exactPhysBoundsDip(nextExact.w, nextExact.h, curDisplay);
+        toolWindow.setMinimumSize(320, 240);
+        toolWindow.setAspectRatio(0);
+        toolWindow.setBounds(nb);
+        toolWindow.setAspectRatio(nextExact.w / nextExact.h);
+        toolSavedBounds = nb;
+      }
+    } else if (layout) {
+      applyToolLayout(nextLayout);
+    }
     if (reload || switched) {
       if (nextKey) toolKey = nextKey;
       toolWindow.setTitle(winTitle);
-      // Distinct query forces a full document load rather than an in-page #hash jump.
-      parsed.searchParams.set('_r', String(Date.now()));
+      if (kind === 'official') {
+        parsed.searchParams.set('_r', String(Date.now()));
+      }
       toolWindow.loadURL(parsed.href);
     } else {
-      if (layoutChanged) {
+      if (layoutChanged && kind === 'official') {
         toolWindow.webContents.send('tool-cmd', { type: 'set_layout', layout: nextLayout });
       }
       toolWindow.show();
@@ -637,23 +735,36 @@ function openTool(rawUrl, title, key = '', reload = false, layout = 'landscape')
     return;
   }
   toolKey = nextKey;
+  toolKind = kind;
+  toolWindowOrigin = toolOrigin;
   toolLayout = nextLayout;
+  toolExactPhys = nextExact;
   toolBorderlessFs = false;
   toolSavedBounds = null;
   const spec = TOOL_SPEC[toolLayout];
-  const bounds = toolBounds(toolLayout);
+  const bounds = nextExact ? exactPhysBoundsDip(nextExact.w, nextExact.h) : toolBounds(toolLayout);
+  const ratio = nextExact ? (nextExact.w / nextExact.h) : spec.ratio;
   // Frameless normal window locked to the active 16:9, 4:3, or 9:16 aspect ratio:
   // keeps Alt+Tab 100% responsive and gives zero-letterbox window capture without manual cropping.
+  const webPrefs = {
+    contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, devTools: false,
+    partition: 'ephemeral-tool',
+  };
+  if (kind === 'official') {
+    webPrefs.preload = path.join(__dirname, 'window-preload.js');
+  }
   toolWindow = new BrowserWindow({
-    ...bounds, minWidth: spec.min.width, minHeight: spec.min.height, title: winTitle, icon,
+    ...bounds,
+    minWidth: nextExact ? 320 : spec.min.width,
+    minHeight: nextExact ? 240 : spec.min.height,
+    title: winTitle, icon,
     frame: false, show: false, fullscreenable: false, backgroundColor: '#040404',
-    webPreferences: {
-      contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, devTools: false,
-      partition: 'ephemeral-tool',
-      preload: path.join(__dirname, 'window-preload.js'),
-    },
+    webPreferences: webPrefs,
   });
-  toolWindow.setAspectRatio(spec.ratio);
+  if (replacingOld) {
+    try { replacingOld.destroy(); } finally { toolReplacing = false; }
+  }
+  toolWindow.setAspectRatio(ratio);
   const toolSess = toolWindow.webContents.session;
   const toolAllowed = new Set(['clipboard-sanitized-write']);
   toolSess.setPermissionRequestHandler((_c, perm, cb) => cb(toolAllowed.has(perm)));
@@ -675,7 +786,12 @@ function openTool(rawUrl, title, key = '', reload = false, layout = 'landscape')
   toolWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   toolWindow.webContents.on('will-navigate', (event, url) => {
     try {
-      if (new URL(url).origin !== toolOrigin) event.preventDefault();
+      const target = new URL(url);
+      if (target.origin !== toolOrigin) {
+        event.preventDefault();
+      } else if (kind === 'lan_view' && (target.pathname !== '/view' || target.search || target.hash)) {
+        event.preventDefault();
+      }
     } catch {
       event.preventDefault();
     }
@@ -699,7 +815,7 @@ function openTool(rawUrl, title, key = '', reload = false, layout = 'landscape')
   const save = () => {
     clearTimeout(saving);
     saving = setTimeout(() => {
-      if (!toolWindow || toolWindow.isDestroyed() || toolWindow.isMinimized() || toolBorderlessFs) return;
+      if (!toolWindow || toolWindow.isDestroyed() || toolWindow.isMinimized() || toolBorderlessFs || toolKind === 'lan_view') return;
       const b = toolWindow.getBounds();
       writeToolBounds(toolLayout, b);
     }, 500);
@@ -708,6 +824,7 @@ function openTool(rawUrl, title, key = '', reload = false, layout = 'landscape')
   toolWindow.on('resized', save);
   toolWindow.on('closed', () => {
     clearTimeout(saving);
+    if (toolReplacing) return;
     toolWindow = null;
     toolKey = '';
     toolBorderlessFs = false;
@@ -764,9 +881,9 @@ if (toolOnly) {
   // Isolated Electron process dedicated exclusively to the livestream canvas window.
   // Exits automatically if the parent IPC channel disconnects so no orphan process remains.
   process.on('disconnect', () => { app.quit(); });
-  app.on('window-all-closed', () => app.quit());
+  app.on('window-all-closed', () => { if (!toolReplacing) app.quit(); });
   ipcMain.on('tool-state', (event, state) => {
-    if (toolWindow && !toolWindow.isDestroyed() && event.sender === toolWindow.webContents
+    if (toolKind === 'official' && toolWindow && !toolWindow.isDestroyed() && event.sender === toolWindow.webContents
         && state && typeof state === 'object') {
       if (state.layout === 'portrait' || state.layout === 'classic43' || state.layout === 'landscape') {
         if (state.layout !== toolLayout) applyToolLayout(state.layout);
@@ -777,7 +894,7 @@ if (toolOnly) {
     }
   });
   ipcMain.on('tool-toast', (event, msg) => {
-    if (toolWindow && !toolWindow.isDestroyed() && event.sender === toolWindow.webContents
+    if (toolKind === 'official' && toolWindow && !toolWindow.isDestroyed() && event.sender === toolWindow.webContents
         && typeof msg === 'string' && msg.trim()) {
       if (typeof process.send === 'function' && process.connected) {
         try { process.send({ type: 'toast', msg: msg.trim().slice(0, 160) }); } catch { /* parent gone */ }
@@ -785,7 +902,7 @@ if (toolOnly) {
     }
   });
   ipcMain.on('tool-copy', (event, text) => {
-    if (toolWindow && !toolWindow.isDestroyed() && event.sender === toolWindow.webContents
+    if (toolKind === 'official' && toolWindow && !toolWindow.isDestroyed() && event.sender === toolWindow.webContents
         && toolKey === 'lc:official' && typeof text === 'string' && text) {
       clipboard.writeText(text.slice(0, 8192));
     }
@@ -796,7 +913,7 @@ if (toolOnly) {
     process.on('message', (msg) => {
       if (!msg || typeof msg !== 'object') return;
       if (msg.type === 'open') {
-        openTool(msg.url, msg.title, msg.key, Boolean(msg.reload), msg.layout);
+        openTool(msg.url, msg.title, msg.key, Boolean(msg.reload), msg.layout, Number(msg.physW) || 0, Number(msg.physH) || 0);
       } else if (msg.type === 'control') {
         controlTool(String(msg.action || ''));
       } else if (msg.type === 'cmd' && msg.cmd && typeof msg.cmd === 'object') {
@@ -853,8 +970,8 @@ if (toolOnly) {
     banner.showInactive();
   });
   ipcMain.on('mini-open', (event) => { if (window && event.sender === window.webContents) openMini(); });
-  ipcMain.on('tool-open', (event, url, title, key, reload, layout) => {
-    if (window && event.sender === window.webContents) openToolInMain(url, title, key, Boolean(reload), layout);
+  ipcMain.on('tool-open', (event, url, title, key, reload, layout, physW, physH) => {
+    if (window && event.sender === window.webContents) openToolInMain(url, title, key, Boolean(reload), layout, Number(physW) || 0, Number(physH) || 0);
   });
   ipcMain.on('tool-control', (event, action) => { if (window && event.sender === window.webContents) controlToolInMain(String(action || '')); });
   ipcMain.on('tool-cmd', (event, cmd) => {

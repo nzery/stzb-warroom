@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -230,6 +232,97 @@ func ValidateToolURL(rawURL string) (*url.URL, bool) {
 		return nil, false
 	}
 	return u, true
+}
+
+// ValidateLanViewURL allows only an explicit RFC1918 private or loopback IPv4 HTTP /view stream player URL.
+func ValidateLanViewURL(rawURL string) (*url.URL, bool) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return nil, false
+	}
+	if u.Scheme != "http" || u.User != nil || u.Path != "/view" || u.RawQuery != "" || u.Fragment != "" {
+		return nil, false
+	}
+	portStr := u.Port()
+	if portStr == "" {
+		return nil, false
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return nil, false
+	}
+	ip := net.ParseIP(u.Hostname())
+	if ip == nil {
+		return nil, false
+	}
+	ip4 := ip.To4()
+	if ip4 == nil {
+		return nil, false
+	}
+	if !ip4.IsPrivate() && !ip4.IsLoopback() {
+		return nil, false
+	}
+	return u, true
+}
+
+// ValidateAnyToolURL returns (parsed, kind, ok) where kind is "official" or "lan_view".
+func ValidateAnyToolURL(rawURL string) (*url.URL, string, bool) {
+	if u, ok := ValidateToolURL(rawURL); ok {
+		return u, "official", true
+	}
+	if u, ok := ValidateLanViewURL(rawURL); ok {
+		return u, "lan_view", true
+	}
+	return nil, "", false
+}
+
+// FitExactPhysSize returns exact physical pixel dimensions when the display bounds can hold them,
+// otherwise scales down proportionally to fit inside bounds while preserving aspect ratio.
+func FitExactPhysSize(reqW, reqH int, bounds Rect) (int, int) {
+	if reqW < 320 || reqH < 240 || reqW > 7680 || reqH > 4320 {
+		return 0, 0
+	}
+	maxW := maxInt(320, bounds.Width)
+	maxH := maxInt(240, bounds.Height)
+	if reqW <= maxW && reqH <= maxH {
+		return reqW, reqH
+	}
+	ratio := float64(reqW) / float64(reqH)
+	w := minInt(reqW, maxW)
+	h := int(math.Round(float64(w) / ratio))
+	if h > maxH {
+		h = maxH
+		w = int(math.Round(float64(h) * ratio))
+	}
+	return maxInt(320, minInt(maxW, w)), maxInt(240, minInt(maxH, h))
+}
+
+// ResolveExactPhysToolBounds centers a window with exact physical pixel dimensions on the target display,
+// ignoring Windows DPI scaling so window capture receives 1:1 native stream resolution without F11 fullscreen.
+func ResolveExactPhysToolBounds(reqW, reqH int, physDisplays []DisplayInfo, preferred *DisplayInfo) (Rect, DisplayInfo, bool) {
+	if reqW < 320 || reqH < 240 || reqW > 7680 || reqH > 4320 {
+		return Rect{}, DisplayInfo{}, false
+	}
+	if len(physDisplays) == 0 {
+		physDisplays = []DisplayInfo{{ID: 0, Bounds: Rect{Width: 1920, Height: 1080}, WorkArea: Rect{Width: 1920, Height: 1040}, DPI: 96}}
+	}
+	target := physDisplays[0]
+	if preferred != nil {
+		target = *preferred
+	}
+	// Prefer workArea when the exact size fits inside it (keeps taskbar visible),
+	// otherwise allow full display Bounds so 1920x1080 stays 1:1 on a 1920x1080 monitor.
+	ref := target.WorkArea
+	if reqW > ref.Width || reqH > ref.Height {
+		ref = target.Bounds
+	}
+	w, h := FitExactPhysSize(reqW, reqH, ref)
+	if w <= 0 || h <= 0 {
+		return Rect{}, target, false
+	}
+	x := ref.X + maxInt(0, (ref.Width-w)/2)
+	y := ref.Y + maxInt(0, (ref.Height-h)/2)
+	return Rect{X: x, Y: y, Width: w, Height: h}, target, true
 }
 
 func SameOrigin(rawURL, expectedOrigin string) bool {
