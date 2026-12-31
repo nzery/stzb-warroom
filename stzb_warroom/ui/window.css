@@ -1265,6 +1265,79 @@ body:not(.mini) #notice-list .notice .body.view .vtable { margin: 3px 0 0; borde
 .lc-pair-url-row code { flex: 1; min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .lc-pair-steps { margin: 0 0 14px; padding-left: 18px; font-size: 12.5px; line-height: 1.65; color: var(--muted); }
 .lc-pair-steps li + li { margin-top: 4px; }
+
+.lc-dock-strip {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 8px 10px; border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 7%, var(--card2));
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+}
+.lc-dock-strip-info { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; flex: 1; }
+.lc-dock-strip-lbl {
+  font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); flex-shrink: 0;
+}
+.lc-dock-strip-val {
+  font-size: 12.5px; font-weight: 700; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px;
+}
+.lc-dock-qchips { display: flex; flex-wrap: wrap; gap: 4px; }
+.lc-dock-qchip {
+  font: inherit; font-size: 11.5px; padding: 2px 8px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--card); color: var(--muted);
+}
+.lc-dock-qchip:hover { color: var(--text); border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.lc-dock-qchip.active {
+  color: var(--accent); border-color: color-mix(in srgb, var(--accent) 65%, var(--line));
+  background: color-mix(in srgb, var(--accent) 14%, var(--card));
+}
+
+.lc-dock-card { max-width: 560px; width: min(560px, calc(100vw - 28px)); }
+.lc-dock-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.lc-dock-head h3 { margin: 0; }
+.lc-dock-head .muted { font-size: 12px; }
+.lc-dock-preset-block {
+  padding: 10px 12px; border-radius: 10px; margin-bottom: 12px;
+  background: var(--card2); border: 1px solid var(--line);
+}
+.lc-dock-subhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.lc-dock-presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.lc-dock-empty-p { font-size: 12px; }
+.lc-dock-preset-chip {
+  display: inline-flex; align-items: center; border-radius: 999px; overflow: hidden;
+  border: 1px solid var(--line); background: var(--card);
+}
+.lc-dock-preset-apply {
+  font: inherit; font-size: 12px; font-weight: 600; padding: 3px 9px; border: 0; background: transparent;
+  color: var(--text); cursor: pointer;
+}
+.lc-dock-preset-apply:hover { color: var(--accent); }
+.lc-dock-preset-del {
+  font: inherit; font-size: 13px; padding: 2px 7px 2px 4px; border: 0; border-left: 1px solid var(--line);
+  background: transparent; color: var(--muted); cursor: pointer;
+}
+.lc-dock-preset-del:hover { color: var(--danger); }
+.lc-dock-tpl-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.lc-dock-tpl-btn { font-size: 11.5px; padding: 3px 8px; }
+.lc-dock-form { display: flex; flex-direction: column; gap: 10px; }
+.lc-dock-field { display: flex; flex-direction: column; gap: 5px; }
+.lc-dock-field > span { font-size: 12px; font-weight: 600; color: var(--muted); }
+.lc-dock-field input {
+  width: 100%; font: inherit; font-size: 13px; padding: 7px 10px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--card2); color: var(--text);
+}
+.lc-dock-field input:focus { outline: none; border-color: var(--accent); }
+.lc-dock-row-2 { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: end; }
+.lc-dock-themes { display: flex; gap: 6px; }
+.lc-dock-theme-btn {
+  font: inherit; font-size: 12px; font-weight: 600; padding: 6px 10px; border-radius: 8px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--card2); color: var(--muted);
+}
+.lc-dock-theme-btn.active { color: var(--text); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, var(--card2)); }
+.lc-dock-steps-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+@media (max-width: 640px) {
+  .lc-dock-row-2, .lc-dock-steps-grid { grid-template-columns: 1fr; }
+}
 .lc-try-row { display: flex; align-items: center; gap: 6px; min-height: 40px; padding: 6px 9px; border-radius: var(--radius-sm);
   background: var(--panel2); border: 1px solid var(--line); overflow: hidden; }
 .lc-try-row.is-idle { opacity: 0.72; }

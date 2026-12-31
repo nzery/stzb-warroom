@@ -1161,6 +1161,30 @@ async function main() {
   assert.equal(vm.runInContext(`normalizeToolLayout('9:16')`, geomCtx), 'portrait');
   assert.equal(vm.runInContext(`normalizeToolLayout('unknown')`, geomCtx), 'landscape');
 
+  // 4:3 live dock config helpers: normalize, tag split, fallback & caps
+  assert.deepEqual(
+    JSON.parse(vm.runInContext(`JSON.stringify(lcParseDockTags('全服真实战报，按红度共存 / 现场测 / 第四项'))`, context)),
+    ['全服真实战报', '按红度共存', '现场测'],
+  );
+  assert.deepEqual(
+    JSON.parse(vm.runInContext(`JSON.stringify(lcParseDockTags(''))`, context)),
+    [],
+  );
+  const normDock = JSON.parse(vm.runInContext(`JSON.stringify(lcNormalizeDock({
+    title: '  实战演示·配将照常排  ',
+    tags: [],
+    theme: 'bad_theme',
+    notice: '正在打城',
+    steps: ['步骤一', '', '步骤三'],
+    presets: Array.from({ length: 8 }, (_, i) => ({ id: 'id' + i, name: '预设' + i, title: 'T' + i, theme: 'jade' })),
+  }))`, context));
+  assert.equal(normDock.title, '实战演示·配将照常排');
+  assert.deepEqual(normDock.tags, []);
+  assert.equal(normDock.theme, 'gold');
+  assert.equal(normDock.notice, '正在打城');
+  assert.deepEqual(normDock.steps, ['步骤一', '加好友备注抖音名', '步骤三']);
+  assert.equal(normDock.presets.length, 6);
+
   // Silent update is hidden from banners/about; chat mention push hides when notices are disabled
   const silentHidden = vm.runInContext(`(() => {
     const d = {

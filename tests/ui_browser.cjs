@@ -621,7 +621,16 @@ async function checkLiveTool(browser) {
         }
         if (body.action === 'live_coach_queue') {
           queueOps.push(body.body);
-          if (queueReplyFn) return { json: { ok: true, result: queueReplyFn(body.body) } };
+          if (queueReplyFn) {
+            const custom = queueReplyFn(body.body);
+            if (custom && typeof custom === 'object' && custom.json && Object.prototype.hasOwnProperty.call(custom.json, 'ok')) {
+              return custom;
+            }
+            return { json: { ok: true, result: custom } };
+          }
+          if (body.body && body.body.action === 'set_dock') {
+            return { json: { ok: true, result: { rev: 2, waiting_queue: [], friend_queue: [], history: [], history_count: 0, dock: body.body.dock } } };
+          }
           return { json: { ok: true, result: { rev: 2, waiting_queue: [], friend_queue: [], history: [], history_count: 0 } } };
         }
         return null;
@@ -765,6 +774,59 @@ async function checkLiveTool(browser) {
         await page.waitForTimeout(30);
         assert.equal(savedUi.coachLayout, nextL);
       }
+
+      // 4:3 Bottom Dock editor modal: save preset, apply template, submit -> live_coach_queue(set_dock) + local sync_dock
+      const beforeDockOps = queueOps.length;
+      const beforeDockCmds = await page.evaluate(() => window.__toolCmds.length);
+      await page.click('[data-lc-dock-open="1"]');
+      await page.locator('#lc-dock-modal:not([hidden])').waitFor();
+      await page.click('[data-dock-tpl="game"]');
+      assert.equal(await page.inputValue('#lc-dock-title'), '游戏实战中 · 配将照常排');
+      await page.fill('#lc-dock-title', '今晚实测新主五');
+      await page.fill('#lc-dock-tags', '真实战报, 按红度定制');
+      await page.fill('#lc-dock-notice', '正在看实战，加好友照常排');
+      await page.click('[data-dock-theme="crimson"]');
+      await page.click('#lc-dock-save-preset');
+      await page.locator('.lc-dock-preset-apply', { hasText: '今晚实测新主五' }).waitFor();
+      await page.click('#lc-dock-submit');
+      await page.locator('#lc-dock-modal[hidden]').waitFor({ state: 'attached' });
+      assert.ok(queueOps.length >= beforeDockOps + 2, 'Dock preset save & form submit must call live_coach_queue');
+      const lastDockOp = queueOps[queueOps.length - 1];
+      assert.equal(lastDockOp.action, 'set_dock');
+      assert.equal(lastDockOp.dock.title, '今晚实测新主五');
+      assert.equal(lastDockOp.dock.theme, 'crimson');
+      assert.deepEqual(lastDockOp.dock.tags, ['真实战报', '按红度定制']);
+      assert.equal(lastDockOp.dock.presets.length, 1);
+      const syncDockCmd = await page.evaluate((n) => window.__toolCmds.slice(n).find((c) => c.type === 'sync_dock'), beforeDockCmds);
+      assert.ok(syncDockCmd && syncDockCmd.dock && syncDockCmd.dock.title === '今晚实测新主五', 'Local canvas must receive immediate sync_dock');
+      await page.locator('.lc-dock-strip-val', { hasText: '今晚实测新主五' }).waitFor();
+      await page.locator('.lc-dock-qchip', { hasText: '今晚实测新主五' }).waitFor();
+      // Deleting a preset must NOT push unsaved form draft fields live; reset restores defaults & keeps presets; Esc closes cleanly
+      await page.click('[data-lc-dock-open="1"]');
+      await page.locator('#lc-dock-modal:not([hidden])').waitFor();
+      await page.fill('#lc-dock-title', '半成品草稿不应上屏');
+      const beforeDelOps = queueOps.length;
+      await page.click('.lc-dock-preset-del');
+      await page.waitForFunction((n) => true, null);
+      await page.locator('.lc-dock-empty-p').waitFor();
+      const delOp = queueOps[queueOps.length - 1];
+      assert.equal(queueOps.length, beforeDelOps + 1);
+      assert.equal(delOp.action, 'set_dock');
+      assert.equal('title' in delOp.dock, false, 'Deleting a preset must only send { presets }, never unsaved form draft');
+      assert.deepEqual(delOp.dock.presets, []);
+      // Reset button sends reset=true and restores default title
+      await page.click('#lc-dock-reset');
+      await page.waitForFunction(() => document.getElementById('lc-dock-title')?.value === '率土大数据配主五');
+      assert.equal(queueOps[queueOps.length - 1].dock.reset, true);
+      // Save failure shows error and preserves modal open without corrupting draft presets
+      queueReplyFn = () => ({ status: 500, json: { ok: false, error: '保存模拟失败' } });
+      await page.fill('#lc-dock-title', '失败测试标题');
+      await page.click('#lc-dock-save-preset');
+      await page.locator('#lc-dock-err', { hasText: '保存模拟失败' }).waitFor();
+      assert.equal(await page.locator('.lc-dock-preset-apply').count(), 0, 'Failed preset save must not corrupt draft presets');
+      queueReplyFn = null;
+      await page.keyboard.press('Escape');
+      await page.locator('#lc-dock-modal[hidden]').waitFor({ state: 'attached' });
 
       await page.click('#lc-win-full');
       await page.click('[data-lc-cmd="next"]');

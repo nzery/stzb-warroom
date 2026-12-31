@@ -304,6 +304,62 @@
     </div>
   </div>
 </div>
+<div id="lc-dock-modal" class="modal-mask" hidden>
+  <div class="modal-card lc-dock-card" role="dialog" aria-modal="true" aria-labelledby="lc-dock-title-hd">
+    <div class="lc-dock-head">
+      <h3 id="lc-dock-title-hd">编辑 4:3 底部看板</h3>
+      <span class="muted">仅在客户端编辑，保存后实时同步画布</span>
+    </div>
+    <div class="lc-dock-preset-block">
+      <div class="lc-dock-subhead">
+        <span>快捷预设（点击立即切换）</span>
+        <button class="btn ghost small" type="button" id="lc-dock-save-preset">存为预设</button>
+      </div>
+      <div class="lc-dock-presets" id="lc-dock-presets"></div>
+      <div class="lc-dock-tpl-row" id="lc-dock-tpls"></div>
+    </div>
+    <form id="lc-dock-form" class="lc-dock-form">
+      <label class="lc-dock-field">
+        <span>直播主题（主标题，最多 24 字）</span>
+        <input id="lc-dock-title" type="text" maxlength="24" autocomplete="off" spellcheck="false" placeholder="如：率土大数据配主五">
+      </label>
+      <div class="lc-dock-row-2">
+        <label class="lc-dock-field">
+          <span>底部标签（逗号或空格分隔，最多 3 个）</span>
+          <input id="lc-dock-tags" type="text" maxlength="48" autocomplete="off" spellcheck="false" placeholder="全服真实战报, 按红度共存">
+        </label>
+        <div class="lc-dock-field">
+          <span>主题配色</span>
+          <div class="lc-dock-themes" id="lc-dock-theme-group" role="group" aria-label="底栏主题配色">
+            <button type="button" class="lc-dock-theme-btn is-gold" data-dock-theme="gold">黑金</button>
+            <button type="button" class="lc-dock-theme-btn is-crimson" data-dock-theme="crimson">朱红</button>
+            <button type="button" class="lc-dock-theme-btn is-jade" data-dock-theme="jade">翡翠</button>
+            <button type="button" class="lc-dock-theme-btn is-azure" data-dock-theme="azure">星蓝</button>
+          </div>
+        </div>
+      </div>
+      <label class="lc-dock-field">
+        <span>临时公告条（选填，最多 48 字，留空自动隐藏）</span>
+        <input id="lc-dock-notice" type="text" maxlength="48" autocomplete="off" spellcheck="false" placeholder="如：正在游戏看实战 · 加好友发卡池照常排队">
+      </label>
+      <div class="lc-dock-field">
+        <span>3 步参与流程（每步最多 16 字，留空用默认）</span>
+        <div class="lc-dock-steps-grid">
+          <input id="lc-dock-step-0" type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="1. 关注点亮粉丝灯牌">
+          <input id="lc-dock-step-1" type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="2. 加好友备注抖音名">
+          <input id="lc-dock-step-2" type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="3. 阵容录发配将请求">
+        </div>
+      </div>
+      <p id="lc-dock-err" class="modal-err" hidden></p>
+      <div class="modal-actions lc-note-actions">
+        <button class="btn ghost small" type="button" id="lc-dock-reset">恢复默认</button>
+        <span class="lc-note-spacer" aria-hidden="true"></span>
+        <button class="btn ghost small" type="button" id="lc-dock-cancel">取消</button>
+        <button class="btn primary small" type="submit" id="lc-dock-submit">保存并同步</button>
+      </div>
+    </form>
+  </div>
+</div>
 <div id="gone" class="gone hidden">
   <div role="status"><span class="mark big"><i data-icon="layers"></i></span><h2>暂时连不上本机程序</h2><p>窗口会自动重连。如果程序已退出，请双击 stzb-warroom.exe 重新打开。</p></div>
 </div>

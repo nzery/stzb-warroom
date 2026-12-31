@@ -135,6 +135,97 @@ function coachLayoutLabel(raw) {
   return '横屏 16:9';
 }
 
+const LC_DOCK_DEFAULT_STEPS = ['关注点亮粉丝灯牌', '加好友备注抖音名', '阵容录发配将请求'];
+const LC_DOCK_THEMES = new Set(['gold', 'crimson', 'jade', 'azure']);
+const LC_DOCK_TEMPLATES = [
+  {
+    key: 'daily',
+    label: '模板：日常配主五',
+    title: '率土大数据配主五',
+    tags: ['全服真实战报', '按红度共存'],
+    theme: 'gold',
+    notice: '',
+    steps: [...LC_DOCK_DEFAULT_STEPS],
+  },
+  {
+    key: 'game',
+    label: '模板：游戏实战·照常排队',
+    title: '游戏实战中 · 配将照常排',
+    tags: ['加好友进队', '马上回配将'],
+    theme: 'jade',
+    notice: '正在游戏内实战/看战报，加好友发卡池照常按序排队',
+    steps: [...LC_DOCK_DEFAULT_STEPS],
+  },
+  {
+    key: 'preview',
+    label: '模板：新版本主五实测',
+    title: '12.30 新版本主五推演',
+    tags: ['加强将实测', '新体系共存'],
+    theme: 'crimson',
+    notice: '结合改前实战底座与新版本加强思路，按红度定制主五',
+    steps: [...LC_DOCK_DEFAULT_STEPS],
+  },
+];
+
+function lcParseDockTags(raw) {
+  if (Array.isArray(raw)) {
+    const out = [];
+    for (const item of raw) {
+      const t = String(item || '').trim().slice(0, 14);
+      if (t && !out.includes(t)) out.push(t);
+      if (out.length >= 3) break;
+    }
+    return out;
+  }
+  const str = String(raw || '').trim();
+  if (!str) return [];
+  const out = [];
+  for (const part of str.split(/[,，/|·\s]+/)) {
+    const t = String(part || '').trim().slice(0, 14);
+    if (t && !out.includes(t)) out.push(t);
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+function lcNormalizeDock(raw) {
+  const src = (raw && typeof raw === 'object') ? raw : {};
+  const title = String(src.title || '').trim().slice(0, 24) || '率土大数据配主五';
+  const tags = Array.isArray(src.tags)
+    ? lcParseDockTags(src.tags)
+    : ['全服真实战报', '按红度共存'];
+  const rawTheme = String(src.theme || 'gold').trim().toLowerCase();
+  const theme = LC_DOCK_THEMES.has(rawTheme) ? rawTheme : 'gold';
+  const notice = String(src.notice || '').trim().slice(0, 48);
+  const steps = [0, 1, 2].map((idx) => {
+    const val = Array.isArray(src.steps) ? String(src.steps[idx] || '').trim().slice(0, 16) : '';
+    return val || LC_DOCK_DEFAULT_STEPS[idx];
+  });
+  const presets = Array.isArray(src.presets)
+    ? src.presets.filter((p) => p && typeof p === 'object').slice(0, 6).map((p, idx) => ({
+        id: String(p.id || `p${idx + 1}`).trim().slice(0, 24) || `p${idx + 1}`,
+        name: String(p.name || p.title || `预设${idx + 1}`).trim().slice(0, 16) || `预设${idx + 1}`,
+        title: String(p.title || '').trim().slice(0, 24) || '率土大数据配主五',
+        tags: Array.isArray(p.tags) ? lcParseDockTags(p.tags) : ['全服真实战报', '按红度共存'],
+        theme: LC_DOCK_THEMES.has(String(p.theme || '').trim().toLowerCase()) ? String(p.theme).trim().toLowerCase() : 'gold',
+        notice: String(p.notice || '').trim().slice(0, 48),
+        steps: [0, 1, 2].map((sIdx) => {
+          const val = Array.isArray(p.steps) ? String(p.steps[sIdx] || '').trim().slice(0, 16) : '';
+          return val || LC_DOCK_DEFAULT_STEPS[sIdx];
+        }),
+      }))
+    : [];
+  return { title, tags, theme, notice, steps, presets };
+}
+
+function lcCurrentDock(st) {
+  const raw = (st && st.remoteOnly && st.serverCards && st.serverCards.dock)
+    || (st && st.remote && st.remote.dock)
+    || (st && st.data && st.data.dock)
+    || null;
+  return lcNormalizeDock(raw);
+}
+
 const S = {
   data: null, tapped: null, nextFlip: Infinity, page: 'notices', notices: [], logs: [], n: 0, l: 0,
   hiddenBefore: store.get('hiddenBefore', 0), dismissed: new Set(store.get('dismissed', [])),
@@ -157,6 +248,7 @@ const S = {
   chat: { account: '', messages: [], c: 0, more: false, loading: false, seen: 0, key: '', bottom: true, gone: new Set() },
   liveCoach: {
     index: null, loadedIndex: null, data: null, error: '', loading: false, saving: false, opening: false,
+    dockSaving: false, dockTheme: 'gold', dockDraftPresets: null,
     start: '18:00', dur: 180, key: '',
     winOpen: false, winFull: false, winKey: '', displays: 1, remote: null,
     remoteOnly: false, remoteOnline: false, remoteAge: null, remotePollTimer: null,
@@ -2745,6 +2837,7 @@ document.addEventListener('keydown', (event) => {
     if ($('chat-rename-modal') && !$('chat-rename-modal').hidden) closeChatRename();
     if ($('lc-confirm-modal') && !$('lc-confirm-modal').hidden) lcCloseConfirmModal();
     if ($('lc-note-modal') && !$('lc-note-modal').hidden) lcCloseNoteModal();
+    if ($('lc-dock-modal') && !$('lc-dock-modal').hidden) lcCloseDockModal();
   }
 });
 function openChatRename() {
@@ -3013,6 +3106,7 @@ function show(page) {
     lcCloseConfirmModal();
     lcCloseNoteModal();
     lcClosePairModal();
+    lcCloseDockModal();
     lcStopRemotePoll();
   }
   S.page = page;
@@ -3602,6 +3696,8 @@ function lcBuildMergedRemote(st) {
     ? sc.history_count
     : Math.max(st.serverHistoryCount || 0, history.length);
 
+  const dockCfg = lcNormalizeDock((sc && sc.dock) || (pb && pb.dock) || (st.data && st.data.dock));
+
   if (!pb) {
     // Phone/canvas offline, but server authoritative queues are live and editable!
     return {
@@ -3610,6 +3706,7 @@ function lcBuildMergedRemote(st) {
       standby: false,
       canvasOffline: true,
       session: (sc && sc.session) || { daily_goal: 100, completed_count: 0 },
+      dock: dockCfg,
       friendCount: sc && typeof sc.friend_count === 'number' ? sc.friend_count : null,
       waitingQueue,
       friendQueue,
@@ -3622,6 +3719,7 @@ function lcBuildMergedRemote(st) {
     ...pb,
     canvasOffline: false,
     session: (sc && sc.session) || pb.session || { daily_goal: 100, completed_count: 0 },
+    dock: dockCfg,
     friendCount: sc && typeof sc.friend_count === 'number' ? sc.friend_count : (pb.friendCount ?? null),
     current,
     waitingQueue,
@@ -3642,6 +3740,9 @@ function lcApplyServerCards(st, cards) {
     return;
   }
   st.serverCards = cards;
+  if (cards.dock && typeof cards.dock === 'object' && st.data) {
+    st.data.dock = lcNormalizeDock(cards.dock);
+  }
   if (typeof cards.rev === 'number') st.remoteRev = cards.rev;
   if (typeof cards.history_count === 'number') st.serverHistoryCount = cards.history_count;
   if (!cards.history_omitted && Array.isArray(cards.history)) {
@@ -3800,6 +3901,7 @@ function lcExitRemoteOnly() {
   lcClosePairModal();
   lcCloseConfirmModal();
   lcCloseNoteModal();
+  lcCloseDockModal();
   st.key = '';
   if (S.page === 'live_coach') renderLiveCoach(S.data);
 }
@@ -4014,6 +4116,231 @@ $('lc-note-form')?.addEventListener('submit', (e) => {
   lcCommitNoteModal($('lc-note-input')?.value || '');
 });
 
+function lcSetDockThemeUi(theme) {
+  const val = LC_DOCK_THEMES.has(theme) ? theme : 'gold';
+  S.liveCoach.dockTheme = val;
+  document.querySelectorAll('#lc-dock-theme-group [data-dock-theme]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.dockTheme === val);
+  });
+}
+
+function lcFillDockForm(cfg) {
+  const d = lcNormalizeDock(cfg);
+  if ($('lc-dock-title')) $('lc-dock-title').value = d.title;
+  if ($('lc-dock-tags')) $('lc-dock-tags').value = d.tags.join(', ');
+  if ($('lc-dock-notice')) $('lc-dock-notice').value = d.notice;
+  for (let i = 0; i < 3; i += 1) {
+    const el = $(`lc-dock-step-${i}`);
+    if (el) el.value = d.steps[i] || LC_DOCK_DEFAULT_STEPS[i];
+  }
+  lcSetDockThemeUi(d.theme);
+}
+
+function lcReadDockFormFields() {
+  return {
+    title: String($('lc-dock-title')?.value || '').trim().slice(0, 24) || '率土大数据配主五',
+    tags: lcParseDockTags($('lc-dock-tags')?.value || ''),
+    theme: LC_DOCK_THEMES.has(S.liveCoach.dockTheme) ? S.liveCoach.dockTheme : 'gold',
+    notice: String($('lc-dock-notice')?.value || '').trim().slice(0, 48),
+    steps: [0, 1, 2].map((i) => String($(`lc-dock-step-${i}`)?.value || '').trim().slice(0, 16) || LC_DOCK_DEFAULT_STEPS[i]),
+  };
+}
+
+function lcRenderDockPresetsUi() {
+  const box = $('lc-dock-presets');
+  const tplBox = $('lc-dock-tpls');
+  const presets = Array.isArray(S.liveCoach.dockDraftPresets) ? S.liveCoach.dockDraftPresets : [];
+  if (box) {
+    if (!presets.length) {
+      box.innerHTML = '<span class="muted lc-dock-empty-p">暂无自定义预设，调好下方文案后可点右上角「存为预设」</span>';
+    } else {
+      box.innerHTML = presets.map((p) => `
+        <span class="lc-dock-preset-chip is-${esc(p.theme || 'gold')}">
+          <button type="button" class="lc-dock-preset-apply" data-dock-preset-apply="${esc(p.id)}" title="点击立即应用并同步到直播画布">${esc(p.name)}</button>
+          <button type="button" class="lc-dock-preset-del" data-dock-preset-del="${esc(p.id)}" title="删除该预设" aria-label="删除预设">×</button>
+        </span>
+      `).join('');
+    }
+  }
+  if (tplBox) {
+    tplBox.innerHTML = LC_DOCK_TEMPLATES.map((t) => `
+      <button type="button" class="btn ghost small lc-dock-tpl-btn" data-dock-tpl="${esc(t.key)}">${esc(t.label)}</button>
+    `).join('');
+  }
+}
+
+function lcOpenDockModal() {
+  const modal = $('lc-dock-modal');
+  const errEl = $('lc-dock-err');
+  if (!modal) return;
+  const cur = lcCurrentDock(S.liveCoach);
+  S.liveCoach.dockDraftPresets = cur.presets.map((p) => ({ ...p, tags: [...p.tags], steps: [...p.steps] }));
+  lcFillDockForm(cur);
+  lcRenderDockPresetsUi();
+  if (errEl) { errEl.textContent = ''; errEl.hidden = true; }
+  S.liveCoach.composing = false;
+  modal.hidden = false;
+  $('lc-dock-title')?.focus({ preventScroll: true });
+}
+
+function lcCloseDockModal() {
+  const modal = $('lc-dock-modal');
+  if (modal) modal.hidden = true;
+  S.liveCoach.dockDraftPresets = null;
+  S.liveCoach.composing = false;
+  if (S.page === 'live_coach' && S.liveCoach.deferredRender && !S.liveCoach.pointerDown) {
+    S.liveCoach.key = '';
+    renderLiveCoach(S.data);
+  }
+}
+
+async function lcSaveDock(dockPayload, { toastMsg = '已更新 4:3 底部看板', closeModal = false } = {}) {
+  const st = S.liveCoach;
+  const picked = liveCoachChoice(S.data);
+  const idx = Number.isInteger(st.index) ? st.index : picked?.index;
+  if (!Number.isInteger(idx) || st.dockSaving) return false;
+  const errEl = $('lc-dock-err');
+  const submitBtn = $('lc-dock-submit');
+  st.dockSaving = true;
+  if (submitBtn) submitBtn.disabled = true;
+  if (errEl) { errEl.textContent = ''; errEl.hidden = true; }
+  try {
+    const res = await act('live_coach_queue', {
+      index: idx,
+      body: { action: 'set_dock', dock: dockPayload },
+    }, { quiet: true });
+    const cards = res && res.cards && typeof res.cards === 'object' && !Array.isArray(res.cards)
+      ? res.cards
+      : (res && Array.isArray(res.waiting_queue) ? res : null);
+    const savedDock = lcNormalizeDock((cards && cards.dock) || dockPayload);
+    if (st.data) st.data.dock = savedDock;
+    if (st.remoteOnly && cards) {
+      if (cards.history_omitted) st.serverHistoryLoadedRev = -1;
+      lcApplyServerCards(st, cards);
+    } else if (st.remote) {
+      st.remote = { ...st.remote, dock: savedDock };
+    }
+    if (st.winOpen && !st.remoteOnly && window.warroomWindow?.toolCmd) {
+      window.warroomWindow.toolCmd({ type: 'sync_dock', dock: savedDock });
+    }
+    if (closeModal) lcCloseDockModal();
+    st.key = '';
+    if (S.page === 'live_coach') renderLiveCoach(S.data);
+    if (toastMsg) toast(toastMsg);
+    return savedDock;
+  } catch (err) {
+    const msg = String(err?.message || '保存失败，请稍后再试');
+    if (errEl && $('lc-dock-modal') && !$('lc-dock-modal').hidden) {
+      errEl.textContent = msg;
+      errEl.hidden = false;
+    } else {
+      toast(msg);
+    }
+    return null;
+  } finally {
+    st.dockSaving = false;
+    if (submitBtn) submitBtn.disabled = false;
+  }
+}
+
+$('lc-dock-cancel')?.addEventListener('click', lcCloseDockModal);
+$('lc-dock-modal')?.addEventListener('click', async (e) => {
+  if (e.target === $('lc-dock-modal')) {
+    lcCloseDockModal();
+    return;
+  }
+  const themeBtn = e.target.closest('[data-dock-theme]');
+  if (themeBtn) {
+    lcSetDockThemeUi(themeBtn.dataset.dockTheme || 'gold');
+    return;
+  }
+  const tplBtn = e.target.closest('[data-dock-tpl]');
+  if (tplBtn) {
+    const tpl = LC_DOCK_TEMPLATES.find((x) => x.key === tplBtn.dataset.dockTpl);
+    if (tpl) lcFillDockForm(tpl);
+    return;
+  }
+  const applyBtn = e.target.closest('[data-dock-preset-apply]');
+  if (applyBtn) {
+    if (S.liveCoach.dockSaving) return;
+    const pid = applyBtn.dataset.dockPresetApply;
+    const presets = Array.isArray(S.liveCoach.dockDraftPresets) ? S.liveCoach.dockDraftPresets : [];
+    const hit = presets.find((x) => x.id === pid);
+    if (hit) {
+      const saved = await lcSaveDock({
+        title: hit.title,
+        tags: hit.tags,
+        theme: hit.theme,
+        notice: hit.notice,
+        steps: hit.steps,
+        presets,
+      }, { toastMsg: `已切至底栏预设「${hit.name}」`, closeModal: true });
+      if (saved && $('lc-dock-modal') && !$('lc-dock-modal').hidden) {
+        lcFillDockForm(saved);
+      }
+    }
+    return;
+  }
+  const delBtn = e.target.closest('[data-dock-preset-del]');
+  if (delBtn) {
+    if (S.liveCoach.dockSaving) return;
+    const pid = delBtn.dataset.dockPresetDel;
+    const prev = Array.isArray(S.liveCoach.dockDraftPresets) ? S.liveCoach.dockDraftPresets : [];
+    const nextPresets = prev.filter((x) => x.id !== pid);
+    // Only send { presets } so unsaved form edits are never pushed live as a side effect of deleting a preset.
+    const saved = await lcSaveDock({ presets: nextPresets }, { toastMsg: '已删除底栏预设', closeModal: false });
+    if (saved) {
+      S.liveCoach.dockDraftPresets = saved.presets.map((p) => ({ ...p, tags: [...p.tags], steps: [...p.steps] }));
+      lcRenderDockPresetsUi();
+    }
+  }
+});
+$('lc-dock-save-preset')?.addEventListener('click', async () => {
+  if (S.liveCoach.dockSaving) return;
+  const fields = lcReadDockFormFields();
+  const prev = Array.isArray(S.liveCoach.dockDraftPresets) ? [...S.liveCoach.dockDraftPresets] : [];
+  if (prev.length >= 6) {
+    const errEl = $('lc-dock-err');
+    if (errEl) {
+      errEl.textContent = '最多保存 6 个快捷预设，请先删除旧预设再新增。';
+      errEl.hidden = false;
+    }
+    return;
+  }
+  const pid = `p_${Date.now().toString(36)}`;
+  const pName = fields.title.slice(0, 16) || `预设${prev.length + 1}`;
+  const nextPresets = [...prev, { id: pid, name: pName, ...fields }];
+  const saved = await lcSaveDock({ ...fields, presets: nextPresets }, { toastMsg: `已保存并同步预设「${pName}」`, closeModal: false });
+  if (saved) {
+    S.liveCoach.dockDraftPresets = saved.presets.map((p) => ({ ...p, tags: [...p.tags], steps: [...p.steps] }));
+    lcRenderDockPresetsUi();
+  }
+});
+$('lc-dock-reset')?.addEventListener('click', async () => {
+  if (S.liveCoach.dockSaving) return;
+  const presets = Array.isArray(S.liveCoach.dockDraftPresets) ? S.liveCoach.dockDraftPresets : lcCurrentDock(S.liveCoach).presets;
+  const saved = await lcSaveDock({ reset: true, presets }, { toastMsg: '4:3 底栏已恢复默认文案', closeModal: false });
+  if (saved) {
+    S.liveCoach.dockDraftPresets = saved.presets.map((p) => ({ ...p, tags: [...p.tags], steps: [...p.steps] }));
+    lcFillDockForm(saved);
+    lcRenderDockPresetsUi();
+  }
+});
+$('lc-dock-form')?.addEventListener('compositionstart', () => { S.liveCoach.composing = true; });
+$('lc-dock-form')?.addEventListener('compositionend', () => { S.liveCoach.composing = false; });
+$('lc-dock-form')?.addEventListener('keydown', (e) => {
+  if ((e.isComposing || e.keyCode === 229) && e.key === 'Enter') {
+    e.preventDefault();
+  }
+});
+$('lc-dock-form')?.addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (S.liveCoach.composing || S.liveCoach.dockSaving) return;
+  const fields = lcReadDockFormFields();
+  const presets = Array.isArray(S.liveCoach.dockDraftPresets) ? S.liveCoach.dockDraftPresets : lcCurrentDock(S.liveCoach).presets;
+  lcSaveDock({ ...fields, presets }, { toastMsg: '已同步至 4:3 直播底栏', closeModal: true });
+});
+
 function lcExpectedKey(info) {
   if (!info) return '';
   if (info.official) return 'lc:official';
@@ -4033,6 +4360,7 @@ if (!MINI && window.warroomWindow) {
       if (!st.winOpen) st.remote = null;
       lcCloseConfirmModal();
       lcCloseNoteModal();
+      lcCloseDockModal();
     }
     st.key = '';
     if (S.page === 'live_coach') renderLiveCoach(S.data);
@@ -4046,6 +4374,10 @@ if (!MINI && window.warroomWindow) {
     if (snapshot.unauthorized || snapshot.standby) {
       lcCloseConfirmModal();
       lcCloseNoteModal();
+      lcCloseDockModal();
+    }
+    if (snapshot.dock && typeof snapshot.dock === 'object' && st.data) {
+      st.data.dock = lcNormalizeDock(snapshot.dock);
     }
     if (snapshot.layout === 'portrait' || snapshot.layout === 'classic43' || snapshot.layout === 'landscape') {
       st.layout = snapshot.layout;
@@ -4585,6 +4917,23 @@ function lcRenderRemoteDeck(st) {
             <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.cutoffActive ? ' is-warn' : ''}" data-lc-cmd="toggle_cutoff" title="切换截单提示（快捷键 J）"><span>${r.cutoffActive ? '已截单' : '截单'}</span><kbd>J</kbd></button>
             ${!st.remoteOnly ? `<button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.showGuide ? ' is-warn' : ''}" data-lc-cmd="toggle_guide" title="开关直播选区红框（快捷键 G）"><span>${r.showGuide ? '关闭红框' : '选区红框'}</span><kbd>G</kbd></button>` : ''}
           </div>
+          ${(() => {
+            const dock = lcCurrentDock(st);
+            const pChips = (dock.presets || []).slice(0, 4).map((p) => {
+              const isCur = p.title === dock.title && p.notice === dock.notice && p.theme === dock.theme;
+              return `<button type="button" class="lc-dock-qchip${isCur ? ' active' : ''}" data-lc-dock-preset="${esc(p.id)}" title="一键切换底栏预设：${esc(p.title)}">${esc(p.name)}</button>`;
+            }).join('');
+            return `
+              <div class="lc-dock-strip">
+                <div class="lc-dock-strip-info">
+                  <span class="lc-dock-strip-lbl">4:3 底栏</span>
+                  <strong class="lc-dock-strip-val" title="${esc(dock.title)}">${esc(dock.title)}</strong>
+                  ${pChips ? `<div class="lc-dock-qchips">${pChips}</div>` : ''}
+                </div>
+                <button type="button" class="btn ghost small" data-lc-dock-open="1" title="在客户端安全编辑 4:3 底部主题、标签、公告与预设，不进入直播画面">编辑底栏</button>
+              </div>
+            `;
+          })()}
           <div class="lc-hotkey-hint">焦点停在本页即可键盘遥控 · <kbd>Q</kbd> 切换右侧列表 · <kbd>/</kbd> 快速搜人 · <kbd>Esc</kbd> 退出搜索</div>
         </div>
       </div>
@@ -4675,6 +5024,7 @@ function renderLiveCoach(d = S.data) {
     lcClosePairModal();
     lcCloseConfirmModal();
     lcCloseNoteModal();
+    lcCloseDockModal();
     lcStartRemotePoll();
   }
   if (st.composing) {
@@ -4715,7 +5065,7 @@ function renderLiveCoach(d = S.data) {
     picked.index, st.loading, st.error, st.saving, st.opening,
     st.winOpen, st.winFull, st.winKey, st.remoteOnly, st.remoteOnline, st.layout, st.displays, st.queueTab, st.showPendingFriends,
     st.onlyNoNote, st.friendFilter, st.waitFilter, st.historyFilter,
-    info ? [info.official, info.name, info.friend_name, info.live_window, info.phase, info.in_window, info.can_edit, info.cooldown_remaining, info.slots] : null,
+    info ? [info.official, info.name, info.friend_name, info.live_window, info.phase, info.in_window, info.can_edit, info.cooldown_remaining, info.slots, info.dock] : null,
     remoteKeyObj,
   ]);
   if (st.key === key) {
@@ -4930,6 +5280,7 @@ function renderLiveCoach(d = S.data) {
             <button type="button" class="${st.layout === 'classic43' ? 'active' : ''}" data-lc-layout="classic43">宽屏 4:3</button>
             <button type="button" class="${st.layout === 'portrait' ? 'active' : ''}" data-lc-layout="portrait">竖屏 9:16</button>
           </div>
+          <button type="button" class="btn ghost small" data-lc-dock-open="1" title="提前配置或随时修改 4:3 直播底栏主题、标签、流程与快捷预设">编辑 4:3 底栏</button>
           <span class="lc-acct-meta">${list.length > 1 ? `本机共有 ${list.length} 个账号已开通，切换后立即同步` : '开窗自动匹配所选比例 · 支持免框选窗口采集与 F11 全屏'}</span>
         </div>
       </div>
@@ -4956,6 +5307,7 @@ function renderLiveCoach(d = S.data) {
     lcCloseNoteModal();
     lcCloseConfirmModal();
     lcClosePairModal();
+    lcCloseDockModal();
     st.index = nextIdx;
     st.data = null;
     st.loadedIndex = null;
@@ -5260,6 +5612,32 @@ if (!MINI) {
       toast(who ? `已为「${who}」备注抖音名：${note}` : `已备注抖音名：${note}`);
       S.liveCoach.key = '';
       if (S.page === 'live_coach') renderLiveCoach(S.data);
+      return;
+    }
+    const dockOpenBtn = ev.target.closest('[data-lc-dock-open]');
+    if (dockOpenBtn && !dockOpenBtn.disabled) {
+      blurLcSearch();
+      dockOpenBtn.blur();
+      lcOpenDockModal();
+      return;
+    }
+    const dockPresetBtn = ev.target.closest('[data-lc-dock-preset]');
+    if (dockPresetBtn && !dockPresetBtn.disabled) {
+      blurLcSearch();
+      dockPresetBtn.blur();
+      const pid = dockPresetBtn.dataset.lcDockPreset;
+      const cur = lcCurrentDock(S.liveCoach);
+      const hit = (cur.presets || []).find((x) => x.id === pid);
+      if (hit) {
+        lcSaveDock({
+          title: hit.title,
+          tags: hit.tags,
+          theme: hit.theme,
+          notice: hit.notice,
+          steps: hit.steps,
+          presets: cur.presets,
+        }, { toastMsg: `已切至底栏预设「${hit.name}」`, closeModal: false });
+      }
       return;
     }
     const noteBtn = ev.target.closest('[data-lc-note-edit]');
