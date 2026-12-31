@@ -91,7 +91,7 @@ async function main() {
   const autoHtml = vm.runInContext(`updateBanner({ version: '9.0.0', url: 'https://site.test/x.zip', state: 'ready', auto_restart_at: 1800000060 })`, context);
   assert.ok(autoHtml.includes('data-restart-at="1800000060"') && autoHtml.includes('restart_for_update') && autoHtml.includes('defer_update'), autoHtml);
   // a page about the account's own armies is drawn as the server gave it, its texts escaped
-  vm.runInContext(`S.data = { tokens: [{ state: 'ok', role: { id: 7, label: '甲 · 某盟' } }, { state: 'ok', role: { id: 8, label: '乙' } }] };
+  vm.runInContext(`S.data = { notices_enabled: true, tokens: [{ state: 'ok', role: { id: 7, label: '甲 · 某盟' }, features: { notices: true } }, { state: 'ok', role: { id: 8, label: '乙' }, features: { notices: true } }] };
     S.personal.players = { query: { name: '<张' }, role: 7, data: { note: '说明', search: { key: 'name', value: '<张', placeholder: '输入玩家名字' },
       filters: [{ key: 'player', label: '玩家', value: '张三',
       options: [{ value: '张三', label: '张三（敌盟）' }, { value: 'npc', label: '张三丰（我方）' }] }],
@@ -443,7 +443,7 @@ async function main() {
     });
     vm.runInContext(fs.readFileSync(path.join(ui, 'app.js'), 'utf8'), miniCtx);
     vm.runInContext(`renderTapFeedback({capture:{state:'running'}, tokens:[{state:'ok', role:'示例', stream:false,
-      tap:{text:'已收到点地', at:Date.now()/1000}}]})`, miniCtx);
+      features:{notices:true}, tap:{text:'已收到点地', at:Date.now()/1000}}]})`, miniCtx);
     assert.ok(nodes.get('tap-feedback').hidden);
     assert.equal(nodes.get('tap-feedback').textContent, '');
     assert.match(nodes.get('notice-connection').textContent, /正在重连/);
@@ -513,9 +513,9 @@ async function main() {
   // the place tapped last stays above all, whichever account tapped it (2026-10-17 user)
   nodes.get('notice-list').dataset = {};
   vm.runInContext(`colWidths = () => {}; S.hiddenBefore = 0`, context);
-  vm.runInContext(`S.data = { tokens: [
-    { state: 'ok', role: { id: 7, label: '角色甲 · 盟 · 1区' }, roles: [{ id: 7, name: '角色甲（1区）' }, { id: 9, name: '角色丙（2区）' }] },
-    { state: 'ok', role: { id: 8, label: '角色乙 · 盟 · 1区' }, roles: [{ id: 8, name: '角色乙（1区）' }] },
+  vm.runInContext(`S.data = { notices_enabled: true, tokens: [
+    { state: 'ok', features: { notices: true }, role: { id: 7, label: '角色甲 · 盟 · 1区' }, roles: [{ id: 7, name: '角色甲（1区）' }, { id: 9, name: '角色丙（2区）' }] },
+    { state: 'ok', features: { notices: true }, role: { id: 8, label: '角色乙 · 盟 · 1区' }, roles: [{ id: 8, name: '角色乙（1区）' }] },
   ] }; S.tapped = { role: 8, place: '5' }; S.notices = [
     { seq: 1, role: 7, tapped: '9', level: 'info', title: '甲点开', view: { blocks: [] } },
     { seq: 2, role: 8, tapped: '5', level: 'info', tag: '查看', title: '乙点开', view: { blocks: [] } }]; renderNotices();`, context);
@@ -548,13 +548,14 @@ async function main() {
   // per-account local notification toggle on 账号 & muted badge on 概览; reuse push button and multi-account note on 手机
   vm.runInContext(`
     S.data = {
+      notices_enabled: true,
       capture: { state: 'running', since: 1 },
       stats: { uploaded: 0, pending: 0, uploaded_at: 0, connections: 0 },
       phone: { running: true, waiting: false, exits: [] },
       tokens: [
-        { token: 'sta_…1111', state: 'ok', local_notify: true, role: { id: 101, label: '甲 · 盟 · 服' },
+        { token: 'sta_…1111', state: 'ok', local_notify: true, features: { notices: true }, role: { id: 101, label: '甲 · 盟 · 服' },
           bark: { bound: true, kind: 'ntfy', address: 'https://ntfy.example/aaaa…', android: { server: 'https://ntfy.example', topic: 'aaaa1111' } } },
-        { token: 'sta_…2222', state: 'ok', local_notify: false, role: { id: 202, label: '乙 · 盟 · 服' },
+        { token: 'sta_…2222', state: 'ok', local_notify: false, features: { notices: true }, role: { id: 202, label: '乙 · 盟 · 服' },
           bark: { bound: false } },
       ],
     };
@@ -699,6 +700,43 @@ async function main() {
   assert.equal(nodes.get('ov-accounts').innerHTML.includes('去绑定'), true);
   assert.equal(vm.runInContext('S.page', context), 'notices');
   assert.equal(nodes.get('account-list').innerHTML.includes('data-local-notify'), true);
+  // fail-closed before online verification (S.data=null, missing notices_enabled, or offline startup)
+  vm.runInContext(`
+    S.data = null; S.page = 'overview'; S.userNavigated = false; S.autoLandedNotices = false;
+    show('notices', { auto: true });
+  `, context);
+  assert.equal(vm.runInContext('S.page', context), 'overview');
+  assert.equal(vm.runInContext('noticesEnabled(null)', context), false);
+  vm.runInContext(`
+    S.data = {
+      app_version: '1.40.56',
+      capture: { state: 'idle' },
+      stats: { uploaded: 0, pending: 0, uploaded_at: 0, connections: 0 },
+      phone: { running: false, waiting: false, exits: [] },
+      settings: { capture_mode: 'dumpcap' },
+      hints: [],
+      tokens: [{ token: 'sta_…1111', state: 'offline', error: '无法连接服务器' }],
+    };
+    renderChrome(S.data);
+  `, context);
+  assert.equal(nodes.get('nav-notices').classList.contains('hidden'), true);
+  assert.equal(nodes.get('nav-prefs').classList.contains('hidden'), true);
+  assert.equal(nodes.get('nav-phone').classList.contains('hidden'), true);
+  assert.equal(nodes.get('ov-notices-card').classList.contains('hidden'), true);
+  assert.equal(vm.runInContext('S.page', context), 'overview');
+  assert.equal(vm.runInContext('defaultPage(S.data)', context), 'overview');
+  // once online verification confirms notices_enabled=true, notices/prefs/phone become visible
+  vm.runInContext(`
+    S.data.notices_enabled = true;
+    S.data.tokens[0] = { token: 'sta_…1111', state: 'ok', local_notify: true, features: { notices: true },
+      role: { id: 101, label: '甲 · 某盟 · X1' }, bark: { bound: false } };
+    renderChrome(S.data);
+    show(defaultPage(S.data), { auto: true });
+  `, context);
+  assert.equal(nodes.get('nav-notices').classList.contains('hidden'), false);
+  assert.equal(nodes.get('nav-prefs').classList.contains('hidden'), false);
+  assert.equal(nodes.get('nav-phone').classList.contains('hidden'), false);
+  assert.equal(vm.runInContext('S.page', context), 'notices');
   // one-time chat nickname rename button: shown only when online and can_rename===true, hidden once renamed
   vm.runInContext(`
     S.chat.messages = [{ seq: 1, id: 10, name: '沉稳的赤兔', text: '测试', time: 100, mine: true }];
@@ -784,7 +822,8 @@ async function main() {
   // The ready state keeps help collapsed, with no phone setup or settings wall.
   vm.runInContext(`
     S.notices = [];
-    S.data.tokens = [{ key: 'k1', state: 'ok', role: '角色A', bark: { bound: false } }];
+    S.data.capture = { state: 'running', since: 1 };
+    S.data.tokens = [{ key: 'k1', state: 'ok', role: '角色A', features: { notices: true }, bark: { bound: false } }];
     renderNotices();
   `, context);
   const emptyReadyHtml = nodes.get('notice-list').innerHTML;
@@ -793,7 +832,7 @@ async function main() {
   assert.ok(!emptyReadyHtml.includes('guide-faq') && !emptyReadyHtml.includes('已经就绪'));
   assert.equal(emptyReadyHtml.includes('data-goto="phone"'), false, 'empty notice card must not show phone setup button');
   assert.equal(emptyReadyHtml.includes('data-goto="prefs"'), false, 'empty notice card must not show prefs button');
-  vm.runInContext(`S.data.capture = {state:'running'}; S.data.tokens = [{state:'ok', role:{id:7},
+  vm.runInContext(`S.data.capture = {state:'running'}; S.data.tokens = [{state:'ok', role:{id:7}, features:{notices:true},
     uploaded_game:true, stream:true, tap:{text:'已收到点地 土地 L7 (301,402)，暂无敌军信息', at:Date.now()/1000}}]; renderNotices()`, context);
   const tapBox = nodes.get('tap-feedback');
   assert.equal(tapBox.hidden, false);
@@ -808,7 +847,7 @@ async function main() {
   vm.runInContext(`S.data.capture.retrying = false; S.data.tokens[0].stream = false; renderNotices()`, context);
   assert.match(nodes.get('notice-connection').textContent, /通知连接中断/);
   assert.doesNotMatch(tapBox.textContent, /通知连接/);
-  vm.runInContext(`S.data.tokens.push({state:'ok', role:'示例乙', stream:true,
+  vm.runInContext(`S.data.tokens.push({state:'ok', role:'示例乙', features:{notices:true}, stream:true,
     tap:{text:'已收到点地 北门要塞 (302,403)', at:Date.now()/1000 + 1}}); renderNotices()`, context);
   assert.equal(tapBox.textContent, '已收到点地 北门要塞 (302,403)');
   vm.runInContext(`S.data.tokens.pop()`, context);
@@ -826,7 +865,7 @@ async function main() {
     S.tapped = { role: 7, place: '100' };
     S.tapSeen = null;
     S.noticeTapped = false;
-    S.data.tokens = [{ state: 'ok', role: { id: 7 }, stream: true,
+    S.data.tokens = [{ state: 'ok', role: { id: 7 }, features: { notices: true }, stream: true,
       tap: { text: '已收到点地 地块A', at: nowSec, role: 7, stamp: 1001, place: '100' } }];
     renderNotices();
   }`, context);

@@ -446,11 +446,9 @@ class App:
     @staticmethod
     def _status_notices_enabled(value):
         if not isinstance(value, dict):
-            return True
+            return False
         features = value.get("features")
-        if isinstance(features, dict) and "notices" in features:
-            return bool(features["notices"])
-        return True
+        return isinstance(features, dict) and features.get("notices") is True
 
     def server_notices_enabled(self, token):
         with self.lock:
@@ -458,16 +456,14 @@ class App:
         return self._status_notices_enabled(value)
 
     def notices_enabled(self):
-        """Whether any active account on this computer has notifications enabled.
-        Defaults to True before any account is checked so onboarding still renders normally."""
+        """Whether any active account on this computer has notifications explicitly enabled.
+        Defaults to False before online verification (fail-closed, matching live_coach)."""
         with self.lock:
             if not self.tokens:
-                return True
+                return False
             checked = [self.accounts.get(t) for t in self.tokens
                        if isinstance(self.accounts.get(t), dict)
                        and self.accounts[t].get("state") not in (None, "checking", "invalid")]
-            if not checked:
-                return True
             return any(self._status_notices_enabled(v) for v in checked)
 
     def _notice_banner(self):
@@ -970,7 +966,9 @@ class App:
                                           "body": "打开本程序的“账号”页回答是不是你本人。"})
                     if value.get("state") == "ok" and known.get("state") != "ok":
                         newly_ok = True
-                    if (not self._status_notices_enabled(known)
+                    known_features = known.get("features")
+                    was_explicitly_off = isinstance(known_features, dict) and known_features.get("notices") is False
+                    if (was_explicitly_off
                             and self._status_notices_enabled(value)
                             and value.get("state") not in ("offline", "invalid")):
                         restored_tokens.append(token)

@@ -118,7 +118,8 @@ function expireCountdownText(expiresAt) {
 const LOGIN_STEPS = '保持助手开启，首次绑定请登录 S2 及以上正式赛季角色。已在游戏里，请彻底退出再登录一次。';
 const SHARING = '同赛季的成员能看到你上传的战报，敌情通知仅自己可见。';
 const hasRole = (a) => a.state === 'ok' && Boolean(a.role);
-const canNotify = (a) => hasRole(a) && a.features?.notices !== false;
+const accountNoticesEnabled = (a) => Boolean(a && a.features && a.features.notices === true);
+const canNotify = (a) => hasRole(a) && accountNoticesEnabled(a);
 const showLocal = (a) => canNotify(a) && a.local_notify !== false;
 
 function normalizeCoachLayout(raw) {
@@ -227,7 +228,7 @@ function lcCurrentDock(st) {
 }
 
 const S = {
-  data: null, tapped: null, nextFlip: Infinity, page: 'notices', notices: [], logs: [], n: 0, l: 0,
+  data: null, tapped: null, nextFlip: Infinity, page: 'overview', userNavigated: false, autoLandedNotices: false, notices: [], logs: [], n: 0, l: 0,
   hiddenBefore: store.get('hiddenBefore', 0), dismissed: new Set(store.get('dismissed', [])),
   closeAt: {},  // banners closing by themselves: when (banner)
   seenNotices: store.get('seenNotices', 0), loaded: false, accountsKey: '', prefsKey: '', busy: new Set(),
@@ -449,7 +450,7 @@ function announce(notice) {
 // ---------------------------------------------------------------- rendering
 
 function noticesEnabled(d = S.data) {
-  return d ? d.notices_enabled !== false : true;
+  return Boolean(d && d.notices_enabled === true);
 }
 
 function defaultPage(d = S.data) {
@@ -467,10 +468,14 @@ function render() {
     return;
   }
   if (!MINI && !noticesEnabled(d) && (S.page === 'notices' || S.page === 'prefs' || S.page === 'phone')) {
-    return show(defaultPage(d));
+    return show(defaultPage(d), { auto: true });
   }
   if (!MINI && S.page === 'live_coach' && !liveCoachAccounts(d).length) {
-    return show(defaultPage(d));
+    return show(defaultPage(d), { auto: true });
+  }
+  if (!MINI && !S.userNavigated && !S.autoLandedNotices && noticesEnabled(d) && S.page === 'overview') {
+    S.autoLandedNotices = true;
+    return show('notices', { auto: true });
   }
   const gone = withdrawnArmies();
   const visible = visibleNotices(gone);
@@ -800,7 +805,7 @@ function renderOverview(d, visible = visibleNotices()) {
   const { pipes, problems } = phoneForwarding(phone.exits);
   const rows = d.tokens.map((a) => {
     const [label, cls] = accountState(a);
-    const acctNoticesOn = noticesOn && !(a.features && a.features.notices === false);
+    const acctNoticesOn = noticesOn && accountNoticesEnabled(a);
     const b = acctNoticesOn && hasRole(a) && a.bark && !a.bark.disabled ? a.bark : null;
     const jump = a.role ? ` data-goto-role="${esc(a.role.id)}" data-goto-step="0"` : '';
     const push = !b ? '' : !b.bound ? `<span class="push">手机推送未绑定</span><button class="link" data-goto="phone"${jump}>去绑定</button>`
@@ -1246,7 +1251,7 @@ function renderAccounts(d) {
     const roleCount = bound.length > 1 ? '' : (retired > 0 ? `已归档 ${retired} 个旧赛季角色` : '');
     const facts = [role ? role.split(' · ').slice(1).join(' · ') : '', roleCount, a.name !== '邀请加入' && a.name !== title ? a.name : '', `<span class="token-text">${esc(a.token)}</span>`]
       .filter(Boolean).map((f, i, all) => (i === all.length - 1 ? f : esc(f))).join(' · ');
-    const accountNoticesOn = !(a.features && a.features.notices === false);
+    const accountNoticesOn = accountNoticesEnabled(a);
     const localNotify = a.state !== 'invalid' && accountNoticesOn
       ? `<div class="account-notify" title="只控制这台电脑的通知，上报和手机推送不受影响"><span>本机通知</span><label class="switch"><input type="checkbox" aria-label="${esc(title)}的本机通知" data-local-notify="${index}"${a.local_notify !== false ? ' checked' : ''}><span></span></label></div>`
       : '';
@@ -1270,7 +1275,7 @@ function renderPrefs(d) {
     $('prefs').innerHTML = setupGuide(d);
     return;
   }
-  if (d.tokens.every((a) => a.state === 'invalid' || a.features?.notices === false)) {
+  if (d.tokens.every((a) => a.state === 'invalid' || !accountNoticesEnabled(a))) {
     $('prefs').innerHTML = guideCard({ icon: 'user', title: '暂无可设置提醒的账号', actions: accountButton() });
     return;
   }
@@ -2608,7 +2613,7 @@ function renderChat(d) {
     }).join('')}</div>` : '';
   }
   // @ pushes (2026-11-12): an admin's @ always reaches the phone; another player's only when switched on.
-  const chatNoticesOn = noticesEnabled(d) && !(d.tokens?.[c.using]?.features?.notices === false);
+  const chatNoticesOn = noticesEnabled(d) && accountNoticesEnabled(d.tokens?.[c.using]);
   $('chat-opts').hidden = c.state !== 'online' || typeof c.mention_push !== 'boolean';
   $('chat-mention-tip').classList.toggle('hidden', !chatNoticesOn);
   if (!S.busy.has('chat-mention')) $('chat-mention').checked = c.mention_push === true;
@@ -3096,9 +3101,11 @@ window.addEventListener('pagehide', () => {
 
 // ---------------------------------------------------------------- navigation and actions
 
-function show(page) {
+function show(page, opts = {}) {
+  if (!opts.auto) S.userNavigated = true;
   if (MINI) page = 'notices';
-  else if (S.data && !noticesEnabled(S.data) && (page === 'notices' || page === 'prefs' || page === 'phone')) page = defaultPage(S.data);
+  else if (!noticesEnabled(S.data) && (page === 'notices' || page === 'prefs' || page === 'phone')) page = S.data ? defaultPage(S.data) : 'overview';
+  else if (page === 'live_coach' && (!S.data || !liveCoachAccounts(S.data).length)) page = S.data ? defaultPage(S.data) : 'overview';
   const changed = page !== S.page;
   if (changed && S.page === 'overview') S.battleRead = null;
   if (changed && S.page === 'phone') watchPhone(false);
@@ -6020,8 +6027,10 @@ window.addEventListener('hashchange', () => {  // a top-of-screen banner was cli
   const page = location.hash.slice(1);
   if (PAGES[page] && page !== S.page) show(page);
 });
-const first = location.hash.slice(1) || 'notices';
-show(PAGES[first] ? first : 'notices');
+const rawHash = location.hash.slice(1);
+const first = rawHash && PAGES[rawHash] ? rawHash : 'overview';
+if (rawHash && rawHash !== 'notices' && rawHash !== 'overview' && PAGES[rawHash]) S.userNavigated = true;
+show(first, { auto: true });
 refresh();
 connect();
 if (!MINI) {

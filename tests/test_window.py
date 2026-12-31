@@ -63,11 +63,11 @@ class FakeServer:
                 return {"filename": "率土战局-敌对玩家-风/云.xlsx", "xlsx": "UEsFBg==", "players": 3}
             return {"note": "说明", "filters": [], "cards": [{"title": "曹操队"}], "empty": None, "page": None}
         if token == NEW:
-            return {"name": "n", "approved": False, "role": None, "bark": {"bound": False}}
+            return {"name": "n", "approved": False, "role": None, "bark": {"bound": False}, "features": {"notices": True}}
         if token == TAKEN:
-            return {"name": "n", "approved": True, "role": None, "bark": {"bound": False},
+            return {"name": "n", "approved": True, "role": None, "bark": {"bound": False}, "features": {"notices": True},
                     "problem": {"title": "角色 7 已被另一个 Token 绑定", "text": "角色 7 已被同域的另一个 Token 绑定"}}
-        return {"name": "n", "approved": True, "role": ROLE, "bark": {"bound": False}}
+        return {"name": "n", "approved": True, "role": ROLE, "bark": {"bound": False}, "features": {"notices": True}}
 
     def join(self, code, tokens=()):
         self.calls.append(("JOIN", code, list(tokens)))
@@ -138,10 +138,12 @@ class AppTests(unittest.TestCase):
         app = self.app(saved=GOOD)
         ready = app.notify_ready(GOOD)
         self.assertFalse(ready())  # not checked yet
-        for value, expected in (({"state": "pending", "approved": False}, False),
-                                ({"state": "no_role", "approved": True, "role": None}, False),
-                                ({"state": "ok", "approved": True, "role": {"id": 1}}, True),
-                                ({"state": "offline", "error": "HTTP 502"}, True)):  # the stream says why
+        self.assertFalse(app.notices_enabled())  # fail-closed before online verification
+        for value, expected in (({"state": "pending", "approved": False, "features": {"notices": True}}, False),
+                                ({"state": "no_role", "approved": True, "role": None, "features": {"notices": True}}, False),
+                                ({"state": "offline", "error": "HTTP 502"}, False),  # offline without verified permission
+                                ({"state": "ok", "approved": True, "role": {"id": 1}, "features": {"notices": True}}, True),
+                                ({"state": "offline", "error": "HTTP 502", "features": {"notices": True}}, True)):  # previously verified
             with self.subTest(value=value):
                 app.accounts[GOOD] = value
                 self.assertEqual(ready(), expected)
@@ -150,11 +152,13 @@ class AppTests(unittest.TestCase):
         from stzb_warroom import notify
         app = self.app(saved=GOOD)
         self.assertIs(app.notify_roles(GOOD), notify.UNKNOWN)  # not checked yet
-        for value, expected in (({"state": "ok", "approved": True, "role": {"id": 7}}, None),  # an older server
-                                ({"state": "ok", "role": {"id": 9}, "roles": [{"id": 9, "name": "甲（二服）"},
-                                                                             {"id": 7, "name": "甲（一服）"}]}, [9, 7]),
-                                ({"state": "pending", "approved": False, "roles": []}, []),
-                                ({"state": "offline", "roles": [{"id": 9}]}, [9])):  # the last answer stands
+        for value, expected in (({"state": "ok", "approved": True, "role": {"id": 7}, "features": {"notices": True}}, None),  # an older server
+                                ({"state": "ok", "role": {"id": 9}, "features": {"notices": True},
+                                  "roles": [{"id": 9, "name": "甲（二服）"},
+                                            {"id": 7, "name": "甲（一服）"}]}, [9, 7]),
+                                ({"state": "pending", "approved": False, "roles": [], "features": {"notices": True}}, []),
+                                ({"state": "offline", "roles": [{"id": 9}]}, []),  # unverified offline stays closed
+                                ({"state": "offline", "roles": [{"id": 9}], "features": {"notices": True}}, [9])):  # the last answer stands
             with self.subTest(value=value):
                 app.accounts[GOOD] = value
                 self.assertEqual(app.notify_roles(GOOD), expected)
@@ -2460,8 +2464,8 @@ class PageServerTests(unittest.TestCase):
             self.app.tokens[:] = tokens
             self.app.accounts.clear()
             self.app.accounts.update({
-                tokens[0]: {"state": "ok", "approved": True, "role": {"id": 1, "label": "甲"}, "roles": [{"id": 1}]},
-                tokens[1]: {"state": "ok", "approved": True, "role": {"id": 2, "label": "乙"}, "roles": [{"id": 2}]},
+                tokens[0]: {"state": "ok", "approved": True, "role": {"id": 1, "label": "甲"}, "roles": [{"id": 1}], "features": {"notices": True}},
+                tokens[1]: {"state": "ok", "approved": True, "role": {"id": 2, "label": "乙"}, "roles": [{"id": 2}], "features": {"notices": True}},
             })
         self.assertEqual([t["local_notify"] for t in self.app.snapshot()["tokens"]], [True, True])
         # Mute account 1: drops notices immediately, stops SSE roles/ready, keeps account 0 live, never stores raw token.
@@ -2832,3 +2836,41 @@ class NativeWebView2ShellTests(unittest.TestCase):
                 self.assertIn("系统WebView2=未安装", diag)
                 self.assertIn("engine=1.0.0-webview2", diag)
                 self.assertIn("退出码 10", diag)
+
+    def test_notices_enabled_is_fail_closed_before_online_verification(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            plain_vault(self)
+            # No tokens joined yet: fail-closed.
+            empty = App(FakeServer(), root, opener=lambda *a, **k: Response(b"{}"))
+            empty.find_dumpcap = lambda: (None, ["nowhere"])
+            empty.find_pktmon = lambda: None
+            self.assertFalse(empty.notices_enabled())
+            self.assertFalse(empty.snapshot()["notices_enabled"])
+
+            # Token saved, but initial online check fails (offline without features): still fail-closed.
+            vault.save(root / "tokens.bin", GOOD)
+            srv = FakeServer()
+            srv.json = lambda *a, **k: (_ for _ in ()).throw(OSError("network unreachable"))
+            app = App(srv, root, opener=lambda *a, **k: Response(b"{}"))
+            app.find_dumpcap = lambda: (None, ["nowhere"])
+            app.find_pktmon = lambda: None
+            self.assertFalse(app.notices_enabled())
+            app.check_accounts()
+            self.assertEqual(app.accounts[GOOD]["state"], "offline")
+            self.assertFalse(app.notices_enabled())
+            self.assertFalse(app.snapshot()["notices_enabled"])
+
+            # Once online verification confirms features.notices=True, it turns on and survives a transient offline blip.
+            srv.json = FakeServer().json
+            app.check_accounts()
+            self.assertTrue(app.notices_enabled())
+            srv.json = lambda *a, **k: (_ for _ in ()).throw(OSError("transient blip"))
+            app.check_accounts()
+            self.assertEqual(app.accounts[GOOD]["state"], "offline")
+            self.assertTrue(app.notices_enabled())
+
+            # When server revokes permission, it turns off immediately.
+            srv.json = lambda *a, **k: {"name": "n", "approved": True, "role": ROLE, "bark": {"bound": False}, "features": {"notices": False}}
+            app.check_accounts()
+            self.assertFalse(app.notices_enabled())

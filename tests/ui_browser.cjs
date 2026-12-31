@@ -10,6 +10,7 @@ const now = Math.floor(Date.now() / 1000);
 const sample = (id, name) => ({
   state: 'ok', role: { id, label: name + ' · 示例同盟 · 体验服' }, token: 'sta_…' + id,
   bark: { bound: false }, name: '邀请加入', site: 'https://example.test/guide/', local_notify: true,
+  features: { notices: true },
 });
 const base = {
   app_version: '1.2.3', site: 'https://example.test', hints: [], logs: [], tokens: [], notices: [],
@@ -33,7 +34,7 @@ const prefs = {
   ],
 };
 const ready = {
-  ...base, capture: { state: 'running', backend: 'pktmon', since: now - 300 },
+  ...base, notices_enabled: true, capture: { state: 'running', backend: 'pktmon', since: now - 300 },
   stats: { uploaded: 123456, pending: 0, connections: 2, uploaded_at: now - 600 },
   phone: { running: true, exits: [{ state: 'online', pipes: 0 }] }, tokens: [
     { ...sample(1001, '角色甲'), bark: { bound: true, kind: 'ntfy', android: { topic: 'example' } } },
@@ -152,21 +153,26 @@ async function open(browser, width, height, theme, mode = '') {
 async function check(browser, width, height, theme) {
   const { page, fixture, shot, sync, nav } = await open(browser, width, height, theme);
   const text = selector => page.locator(selector).innerText();
-  await page.waitForSelector('#notice-list [data-action="join_public"]');
+  // Fail-closed before online permission verification: notices/prefs/phone stay hidden on overview.
+  await page.waitForSelector('#hero-actions [data-action="join_public"]');
+  for (const sel of ['#nav-notices', '#nav-prefs', '#nav-phone', '#ov-notices-card']) {
+    assert.equal(await page.locator(sel).isHidden(), true, sel + ' must be hidden before permission verified');
+  }
   await shot('first');
-  await page.click('#notice-list [data-manual]');
+  await page.click('#hero-actions [data-manual]');
   assert.equal(await page.evaluate(() => document.activeElement.id), 'add-token');
-  await nav('notices');
+  await nav('overview');
   const pending = { ...base, tokens: [{ state: 'pending', token: 'sta_…0001', pending: { label: '还没登录游戏', title: '等待登录', text: '请登录。' } }],
     capture: { state: 'starting', backend: 'pktmon' } };
   await sync(pending);
-  assert.match(await text('#notice-list'), /Windows 权限/);
+  assert.match(await text('#hero-desc'), /Windows 权限/);
   await sync({ ...pending, capture: { state: 'error', error: 'pktmon uac cancelled', hint: '点“重试”，在 Windows 权限提示中选“是”。' } });
   assert.equal(await page.locator('.main [data-action="start"]:visible').count(), 1);
   await shot('denied');
   await sync({ ...pending, capture: ready.capture });
   await shot('login');
   await sync(ready);
+  await nav('notices');
   await shot('empty');
   assert.ok((await text('#notice-list')).length < 85);
   await page.click('.notice-help summary');
@@ -416,8 +422,8 @@ async function checkRecovery(browser) {
   const ok = result => ({ json: { ok: true, result } });
   const one = { ...ready, tokens: [ready.tokens[1]] };
   const mute = { ...one, notice_prefs: { ...prefs, values: { garrison: false } } };
-  await page.waitForSelector('#notice-list [data-action="join_public"]');
-  for (const key of ['chat', 'overview', 'players', 'recommend', 'prefs', 'phone', 'accounts', 'settings', 'diagnostics', 'about', 'notices']) {
+  await page.waitForSelector('#hero-actions [data-action="join_public"]');
+  for (const key of ['chat', 'players', 'recommend', 'accounts', 'settings', 'diagnostics', 'about', 'overview']) {
     await nav(key);
     assert.ok(await page.locator('.main [data-action="join_public"]:visible').count() <= 1, key + ' repeated join');
     assert.doesNotMatch(await text('.main'), /上报已停止|账号已就绪|连不上游戏/);
@@ -426,7 +432,7 @@ async function checkRecovery(browser) {
   }
   let release;
   fixture.reply = ({ action }) => action === 'join_public' && new Promise(r => { release = r; });
-  await page.click('#notice-list [data-action="join_public"]');
+  await page.click('#hero-actions [data-action="join_public"]');
   await page.getByText('加入中').waitFor();
   await nav('accounts');
   await page.click('#add-public button');
@@ -435,6 +441,7 @@ async function checkRecovery(browser) {
   await toasts.getByText(/暂时无法加入/).waitFor();
   await resetToast();
   fixture.reply = undefined;
+  await sync(one);
   await nav('notices');
   for (const [token, expected] of [
     [{ state: 'checking' }, /正在检查账号/],

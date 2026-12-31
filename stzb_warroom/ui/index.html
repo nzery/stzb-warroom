@@ -18,16 +18,16 @@
       <div><strong>率土战局</strong></div>
     </div>
     <nav id="nav" aria-label="主要功能">
-      <button class="nav-item nav-main active" id="nav-notices" data-page="notices"><i data-icon="bell"></i><span><span class="wide-label">实时</span>通知</span><b class="badge" id="badge-notices"></b></button>
+      <button class="nav-item nav-main hidden" id="nav-notices" data-page="notices"><i data-icon="bell"></i><span><span class="wide-label">实时</span>通知</span><b class="badge" id="badge-notices"></b></button>
       <button class="nav-item" data-page="chat"><i data-icon="chat"></i><span><span class="wide-label">玩家</span>群聊</span><b class="badge" id="badge-chat"></b></button>
       <div class="nav-section">常用工具</div>
-      <button class="nav-item" data-page="overview"><i data-icon="home"></i><span><span class="wide-label">运行</span>概览</span></button>
+      <button class="nav-item active" data-page="overview"><i data-icon="home"></i><span><span class="wide-label">运行</span>概览</span></button>
       <button class="nav-item" data-page="players"><i data-icon="search"></i><span><span class="wide-label">玩家</span>查询</span></button>
       <button class="nav-item" data-page="recommend"><i data-icon="target"></i><span><span class="wide-label">配队</span>推荐</span></button>
       <button class="nav-item hidden" id="nav-live-coach" data-page="live_coach"><i data-icon="layers"></i><span>直播<span class="wide-label">配将</span></span></button>
       <div class="nav-section">个人管理</div>
-      <button class="nav-item" id="nav-prefs" data-page="prefs"><i data-icon="sliders"></i><span>提醒<span class="wide-label">设置</span></span></button>
-      <button class="nav-item" id="nav-phone" data-page="phone"><i data-icon="phone"></i><span>手机<span class="wide-label">连接</span></span></button>
+      <button class="nav-item hidden" id="nav-prefs" data-page="prefs"><i data-icon="sliders"></i><span>提醒<span class="wide-label">设置</span></span></button>
+      <button class="nav-item hidden" id="nav-phone" data-page="phone"><i data-icon="phone"></i><span>手机<span class="wide-label">连接</span></span></button>
       <button class="nav-item" data-page="accounts"><i data-icon="user"></i><span>账号<span class="wide-label">管理</span></span><b class="badge alert" id="badge-accounts"></b></button>
       <div class="nav-section">系统</div>
       <button class="nav-item" data-page="settings"><i data-icon="gear"></i><span><span class="wide-label">常规</span>设置</span></button>
@@ -43,7 +43,7 @@
   <main class="main">
     <header class="topbar">
       <div>
-        <h1 id="page-title">实时通知</h1>
+        <h1 id="page-title">运行概览</h1>
       </div>
       <div class="top-stats hidden" id="top-stats">
         <span title="这台电脑累计上传的战报">已上传战报 <b id="m-uploaded">0</b></span>
@@ -55,7 +55,7 @@
     <div id="relogin-detail" class="banner warn relogin-detail" role="status" hidden></div>
     <div id="banners" class="banners"></div>
 
-    <section class="page" id="page-overview">
+    <section class="page active" id="page-overview">
       <div class="overview-summary">
         <div class="hero" id="hero">
           <div class="hero-icon" id="hero-icon"></div>
@@ -78,14 +78,14 @@
           <div class="card-head"><h3><i data-icon="user"></i>账号与手机</h3><button class="link" data-goto="accounts">管理账号</button></div>
           <div id="ov-accounts" class="mini-list"></div>
         </div>
-        <div class="card" id="ov-notices-card">
+        <div class="card hidden" id="ov-notices-card">
           <div class="card-head"><h3><i data-icon="bell"></i>最新通知</h3><button class="link" data-goto="notices">全部</button></div>
           <div id="ov-notices" class="mini-list"></div>
         </div>
       </div>
     </section>
 
-    <section class="page active" id="page-notices">
+    <section class="page" id="page-notices">
       <div class="notice-header">
         <div class="toolbar hidden" id="notice-tools">
           <span id="tap-feedback" role="status" hidden></span>
