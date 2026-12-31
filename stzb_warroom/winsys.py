@@ -69,8 +69,11 @@ def npcap_installed():
 
 
 def window_command():
-    """How to start the window: [its exe] in the package, [electron, the electron folder] from
-    source (ST_ELECTRON, else electron on PATH), or None."""
+    """How to start the window: ST_WINDOW_EXE override, [its exe] in the package, [electron, the
+    electron folder] from source (ST_ELECTRON, else electron on PATH), or None."""
+    override = os.environ.get("ST_WINDOW_EXE")
+    if override and Path(override).is_file():
+        return [override]
     exe = frozen_folder() / "window" / ("stzb-window.exe" if WINDOWS else "stzb-window")
     if exe.is_file():
         return [str(exe)]
@@ -137,14 +140,63 @@ def running_from_temp(folder=None):
     return False
 
 
+def webview2_runtime_info():
+    """Installed Microsoft Edge WebView2 Runtime metadata on Windows, or None elsewhere."""
+    if not WINDOWS:
+        return None
+    import winreg
+    channels = (
+        ("stable", "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
+        ("beta", "{2CD8A007-E189-409D-A2C8-9AF4EF3C72AA}"),
+        ("dev", "{0D50BFEC-CD6A-4F9A-964C-C7416E3ACB10}"),
+        ("canary", "{65C35B14-6C1D-4122-AC46-7148CC9D6497}"),
+    )
+    access = winreg.KEY_READ | getattr(winreg, "KEY_WOW64_32KEY", 0)
+    for channel, guid in channels:
+        subkey = rf"Software\Microsoft\EdgeUpdate\ClientState\{guid}"
+        for scope, root in (("machine", winreg.HKEY_LOCAL_MACHINE), ("user", winreg.HKEY_CURRENT_USER)):
+            try:
+                with winreg.OpenKey(root, subkey, 0, access) as key:
+                    eb_dir, _ = winreg.QueryValueEx(key, "EBWebView")
+                    if eb_dir:
+                        ver = Path(str(eb_dir)).name
+                        return {"installed": True, "version": ver, "channel": channel, "scope": scope}
+            except OSError:
+                continue
+    return {"installed": False, "version": None, "channel": None, "scope": None}
+
+
+def window_engine(folder=None):
+    """Detect whether the packaged window folder uses the native WebView2 shell or Electron."""
+    if folder is None:
+        folder = frozen_folder()
+    window_dir = Path(folder) / "window"
+    meta_path = window_dir / "window.json"
+    if meta_path.is_file():
+        try:
+            import json
+            data = json.loads(meta_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("engine") == "webview2":
+                return "webview2"
+        except (OSError, ValueError):
+            pass
+    exe_name = "stzb-window.exe" if WINDOWS else "stzb-window"
+    if (window_dir / exe_name).is_file() and (window_dir / "WebView2Loader.dll").is_file() \
+            and not (window_dir / "resources").is_dir():
+        return "webview2"
+    return "electron"
+
+
 def window_missing_files(folder=None):
-    """Packaged Electron files missing on disk (e.g. archive temp dir cleaned or incomplete extract)."""
+    """Packaged window files missing on disk (e.g. archive temp dir cleaned or incomplete extract)."""
     if folder is None:
         if not getattr(sys, "frozen", False):
             return []
         folder = frozen_folder()
     window_dir = Path(folder) / "window"
     exe_name = "stzb-window.exe" if WINDOWS else "stzb-window"
+    if window_engine(folder) == "webview2":
+        return [] if (window_dir / exe_name).is_file() else [exe_name]
     required = (
         exe_name,
         "icudtl.dat",
@@ -168,6 +220,7 @@ def window_install_info(folder=None):
     exe_name = "stzb-window.exe" if WINDOWS else "stzb-window"
     exe_path = window_dir / exe_name
     exists = window_dir.is_dir()
+    engine = window_engine(folder)
     try:
         file_count = sum(1 for _ in window_dir.iterdir()) if exists else 0
     except OSError:
@@ -178,9 +231,12 @@ def window_install_info(folder=None):
         exe_size = None
     return {
         "exists": exists,
+        "engine": engine,
         "file_count": file_count,
         "exe_size": exe_size,
         "has_bootstrap": (window_dir / "resources" / "app" / "bootstrap.js").is_file(),
+        "has_loader_dll": (window_dir / "WebView2Loader.dll").is_file(),
+        "webview2": webview2_runtime_info(),
         "missing": window_missing_files(folder) if (getattr(sys, "frozen", False) or exists) else [],
     }
 
@@ -467,7 +523,8 @@ def _windows(title):
         name, kind = ctypes.create_unicode_buffer(256), ctypes.create_unicode_buffer(64)
         user32.GetWindowTextW(hwnd, name, len(name))
         user32.GetClassNameW(hwnd, kind, len(kind))
-        if name.value == title and kind.value.startswith("Chrome_WidgetWin") and user32.IsWindowVisible(hwnd):
+        if name.value == title and (kind.value.startswith("Chrome_WidgetWin") or kind.value == "StzbWarroomWindow") \
+                and user32.IsWindowVisible(hwnd):
             found.append(hwnd)
         return True
 

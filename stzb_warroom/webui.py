@@ -55,6 +55,7 @@ WINDOW_PROGRESS_GRACE = 10  # extra seconds granted once Electron starts fetchin
 WINDOW_UAC_GRACE = 25  # extra seconds while PktMon's UAC elevation prompt may hold the desktop
 WINDOW_ZERO_EXIT_GRACE = 6  # seconds to wait for an existing window after single-instance exit 0
 WINDOW_POLL_STEP = 0.25
+WINDOW_EXIT_NO_WEBVIEW2 = 10  # native WebView2 shell exit code when WebView2 Runtime is missing
 SAFE_WINDOW_ARGS = (
     "--disable-gpu",
     "--disable-gpu-compositing",
@@ -319,6 +320,8 @@ class Window(ThreadingHTTPServer):
     def _format_exit(code, stage=None):
         if code == 0:
             return "退出码 0（可能已有残留窗口进程）"
+        if code == WINDOW_EXIT_NO_WEBVIEW2:
+            return "退出码 10（系统未安装 Microsoft Edge WebView2 运行时）"
         if code is None:
             detail = f"已请求 {stage}" if stage else "未收到本地请求"
             return f"未响应/白屏超时（{detail}）"
@@ -406,16 +409,34 @@ class Window(ThreadingHTTPServer):
             attempts = list(self._window_diag["attempts"])
             boot_tail = list(self._window_diag["boot_tail"])
             chrome_tail = list(self._window_diag["chrome_tail"])
+        if profile is not None:
+            live_boot, live_chrome = winsys.read_window_diag_logs(profile, limit=16)
+            if live_boot:
+                boot_tail = live_boot
+            if live_chrome and not chrome_tail:
+                chrome_tail = live_chrome
         info = winsys.window_install_info()
         desktop = (self.app.settings.get("ui") or {}).get("desktop") is True
         saved_safe = bool(self.app.window_safe()) if hasattr(self.app, "window_safe") else False
         locks = winsys.profile_lock_files(profile) if profile else []
         dir_text = f"存在({info['file_count']}项)" if info["exists"] else "不存在"
         exe_text = f"{info['exe_size'] // 1024}KB" if isinstance(info["exe_size"], int) else "无"
+        engine = info.get("engine") or "electron"
+        wv2 = info.get("webview2")
+        if isinstance(wv2, dict):
+            if wv2.get("installed"):
+                wv2_text = f"{wv2.get('version') or '?'}({wv2.get('channel') or 'stable'}/{wv2.get('scope') or '?'})"
+            else:
+                wv2_text = "未安装"
+        else:
+            wv2_text = "非Windows"
+        extra_shell = f"热更新入口={'有' if info['has_bootstrap'] else '无'}" if engine == "electron" \
+            else f"LoaderDLL={'有' if info.get('has_loader_dll') else '直连系统'}"
         lines = [
-            f"窗口状态：{mode}；兼容记忆={'是' if saved_safe else '否'}；桌面弹窗={'开' if desktop else '关'}；"
+            f"窗口状态：{mode}；引擎={engine}；系统WebView2={wv2_text}；兼容记忆={'是' if saved_safe else '否'}；"
+            f"桌面弹窗={'开' if desktop else '关'}；"
             f"当前窗口进程={winsys.window_process_count()}（启动清理={stale_cleaned}）；"
-            f"目录={dir_text}/exe={exe_text}/热更新入口={'有' if info['has_bootstrap'] else '无'}；"
+            f"目录={dir_text}/exe={exe_text}/{extra_shell}；"
             f"缺失={'、'.join(info['missing']) or '无'}；锁文件={'、'.join(locks) or '无'}"
         ]
         if attempts or boot_tail or chrome_tail:
@@ -427,9 +448,9 @@ class Window(ThreadingHTTPServer):
                     f"HTTP={item['stage']}；窗口进程={item['procs']}；锁文件={lock_text}"
                 )
             if boot_tail:
-                lines.append("  启动追踪：" + " -> ".join(boot_tail[-8:]))
+                lines.append("  启动追踪：" + " -> ".join(boot_tail[-14:]))
             elif attempts:
-                lines.append("  启动追踪：无（进程未进入热更新 main.js，或为旧完整包）")
+                lines.append("  启动追踪：无（进程未进入启动日志，或为旧完整包）")
             if chrome_tail:
                 for line in chrome_tail[-6:]:
                     lines.append(f"  内核日志：{line}")
@@ -518,6 +539,20 @@ class Window(ThreadingHTTPServer):
             self._record_window_attempt(
                 profile, "兼容" if use_safe else "普通", first_started, reason, first_code, first_stage, process
             )
+            if first_code == WINDOW_EXIT_NO_WEBVIEW2:
+                self.app.log(
+                    "系统未安装 Microsoft Edge WebView2 运行时，已改用系统默认浏览器打开（安装官方 WebView2 运行时后可恢复内置窗口）",
+                    "warn",
+                )
+                close_all(wait=True)
+                with self.count_lock:
+                    if self._window_attempt != attempt or self.open_pages or self.app.quit.is_set():
+                        return
+                    self._browser_fallback = True
+                    self.opened_at = None
+                browser(self.url)
+                self._auto_report_window_issue("回退浏览器，原因：系统缺少 WebView2 运行时")
+                return
             if not use_safe:
                 self.app.log(f"内置窗口未能正常显示（{reason}），正在尝试兼容模式重新打开", "warn")
                 close_all(wait=True)
@@ -870,7 +905,9 @@ def run(server, state_dir, background, show, stay=False):
     window.opener = (lambda: window._open_with_recovery(profile)) if show is None else (lambda: show(window.url, profile))
     def open_banner_window():
         with window.count_lock:
-            if window._browser_fallback:
+            # Native WebView2 shell draws top banners directly with Win32 GDI+ (independent of WebView2),
+            # so banners still work even if the main window fell back to the system browser.
+            if window._browser_fallback and winsys.window_engine() != "webview2":
                 return None
             extra = SAFE_WINDOW_ARGS if window._safe_window else ()
         return winsys.open_banner(

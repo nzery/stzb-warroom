@@ -18,7 +18,8 @@
 # -Include copies files into the package folder (e.g. the Wireshark installer, which the
 # window offers to run when Wireshark is missing).
 param([string]$Server = $env:ST_SERVER, [string]$Site = $env:ST_SITE, [string[]]$Include = @(),
-      [string]$Version = $env:GITHUB_REF_NAME, [string]$Transport = $env:ST_TRANSPORT_BIN)
+      [string]$Version = $env:GITHUB_REF_NAME, [string]$Transport = $env:ST_TRANSPORT_BIN,
+      [ValidateSet("electron", "webview2")][string]$WindowEngine = $(if ($env:ST_WINDOW_ENGINE) { $env:ST_WINDOW_ENGINE } else { "electron" }))
 $ErrorActionPreference = "Stop"
 if (-not $Server) { throw "no server: pass -Server or set ST_SERVER" }
 $root = Resolve-Path "$PSScriptRoot\..\.."
@@ -44,13 +45,16 @@ if ($LASTEXITCODE) { throw "PyInstaller failed" }
 
 $package = "build\dist\stzb-warroom"
 
-# The window: Electron in window\, its app (electron\) in window\resources\app.
+# The window: either bundled Electron (default) or the lightweight native WebView2 shell (Go).
 $electronVersion = "44.5.1"
 $downloads = @(
-    @{ Name = "electron-v$electronVersion-win32-x64.zip"; Sha256 = "9b382492dcfee91f8f9e92c91f7972550a1b95d2299cac72279dab33a600d7db"
-       Url = "https://github.com/electron/electron/releases/download/v$electronVersion/electron-v$electronVersion-win32-x64.zip" },
     @{ Name = "rcedit-x64.exe"; Sha256 = "3e7801db1a5edbec91b49a24a094aad776cb4515488ea5a4ca2289c400eade2a"
        Url = "https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe" })
+if ($WindowEngine -eq "electron") {
+    $downloads = @(
+        @{ Name = "electron-v$electronVersion-win32-x64.zip"; Sha256 = "9b382492dcfee91f8f9e92c91f7972550a1b95d2299cac72279dab33a600d7db"
+           Url = "https://github.com/electron/electron/releases/download/v$electronVersion/electron-v$electronVersion-win32-x64.zip" }) + $downloads
+}
 New-Item -ItemType Directory -Force build\downloads | Out-Null
 $ProgressPreference = "SilentlyContinue"  # Windows PowerShell 5 downloads slowly while drawing progress
 foreach ($file in $downloads) {
@@ -61,16 +65,33 @@ foreach ($file in $downloads) {
     }
 }
 $window = "$package\window"
-Expand-Archive "build\downloads\electron-v$electronVersion-win32-x64.zip" $window
-Remove-Item "$window\resources\default_app.asar"
-Get-ChildItem "$window\locales" -Exclude zh-CN.pak, en-US.pak | Remove-Item  # its own menus and dialogs: Chinese, else English
-Rename-Item "$window\electron.exe" stzb-window.exe
-$app = New-Item -ItemType Directory "$window\resources\app"
-Copy-Item electron\main.js, electron\banner-preload.js, electron\window-preload.js, stzb_warroom\ui\icon.ico $app
-Copy-Item packaging\windows\window-bootstrap.js "$app\bootstrap.js"
-$electronPkg = Get-Content electron\package.json -Raw | ConvertFrom-Json
-$electronPkg.main = "bootstrap.js"
-[IO.File]::WriteAllText((Join-Path $app.FullName "package.json"), ($electronPkg | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+if ($WindowEngine -eq "webview2") {
+    New-Item -ItemType Directory -Force $window | Out-Null
+    Push-Location "$root\window-native"
+    try {
+        $env:GOOS = "windows"
+        $env:GOARCH = "amd64"
+        $env:CGO_ENABLED = "0"
+        go build -trimpath -ldflags="-s -w -H=windowsgui" -o "$root\$window\stzb-window.exe" .
+        if ($LASTEXITCODE) { throw "go build window-native failed" }
+    } finally {
+        Pop-Location
+    }
+    Copy-Item stzb_warroom\ui\icon.ico "$window\icon.ico"
+    $winMeta = @{ engine = "webview2"; version = $Version }
+    [IO.File]::WriteAllText("$root\$window\window.json", (ConvertTo-Json $winMeta), (New-Object Text.UTF8Encoding $false))
+} else {
+    Expand-Archive "build\downloads\electron-v$electronVersion-win32-x64.zip" $window
+    Remove-Item "$window\resources\default_app.asar"
+    Get-ChildItem "$window\locales" -Exclude zh-CN.pak, en-US.pak | Remove-Item  # its own menus and dialogs: Chinese, else English
+    Rename-Item "$window\electron.exe" stzb-window.exe
+    $app = New-Item -ItemType Directory "$window\resources\app"
+    Copy-Item electron\main.js, electron\banner-preload.js, electron\window-preload.js, stzb_warroom\ui\icon.ico $app
+    Copy-Item packaging\windows\window-bootstrap.js "$app\bootstrap.js"
+    $electronPkg = Get-Content electron\package.json -Raw | ConvertFrom-Json
+    $electronPkg.main = "bootstrap.js"
+    [IO.File]::WriteAllText((Join-Path $app.FullName "package.json"), ($electronPkg | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+}
 $name = -join ([char[]](0x5DE5, 0x4F5C, 0x53F0))  # the window's plain name (工作台); Windows PowerShell 5 misreads a BOM-less script's Chinese
 & build\downloads\rcedit-x64.exe "$window\stzb-window.exe" --set-icon stzb_warroom\ui\icon.ico `
     --set-version-string ProductName $name --set-version-string FileDescription $name `
@@ -102,6 +123,10 @@ if ($Site) { $config.site = $Site }
 [IO.File]::WriteAllText("$root\$package\config.json", (ConvertTo-Json $config), (New-Object Text.UTF8Encoding $false))
 foreach ($file in $Include) { Copy-Item $file $package }
 # The runtime (what an update of the code alone cannot change) into config.json, then the zips.
-python packaging\windows\release.py --version $Version --electron $electronVersion
+if ($WindowEngine -eq "webview2") {
+    python packaging\windows\release.py --version $Version --window-engine webview2
+} else {
+    python packaging\windows\release.py --version $Version --electron $electronVersion
+}
 if ($LASTEXITCODE) { throw "release files failed" }
 Write-Host "built build\stzb-warroom-windows.zip, build\stzb-warroom-app.zip, build\release.json"

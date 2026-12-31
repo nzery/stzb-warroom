@@ -5,6 +5,14 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      window_engine:
+        description: "Window shell engine"
+        type: choice
+        default: electron
+        options:
+          - electron
+          - webview2
 
 permissions:
   contents: write
@@ -19,6 +27,10 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - uses: actions/setup-go@v5
+        if: ${{ inputs.window_engine == 'webview2' }}
+        with:
+          go-version: "1.24"
       # One command per step: on Windows a step runs in PowerShell, which takes the last command's
       # exit code, so a failed Python run followed by a passing Node run would still show green.
       - name: Test
@@ -50,19 +62,30 @@ jobs:
             }
           }
           "ST_TRANSPORT_BIN=$((Resolve-Path $out).Path)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Test native window shell
+        if: ${{ inputs.window_engine == 'webview2' }}
+        working-directory: window-native
+        run: go test ./...
       - name: Build
         env:  # secrets, so the addresses stay out of the source and the public logs
           ST_SERVER: ${{ secrets.ST_SERVER }}
           ST_SITE: ${{ secrets.ST_SITE }}
+          ST_WINDOW_ENGINE: ${{ inputs.window_engine || 'electron' }}
         run: powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
       - name: Check the package
+        env:
+          ST_WINDOW_ENGINE: ${{ inputs.window_engine || 'electron' }}
         run: |
           if (-not (Test-Path build\dist\stzb-warroom\_internal\stzb_warroom\ui\index.html)) { throw "the window's page is missing" }
           if (-not (Test-Path build\dist\stzb-warroom\stzb-warroom.exe)) { throw "the exe is missing" }
           if (-not (Test-Path build\dist\stzb-warroom\config.json)) { throw "config.json is missing" }
           if (-not (Test-Path build\dist\stzb-warroom\window\stzb-window.exe)) { throw "the window is missing" }
-          if (-not (Test-Path build\dist\stzb-warroom\window\resources\app\main.js)) { throw "the window's app is missing" }
-          if (-not (Test-Path build\dist\stzb-warroom\window\resources\app\bootstrap.js)) { throw "the window's bootstrap is missing" }
+          if ($env:ST_WINDOW_ENGINE -eq "webview2") {
+            if (-not (Test-Path build\dist\stzb-warroom\window\window.json)) { throw "window.json is missing" }
+          } else {
+            if (-not (Test-Path build\dist\stzb-warroom\window\resources\app\main.js)) { throw "the window's app is missing" }
+            if (-not (Test-Path build\dist\stzb-warroom\window\resources\app\bootstrap.js)) { throw "the window's bootstrap is missing" }
+          }
           $release = Get-Content build\release.json | ConvertFrom-Json
           $config = Get-Content build\dist\stzb-warroom\config.json | ConvertFrom-Json
           if (-not $release.runtime -or $config.runtime -ne $release.runtime) { throw "the runtime is missing" }

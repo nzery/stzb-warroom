@@ -18,6 +18,7 @@ _HOST = re.compile(r"(?ai)(?<![a-z0-9-])(?:\*\.)?(?:(?:[a-z0-9_-]{1,63}\.){1,126
 # File names in capture and window diagnostics are useful when repairing an installation.
 _FILES = {"dumpcap.exe", "wireshark.exe", "pktmon.exe", "wpcap.dll", "packet.dll", "stzb-warroom.exe",
           "stzb-window.exe", "stzb-transport.exe", "main.js", "bootstrap.js", "package.json", "config.json",
+          "window.json", "webview2loader.dll", "embeddedbrowserwebview.dll",
           "icudtl.dat", "resources.pak", "v8_context_snapshot.bin"}
 
 

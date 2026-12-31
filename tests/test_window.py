@@ -2764,3 +2764,71 @@ class TrayTests(unittest.TestCase):
         tray.close()
         tray.thread.join(5)
         self.assertFalse(tray.thread.is_alive())
+
+
+class NativeWebView2ShellTests(unittest.TestCase):
+    def test_window_engine_and_missing_files_for_webview2(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            win = root / "window"
+            win.mkdir()
+            (win / "window.json").write_text('{"engine": "webview2", "version": "1.0.0"}', encoding="utf-8")
+            self.assertEqual(winsys.window_engine(root), "webview2")
+            exe_name = "stzb-window.exe" if winsys.WINDOWS else "stzb-window"
+            self.assertEqual(winsys.window_missing_files(root), [exe_name])
+            (win / exe_name).write_bytes(b"MZ")
+            self.assertEqual(winsys.window_missing_files(root), [])
+            info = winsys.window_install_info(root)
+            self.assertEqual(info["engine"], "webview2")
+            self.assertEqual(info["missing"], [])
+
+    def test_exit_10_skips_safe_retry_and_falls_back_to_browser_with_live_boot_diag(self):
+        class DeadProc:
+            def __init__(self, code):
+                self._code = code
+                self._stzb_log_thread = None
+
+            def poll(self):
+                return self._code
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            profile = root / "window"
+            profile.mkdir()
+            boot_log, _ = winsys.window_diag_paths(profile)
+            boot_log.write_text("12:00:00.000 boot pid=1 engine=1.0.0-webview2\n12:00:00.010 wv2-precheck found=false\n", encoding="utf-8")
+
+            app = App(FakeServer(), root, opener=lambda *a, **k: Response(b"{}"))
+            app.find_dumpcap = lambda: (None, ["nowhere"])
+            app.find_pktmon = lambda: None
+            window = webui.Window(app)
+            self.addCleanup(window.server_close)
+
+            launched = []
+            browsed = []
+
+            def fake_launcher(url, prof, extra_args=(), on_log=None):
+                launched.append(extra_args)
+                return DeadProc(webui.WINDOW_EXIT_NO_WEBVIEW2)
+
+            with unittest.mock.patch.object(winsys, "window_missing_files", return_value=[]), \
+                 unittest.mock.patch.object(winsys, "window_install_info", return_value={
+                     "exists": True, "engine": "webview2", "file_count": 3, "exe_size": 4194304,
+                     "has_bootstrap": False, "has_loader_dll": False,
+                     "webview2": {"installed": False, "version": None, "channel": None, "scope": None},
+                     "missing": [],
+                 }), \
+                 unittest.mock.patch.object(winsys, "cleanup_stale_windows", return_value=0), \
+                 unittest.mock.patch.object(winsys, "window_process_count", return_value=0):
+                window._open_with_recovery(profile, launcher=fake_launcher, browser=browsed.append, close_all=lambda **k: None)
+                deadline = time.monotonic() + 3.0
+                while not browsed and time.monotonic() < deadline:
+                    time.sleep(0.05)
+
+                self.assertEqual(len(launched), 1)  # Must NOT retry in safe mode on exit 10
+                self.assertEqual(len(browsed), 1)
+                diag = "\n".join(window.diag_lines())
+                self.assertIn("引擎=webview2", diag)
+                self.assertIn("系统WebView2=未安装", diag)
+                self.assertIn("engine=1.0.0-webview2", diag)
+                self.assertIn("退出码 10", diag)

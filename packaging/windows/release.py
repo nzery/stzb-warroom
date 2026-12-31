@@ -50,7 +50,7 @@ def modules(toc):
     return found
 
 
-def runtime(package, work, electron):
+def runtime(package, work, electron="", window_engine="electron"):
     import PyInstaller
     tocs = sorted(Path(work).glob("PYZ-*.toc"))
     if len(tocs) != 1:
@@ -66,6 +66,21 @@ def runtime(package, work, electron):
         if path.is_file() and name.startswith(("_internal/", "window/")) \
                 and not name.startswith("_internal/stzb_warroom/"):
             files.append(name)
+    if window_engine == "webview2":
+        win_dir = Path(package) / "window"
+        window_hashes = {
+            path.name: sha256(path)
+            for path in sorted(win_dir.iterdir())
+            if path.is_file()
+        }
+        fingerprint = {
+            "python": sys.version, "pyinstaller": PyInstaller.__version__, "window_engine": "webview2",
+            "launcher": sha256(ROOT / "packaging" / "windows" / "launcher.py"),
+            "modules": sorted(name for name in found if name != "stzb_warroom" and not name.startswith("stzb_warroom.")),
+            "files": files,
+            "window": window_hashes,
+        }
+        return hashlib.sha256(json.dumps(fingerprint, sort_keys=True).encode()).hexdigest()[:16]
     app = Path(package) / "window" / "resources" / "app"
     # Electron JS files listed in ELECTRON_HOT_FILES are shipped in stzb-warroom-app.zip and loaded
     # by bootstrap.js, so changing them does not invalidate the runtime fingerprint.
@@ -110,13 +125,16 @@ def transport_zip(package, path):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--version", required=True)
-    parser.add_argument("--electron", required=True)
+    parser.add_argument("--electron", default="")
+    parser.add_argument("--window-engine", choices=("electron", "webview2"), default="electron")
     parser.add_argument("--package", default=ROOT / "build" / "dist" / "stzb-warroom", type=Path)
     parser.add_argument("--work", default=ROOT / "build" / "work" / "stzb-warroom", type=Path)
     parser.add_argument("--out", default=ROOT / "build", type=Path)
     args = parser.parse_args()
+    if args.window_engine == "electron" and not args.electron:
+        parser.error("--electron is required when --window-engine=electron")
 
-    built = runtime(args.package, args.work, args.electron)
+    built = runtime(args.package, args.work, args.electron, window_engine=args.window_engine)
     config_path = args.package / "config.json"
     config = json.loads(config_path.read_text(encoding="utf-8"))
     config.update(version=args.version, runtime=built)
