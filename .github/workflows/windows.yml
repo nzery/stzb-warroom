@@ -13,6 +13,11 @@ on:
         options:
           - electron
           - webview2
+      version:
+        description: "Optional version override (e.g. 1.40.56 for test builds matching current latest.json)"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -71,7 +76,13 @@ jobs:
           ST_SERVER: ${{ secrets.ST_SERVER }}
           ST_SITE: ${{ secrets.ST_SITE }}
           ST_WINDOW_ENGINE: ${{ inputs.window_engine || 'electron' }}
-        run: powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
+          ST_BUILD_VERSION: ${{ inputs.version || '' }}
+        run: |
+          if ($env:ST_BUILD_VERSION) {
+            powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1 -Version $env:ST_BUILD_VERSION
+          } else {
+            powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
+          }
       - name: Check the package
         env:
           ST_WINDOW_ENGINE: ${{ inputs.window_engine || 'electron' }}
