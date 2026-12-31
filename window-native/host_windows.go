@@ -243,7 +243,12 @@ func (a *AppHost) acquireSingleInstance() bool {
 func (a *AppHost) registerWindowClasses() error {
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	cursor, _, _ := procLoadCursorW.Call(0, IDC_ARROW)
-	darkBrush, _, _ := procCreateSolidBrush.Call(0x00120E0B) // dark slate fallback
+	// Match app theme background so even a 1-frame resize never flashes black/white.
+	mainColorRef := uintptr(0x00FAF6F4) // light #F4F6FA (COLORREF is 0x00BBGGRR)
+	if isSystemDarkMode() {
+		mainColorRef = uintptr(0x00120E0B) // dark #0B0E12
+	}
+	mainBrush, _, _ := procCreateSolidBrush.Call(mainColorRef)
 	blackBrush, _, _ := procCreateSolidBrush.Call(0x00040404)
 	wndProc := syscall.NewCallback(globalWndProc)
 
@@ -252,8 +257,8 @@ func (a *AppHost) registerWindowClasses() error {
 		brush uintptr
 	}{
 		{windowClassIPC, 0},
-		{windowClassMain, darkBrush},
-		{windowClassMini, darkBrush},
+		{windowClassMain, mainBrush},
+		{windowClassMini, mainBrush},
 		{windowClassTool, blackBrush},
 		{windowClassBanner, 0},
 	}
@@ -399,6 +404,10 @@ func (a *AppHost) attachWebView(w *webWindow, bgDark bool) {
 
 				if bgDark {
 					ctrl.setBackgroundColor(255, 4, 4, 4)
+				} else if isSystemDarkMode() {
+					ctrl.setBackgroundColor(255, 11, 14, 18)
+				} else {
+					ctrl.setBackgroundColor(255, 244, 246, 250)
 				}
 				if s := wv.getSettings(); s != nil {
 					// Keep context menu on main window (for right-click paste on token input), disable on tool canvas.
@@ -563,13 +572,6 @@ func (a *AppHost) createMainWindow(hashAfterLoad string) {
 		minHeightDIP:  520,
 	}
 	w.onNavResult = func(ok bool, errStatus uint32) {
-		if !w.shown {
-			w.shown = true
-			a.diag.Trace("ready-to-show")
-			procShowWindow.Call(w.hwnd, SW_SHOWNORMAL)
-			procUpdateWindow.Call(w.hwnd)
-			procSetForegroundWindow.Call(w.hwnd)
-		}
 		if ok {
 			w.navReady = true
 			a.diag.Trace("did-finish-load")
@@ -577,6 +579,14 @@ func (a *AppHost) createMainWindow(hashAfterLoad string) {
 				h := hashAfterLoad
 				hashAfterLoad = ""
 				w.webview.executeScript(fmt.Sprintf("location.hash = %q", h))
+			}
+			if !w.shown {
+				w.shown = true
+				a.diag.Trace("ready-to-show")
+				w.resizeWebView()
+				procShowWindow.Call(w.hwnd, SW_SHOWNORMAL)
+				procUpdateWindow.Call(w.hwnd)
+				procSetForegroundWindow.Call(w.hwnd)
 			}
 			a.sendToolWindowStatus()
 		} else if errStatus != 14 { // 14 = OperationCanceled (e.g., 303 redirect from /?k= to /)
@@ -614,16 +624,17 @@ func (a *AppHost) createMainWindow(hashAfterLoad string) {
 
 	a.mainWin = w
 	a.winMap[hwnd] = w
+	// Keep window hidden until NavigationCompleted(ok=true) so no blank black frame flashes on startup.
 	a.attachWebView(w, false)
-	// Show window immediately with dark slate background once controller starts or right away so cold start feels snappy.
-	procShowWindow.Call(hwnd, SW_SHOWNORMAL)
-	procUpdateWindow.Call(hwnd)
-	w.shown = true
 }
 
 func (a *AppHost) bringMainToFront(hash string) {
 	if a.mainWin == nil || !a.mainWin.isAlive() {
 		a.createMainWindow(hash)
+		return
+	}
+	if !a.mainWin.navReady {
+		// Still loading initial page; wait for onNavResult to reveal without flashing a blank window.
 		return
 	}
 	hwnd := a.mainWin.hwnd
@@ -743,6 +754,15 @@ func (a *AppHost) openMiniWindow() {
 		minWidthDIP:   MiniMinSize.Width,
 		minHeightDIP:  MiniMinSize.Height,
 	}
+	w.onNavResult = func(ok bool, _ uint32) {
+		if ok && !w.shown {
+			w.navReady = true
+			w.shown = true
+			w.resizeWebView()
+			procShowWindow.Call(w.hwnd, SW_SHOWNOACTIVATE)
+			procSetWindowPos.Call(w.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW)
+		}
+	}
 	w.onBoundsChange = func() {
 		procSetTimer.Call(w.hwnd, miniSaveTimerID, 500, 0)
 	}
@@ -764,9 +784,7 @@ func (a *AppHost) openMiniWindow() {
 	a.miniWin = w
 	a.winMap[hwnd] = w
 	procSetTimer.Call(hwnd, miniTopTimerID, 3000, 0)
-	procShowWindow.Call(hwnd, SW_SHOWNOACTIVATE)
-	procSetWindowPos.Call(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW)
-	w.shown = true
+	// Keep mini window hidden until first page load completes so no blank frame flashes.
 	a.attachWebView(w, false)
 }
 
@@ -1124,8 +1142,19 @@ func (a *AppHost) openToolWindow(rawURL, title, key string, reload bool, layout 
 		aspectRatio:   spec.Ratio,
 	}
 	w.onNavResult = func(ok bool, _ uint32) {
-		if ok && w.borderlessFS {
-			w.postEvent("tool-cmd", map[string]any{"type": "set_fs", "fullscreen": true})
+		if ok {
+			w.navReady = true
+			if !w.shown {
+				w.shown = true
+				w.resizeWebView()
+				procSetWindowPos.Call(w.hwnd, 0, uintptr(bounds.X), uintptr(bounds.Y), uintptr(bounds.Width), uintptr(bounds.Height), SWP_NOZORDER|SWP_FRAMECHANGED|SWP_SHOWWINDOW)
+				procShowWindow.Call(w.hwnd, SW_SHOWNORMAL)
+				procUpdateWindow.Call(w.hwnd)
+				a.sendToolWindowStatus()
+			}
+			if w.borderlessFS {
+				w.postEvent("tool-cmd", map[string]any{"type": "set_fs", "fullscreen": true})
+			}
 		}
 	}
 	w.onToolKey = func(vk uint32) bool {
@@ -1209,9 +1238,8 @@ func (a *AppHost) openToolWindow(rawURL, title, key string, reload bool, layout 
 
 	a.toolWin = w
 	a.winMap[hwnd] = w
-	procSetWindowPos.Call(hwnd, 0, uintptr(bounds.X), uintptr(bounds.Y), uintptr(bounds.Width), uintptr(bounds.Height), SWP_NOZORDER|SWP_FRAMECHANGED|SWP_SHOWWINDOW)
-	procShowWindow.Call(hwnd, SW_SHOWNORMAL)
-	w.shown = true
+	// Keep tool canvas hidden until initial load finishes so no blank black box flashes before render.
+	procSetWindowPos.Call(hwnd, 0, uintptr(bounds.X), uintptr(bounds.Y), uintptr(bounds.Width), uintptr(bounds.Height), SWP_NOZORDER|SWP_FRAMECHANGED|SWP_NOACTIVATE)
 	a.attachWebView(w, true)
 	a.sendToolWindowStatus()
 }
