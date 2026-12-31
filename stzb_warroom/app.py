@@ -961,7 +961,7 @@ class App:
                 if token in self.tokens:
                     # A new device of this account asks whether it is the player's (server/rejoin.py):
                     # a desktop banner the first time, the question itself on the accounts page.
-                    if value.get("confirm") and not known.get("confirm"):
+                    if value.get("confirm") and not known.get("confirm") and self._status_notices_enabled(value):
                         self._add_banner({"title": value["confirm"].get("title") or "有新设备要接手你的账号",
                                           "body": "打开本程序的“账号”页回答是不是你本人。"})
                     if value.get("state") == "ok" and known.get("state") != "ok":
@@ -1757,9 +1757,12 @@ class App:
 
     def banner_test(self):
         """A banner the player asked to see, that goes nowhere else."""
+        if not self.notices_enabled():
+            return False
         with self.lock:
             self._add_banner({"title": "【测试】桌面弹窗", "body": "通知会这样从屏幕顶部弹出，5 秒后自动消失。"}, test=True)
         self.touch()
+        return True
 
     def banners_after(self, after, timeout=0):
         """{"on", "after", "items"}: the banners after `after`, waiting up to `timeout` seconds for one.
@@ -1768,9 +1771,12 @@ class App:
         deadline = time.monotonic() + timeout
         while True:
             version = self.version
+            allowed = self.notices_enabled()
             with self.lock:
-                on = (self.settings.get("ui") or {}).get("desktop") is True
-                if after < 0:
+                on = allowed and (self.settings.get("ui") or {}).get("desktop") is True
+                if not on:
+                    items = []
+                elif after < 0:
                     items = [b for b in self.banners if b["test"] and time.monotonic() - b["added"] < 30]
                 else:
                     items = [b for b in self.banners if b["seq"] > after]

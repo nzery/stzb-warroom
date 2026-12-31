@@ -153,9 +153,9 @@ async function open(browser, width, height, theme, mode = '') {
 async function check(browser, width, height, theme) {
   const { page, fixture, shot, sync, nav } = await open(browser, width, height, theme);
   const text = selector => page.locator(selector).innerText();
-  // Fail-closed before online permission verification: notices/prefs/phone stay hidden on overview.
+  // Fail-closed before online permission verification: notices/prefs/phone/live/mini stay hidden on overview.
   await page.waitForSelector('#hero-actions [data-action="join_public"]');
-  for (const sel of ['#nav-notices', '#nav-prefs', '#nav-phone', '#ov-notices-card']) {
+  for (const sel of ['#nav-notices', '#nav-prefs', '#nav-phone', '#nav-live-coach', '#ov-notices-card', '#open-mini']) {
     assert.equal(await page.locator(sel).isHidden(), true, sel + ' must be hidden before permission verified');
   }
   await shot('first');

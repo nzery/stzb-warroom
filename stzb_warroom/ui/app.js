@@ -581,6 +581,8 @@ function renderChrome(d, visible = visibleNotices()) {
   $('m-conn').textContent = s.connections;
   renderRelogin(d);
   const noticesOn = noticesEnabled(d);
+  const ovAccountsTitle = $('ov-accounts-title');
+  if (ovAccountsTitle) ovAccountsTitle.textContent = noticesOn ? '账号与手机' : '账号';
   $('nav-notices')?.classList.toggle('hidden', !noticesOn);
   $('nav-prefs')?.classList.toggle('hidden', !noticesOn);
   $('nav-phone')?.classList.toggle('hidden', !noticesOn);
@@ -3357,7 +3359,7 @@ $('opt-desktop').addEventListener('change', (e) => {
   store.set('desktop', e.target.checked);
 });
 $('test-desktop').addEventListener('click', () => act('banner_test').catch(() => {}));
-$('open-mini').classList.toggle('hidden', MINI || !window.warroomWindow);  // only in the program's own window
+$('open-mini').classList.toggle('hidden', MINI || !window.warroomWindow || !noticesEnabled());  // fail-closed until verified
 $('open-mini').addEventListener('click', () => window.warroomWindow?.openMini());
 
 // ---------------------------------------------------------------- live tool page
@@ -6025,7 +6027,10 @@ document.querySelectorAll('[data-icon]').forEach((node) => { node.innerHTML = ic
 // elsewhere (an account to fix, the capture stopped) is a banner above them with a way there.
 window.addEventListener('hashchange', () => {  // a top-of-screen banner was clicked
   const page = location.hash.slice(1);
-  if (PAGES[page] && page !== S.page) show(page);
+  if (!PAGES[page] || page === S.page) return;
+  if (!noticesEnabled(S.data) && (page === 'notices' || page === 'prefs' || page === 'phone')) return;
+  if (page === 'live_coach' && (!S.data || !liveCoachAccounts(S.data).length)) return;
+  show(page);
 });
 const rawHash = location.hash.slice(1);
 const first = rawHash && PAGES[rawHash] ? rawHash : 'overview';

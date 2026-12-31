@@ -25,6 +25,7 @@ const (
 	exitCodeRenderGone = 4
 	exitCodePanic      = 5
 	exitCodeNoWebView2 = 10
+	maxDiagLogBytes    = 512 * 1024
 )
 
 var (
@@ -32,7 +33,7 @@ var (
 	reQueryKey  = regexp.MustCompile(`([#?&][ko]=)[^&\s"']+`)
 	reToken     = regexp.MustCompile(`sta_[A-Za-z0-9_-]{8,}`)
 	reLiveToken = regexp.MustCompile(`lc[kos]_[A-Za-z0-9_-]{8,}`)
-	reUserPath  = regexp.MustCompile(`(?i)([A-Za-z]:\\Users\\|/home/)([^\\/]+)`)
+	reUserPath  = regexp.MustCompile(`(?i)([A-Za-z]:[\\/]Users[\\/]|/home/)([^\\/]+)`)
 )
 
 // Config holds parsed CLI arguments compatible with electron/main.js and winsys.py.
@@ -86,7 +87,6 @@ func ParseArgs(args []string) Config {
 }
 
 func (c Config) AdditionalBrowserArguments() string {
-	// Ensure no-proxy-server is always active for 127.0.0.1 loopback reliability.
 	seen := make(map[string]bool, len(c.BrowserArgs)+1)
 	out := make([]string, 0, len(c.BrowserArgs)+1)
 	for _, arg := range c.BrowserArgs {
@@ -108,6 +108,21 @@ func (c Config) ActiveProfile() string {
 	return c.Profile
 }
 
+// TruncateRunes truncates s to at most maxRunes Unicode code points without splitting multi-byte UTF-8.
+func TruncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	if len(s) <= maxRunes {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes])
+}
+
 func SanitizeDiag(text string) string {
 	s := reQueryKey.ReplaceAllString(text, "${1}***")
 	s = reToken.ReplaceAllString(s, "sta_***")
@@ -116,10 +131,7 @@ func SanitizeDiag(text string) string {
 	s = strings.ReplaceAll(s, "\r\n", " | ")
 	s = strings.ReplaceAll(s, "\n", " | ")
 	s = strings.ReplaceAll(s, "\r", " | ")
-	if len(s) > 360 {
-		s = s[:360]
-	}
-	return s
+	return TruncateRunes(s, 360)
 }
 
 type DiagLogger struct {
@@ -144,7 +156,11 @@ func (d *DiagLogger) Trace(format string, args ...any) {
 		if dir := filepath.Dir(d.path); dir != "" {
 			_ = os.MkdirAll(dir, 0o755)
 		}
-		if f, err := os.OpenFile(d.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+		flags := os.O_CREATE | os.O_APPEND | os.O_WRONLY
+		if st, err := os.Stat(d.path); err == nil && st.Size() > maxDiagLogBytes {
+			flags = os.O_CREATE | os.O_TRUNC | os.O_WRONLY
+		}
+		if f, err := os.OpenFile(d.path, flags, 0o644); err == nil {
 			_, _ = f.WriteString(line)
 			_ = f.Close()
 		}
@@ -180,10 +196,19 @@ func BuildMiniURL(pageURL string) string {
 
 func BuildBannerAPIURL(pageURL string, after int) string {
 	u, err := url.Parse(pageURL)
-	if err != nil {
+	if err != nil || u.Scheme == "" || u.Host == "" {
 		return ""
 	}
 	return fmt.Sprintf("%s://%s/api/banners?after=%d", u.Scheme, u.Host, after)
+}
+
+func BuildHashURL(pageURL, hash string) string {
+	u, err := url.Parse(pageURL)
+	if err != nil {
+		return pageURL
+	}
+	u.Fragment = strings.TrimPrefix(hash, "#")
+	return u.String()
 }
 
 func AllowedToolHost() string {
@@ -212,7 +237,7 @@ func SameOrigin(rawURL, expectedOrigin string) bool {
 		return false
 	}
 	u, err := url.Parse(rawURL)
-	if err != nil {
+	if err != nil || u.Scheme == "" || u.Host == "" {
 		return false
 	}
 	return strings.EqualFold(u.Scheme+"://"+u.Host, expectedOrigin)
@@ -220,7 +245,7 @@ func SameOrigin(rawURL, expectedOrigin string) bool {
 
 func IsExternalHTTP(rawURL string) bool {
 	u, err := url.Parse(rawURL)
-	if err != nil {
+	if err != nil || u.Host == "" {
 		return false
 	}
 	return u.Scheme == "http" || u.Scheme == "https"
@@ -245,7 +270,7 @@ func SanitizeASCIIUA(ua string) string {
 	return b.String()
 }
 
-// Geometry & layout calculations (matching electron/main.js behavior verbatim).
+// Geometry & layout calculations in logical DIP (compatible with Electron's screen API and saved JSON).
 
 type Rect struct {
 	X      int `json:"x"`
@@ -256,9 +281,75 @@ type Rect struct {
 
 type DisplayInfo struct {
 	ID       int
-	Bounds   Rect
-	WorkArea Rect
+	Bounds   Rect // Physical pixels from Win32 GetMonitorInfoW
+	WorkArea Rect // Physical pixels from Win32 GetMonitorInfoW
 	DPI      int
+}
+
+func NormalizeDPI(dpi int) int {
+	if dpi < 72 || dpi > 480 {
+		return 96
+	}
+	return dpi
+}
+
+func DIPToPhys(dip, dpi int) int {
+	d := NormalizeDPI(dpi)
+	return int(math.Round(float64(dip) * float64(d) / 96.0))
+}
+
+func PhysToDIP(px, dpi int) int {
+	d := NormalizeDPI(dpi)
+	return int(math.Round(float64(px) * 96.0 / float64(d)))
+}
+
+// DisplayBoundsDIP converts a display's bounds/workArea into logical DIP relative to its origin.
+func DisplayToDIP(d DisplayInfo) DisplayInfo {
+	dpi := NormalizeDPI(d.DPI)
+	return DisplayInfo{
+		ID: d.ID,
+		Bounds: Rect{
+			X:      PhysToDIP(d.Bounds.X, dpi),
+			Y:      PhysToDIP(d.Bounds.Y, dpi),
+			Width:  PhysToDIP(d.Bounds.Width, dpi),
+			Height: PhysToDIP(d.Bounds.Height, dpi),
+		},
+		WorkArea: Rect{
+			X:      PhysToDIP(d.WorkArea.X, dpi),
+			Y:      PhysToDIP(d.WorkArea.Y, dpi),
+			Width:  PhysToDIP(d.WorkArea.Width, dpi),
+			Height: PhysToDIP(d.WorkArea.Height, dpi),
+		},
+		DPI: dpi,
+	}
+}
+
+// DIPRectToPhys converts a DIP rectangle anchored on display `d` to physical Win32 pixels.
+func DIPRectToPhys(dip Rect, d DisplayInfo) Rect {
+	dpi := NormalizeDPI(d.DPI)
+	dipBase := DisplayToDIP(d)
+	offX := dip.X - dipBase.Bounds.X
+	offY := dip.Y - dipBase.Bounds.Y
+	return Rect{
+		X:      d.Bounds.X + DIPToPhys(offX, dpi),
+		Y:      d.Bounds.Y + DIPToPhys(offY, dpi),
+		Width:  DIPToPhys(dip.Width, dpi),
+		Height: DIPToPhys(dip.Height, dpi),
+	}
+}
+
+// PhysRectToDIP converts a physical Win32 rectangle on display `d` to logical DIP.
+func PhysRectToDIP(phys Rect, d DisplayInfo) Rect {
+	dpi := NormalizeDPI(d.DPI)
+	dipBase := DisplayToDIP(d)
+	offX := phys.X - d.Bounds.X
+	offY := phys.Y - d.Bounds.Y
+	return Rect{
+		X:      dipBase.Bounds.X + PhysToDIP(offX, dpi),
+		Y:      dipBase.Bounds.Y + PhysToDIP(offY, dpi),
+		Width:  PhysToDIP(phys.Width, dpi),
+		Height: PhysToDIP(phys.Height, dpi),
+	}
 }
 
 type ToolLayoutSpec struct {
@@ -291,19 +382,23 @@ func NormalizeToolLayout(raw string) string {
 	}
 }
 
+// FitToolSize computes fitted DIP dimensions clamped to workArea (in DIP).
 func FitToolSize(reqW, reqH int, layout string, workArea Rect) (int, int) {
 	mode := NormalizeToolLayout(layout)
 	spec := ToolSpecs[mode]
-	maxW := maxInt(spec.MinW, workArea.Width)
-	maxH := maxInt(spec.MinH, workArea.Height)
+	// Clamp minimum size to workArea so high-DPI laptops (e.g. 1920x1080 @ 150% -> 1280x680 DIP) never overflow.
+	effMinW := minInt(spec.MinW, maxInt(320, workArea.Width))
+	effMinH := minInt(spec.MinH, maxInt(240, workArea.Height))
+	maxW := maxInt(effMinW, workArea.Width)
+	maxH := maxInt(effMinH, workArea.Height)
 	if mode == "portrait" {
 		capH := minInt(maxH, int(math.Floor(float64(maxW)/spec.Ratio)))
 		hVal := reqH
 		if hVal <= 0 {
 			hVal = spec.DefaultH
 		}
-		h := maxInt(spec.MinH, minInt(capH, hVal))
-		w := maxInt(spec.MinW, minInt(maxW, int(math.Round(float64(h)*spec.Ratio))))
+		h := maxInt(effMinH, minInt(capH, hVal))
+		w := maxInt(effMinW, minInt(maxW, int(math.Round(float64(h)*spec.Ratio))))
 		return w, h
 	}
 	capW := minInt(maxW, int(math.Floor(float64(maxH)*spec.Ratio)))
@@ -311,11 +406,12 @@ func FitToolSize(reqW, reqH int, layout string, workArea Rect) (int, int) {
 	if wVal <= 0 {
 		wVal = spec.DefaultW
 	}
-	w := maxInt(spec.MinW, minInt(capW, wVal))
-	h := maxInt(spec.MinH, minInt(maxH, int(math.Round(float64(w)/spec.Ratio))))
+	w := maxInt(effMinW, minInt(capW, wVal))
+	h := maxInt(effMinH, minInt(maxH, int(math.Round(float64(w)/spec.Ratio))))
 	return w, h
 }
 
+// ToolFullscreenBounds computes centered aspect-locked fullscreen bounds in the same units as display.Bounds.
 func ToolFullscreenBounds(layout string, display DisplayInfo) Rect {
 	mode := NormalizeToolLayout(layout)
 	spec := ToolSpecs[mode]
@@ -348,14 +444,15 @@ func ToolFullscreenBounds(layout string, display DisplayInfo) Rect {
 	}
 }
 
-func DefaultToolBounds(layout string, display DisplayInfo) Rect {
+// DefaultToolBounds computes default centered DIP bounds for a DIP DisplayInfo.
+func DefaultToolBounds(layout string, displayDIP DisplayInfo) Rect {
 	mode := NormalizeToolLayout(layout)
 	spec := ToolSpecs[mode]
-	wa := display.WorkArea
+	wa := displayDIP.WorkArea
 	wantW, wantH := spec.DefaultW, spec.DefaultH
 	switch mode {
 	case "portrait":
-		wantH = maxInt(spec.MinH, wa.Height)
+		wantH = maxInt(minInt(spec.MinH, wa.Height), wa.Height)
 		wantW = int(math.Round(float64(wantH) * spec.Ratio))
 	case "classic43":
 		wantH = minInt(1080, maxInt(spec.DefaultH, int(math.Round(float64(wa.Height)*0.92))))
@@ -408,7 +505,6 @@ func ConstrainAspectRect(proposed Rect, edge int, ratio float64, minW, minH int)
 		}
 		right = left + w
 	default:
-		// Corner resize: drive by width, clamp by height.
 		h = maxInt(minH, int(math.Round(float64(w)/ratio)))
 		w = maxInt(minW, int(math.Round(float64(h)*ratio)))
 		if edge == wmszTopLeft || edge == wmszBottomLeft {
@@ -447,7 +543,6 @@ func ReadToolStore(path string) map[string]StoredToolRect {
 	if err != nil {
 		return out
 	}
-	// Legacy format: top-level {x, y, width, height}
 	var legacy StoredToolRect
 	if err := json.Unmarshal(raw, &legacy); err == nil && legacy.Width > 0 && legacy.Height > 0 {
 		out["landscape"] = legacy
@@ -522,31 +617,51 @@ func PickDisplayForRect(displays []DisplayInfo, r Rect) DisplayInfo {
 	return best
 }
 
-func ResolveToolBounds(storePath, layout string, displays []DisplayInfo, preferred *DisplayInfo) Rect {
+// ResolveToolBounds resolves saved or default DIP bounds and returns both the physical Win32 rect
+// and the matched physical display.
+func ResolveToolBounds(storePath, layout string, physDisplays []DisplayInfo, preferred *DisplayInfo) (Rect, DisplayInfo) {
 	mode := NormalizeToolLayout(layout)
-	baseDisplay := DisplayInfo{ID: 0, Bounds: Rect{Width: 1920, Height: 1080}, WorkArea: Rect{Width: 1920, Height: 1040}, DPI: 96}
-	if preferred != nil {
-		baseDisplay = *preferred
-	} else if len(displays) > 0 {
-		baseDisplay = displays[0]
+	if len(physDisplays) == 0 {
+		physDisplays = []DisplayInfo{{ID: 0, Bounds: Rect{Width: 1920, Height: 1080}, WorkArea: Rect{Width: 1920, Height: 1040}, DPI: 96}}
 	}
-	fallback := DefaultToolBounds(mode, baseDisplay)
+	dipDisplays := make([]DisplayInfo, len(physDisplays))
+	for i, d := range physDisplays {
+		dipDisplays[i] = DisplayToDIP(d)
+	}
+	basePhys := physDisplays[0]
+	baseDIP := dipDisplays[0]
+	if preferred != nil {
+		basePhys = *preferred
+		baseDIP = DisplayToDIP(*preferred)
+	}
+
 	saved, ok := ReadToolStore(storePath)[mode]
 	if !ok || saved.Width <= 0 || saved.Height <= 0 {
-		return fallback
+		dipRect := DefaultToolBounds(mode, baseDIP)
+		return DIPRectToPhys(dipRect, basePhys), basePhys
 	}
-	disp := baseDisplay
-	if preferred == nil && len(displays) > 0 {
-		disp = PickDisplayForRect(displays, Rect{X: saved.X, Y: saved.Y, Width: maxInt(100, saved.Width), Height: maxInt(100, saved.Height)})
+
+	targetPhys := basePhys
+	targetDIP := baseDIP
+	if preferred == nil {
+		matchedDIP := PickDisplayForRect(dipDisplays, Rect{X: saved.X, Y: saved.Y, Width: maxInt(100, saved.Width), Height: maxInt(100, saved.Height)})
+		targetDIP = matchedDIP
+		for i, dd := range dipDisplays {
+			if dd.ID == matchedDIP.ID {
+				targetPhys = physDisplays[i]
+				break
+			}
+		}
 	}
 	if mode == "portrait" && saved.V != 2 {
-		return DefaultToolBounds(mode, disp)
+		dipRect := DefaultToolBounds(mode, targetDIP)
+		return DIPRectToPhys(dipRect, targetPhys), targetPhys
 	}
-	wa := disp.WorkArea
+	wa := targetDIP.WorkArea
 	w, h := FitToolSize(saved.Width, saved.Height, mode, wa)
 	x := minInt(maxInt(wa.X, saved.X), wa.X+maxInt(0, wa.Width-w))
 	y := minInt(maxInt(wa.Y, saved.Y), wa.Y+maxInt(0, wa.Height-h))
-	return Rect{X: x, Y: y, Width: w, Height: h}
+	return DIPRectToPhys(Rect{X: x, Y: y, Width: w, Height: h}, targetPhys), targetPhys
 }
 
 func minInt(a, b int) int {

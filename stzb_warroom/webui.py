@@ -257,6 +257,7 @@ class Window(ThreadingHTTPServer):
         self._window_attempt = 0
         self._safe_window = bool(app.window_safe()) if hasattr(app, "window_safe") else False
         self._browser_fallback = False
+        self._browser_fallback_no_wv2 = False
         self._window_diag_sent = False
         self._window_http_stage = None
         self._window_http_at = None
@@ -293,7 +294,8 @@ class Window(ThreadingHTTPServer):
     def keep_banner(self):
         """Start the banner window when the player wants banners and none is asking for them: after
         the player turned them on, at a start in the background (no window), or if it ended."""
-        if not self.banner_opener or (self.app.settings.get("ui") or {}).get("desktop") is not True:
+        if (not self.banner_opener or not self.app.notices_enabled()
+                or (self.app.settings.get("ui") or {}).get("desktop") is not True):
             return
         now = time.monotonic()
         with self.count_lock:
@@ -549,6 +551,7 @@ class Window(ThreadingHTTPServer):
                     if self._window_attempt != attempt or self.open_pages or self.app.quit.is_set():
                         return
                     self._browser_fallback = True
+                    self._browser_fallback_no_wv2 = True
                     self.opened_at = None
                 browser(self.url)
                 self._auto_report_window_issue("回退浏览器，原因：系统缺少 WebView2 运行时")
@@ -904,10 +907,15 @@ def run(server, state_dir, background, show, stay=False):
         app.log(f"启动前清理了 {stale} 个残留窗口进程", "warn")
     window.opener = (lambda: window._open_with_recovery(profile)) if show is None else (lambda: show(window.url, profile))
     def open_banner_window():
+        if not app.notices_enabled():
+            return None
         with window.count_lock:
             # Native WebView2 shell draws top banners directly with Win32 GDI+ (independent of WebView2),
-            # so banners still work even if the main window fell back to the system browser.
-            if window._browser_fallback and winsys.window_engine() != "webview2":
+            # so banners still work when the main window fell back specifically due to missing WebView2
+            # (never when stzb-window.exe itself failed to launch or files are missing).
+            if window._browser_fallback and not (
+                window._browser_fallback_no_wv2 and winsys.window_engine() == "webview2"
+            ):
                 return None
             extra = SAFE_WINDOW_ARGS if window._safe_window else ()
         return winsys.open_banner(

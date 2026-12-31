@@ -1,4 +1,4 @@
-//go:build windows
+//go:build windows && amd64
 
 package main
 
@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +28,7 @@ func (g guid) equals(other *guid) bool {
 	return other != nil && g.Data1 == other.Data1 && g.Data2 == other.Data2 && g.Data3 == other.Data3 && g.Data4 == other.Data4
 }
 
+// Official Microsoft.Web.WebView2 1.0.2903.40 WebView2.h GUIDs.
 var (
 	iidIUnknown                         = guid{0x00000000, 0x0000, 0x0000, [8]byte{0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}}
 	iidICoreWebView2Environment         = guid{0xb96d755e, 0x0319, 0x4e92, [8]byte{0xa2, 0x96, 0x23, 0x43, 0x6f, 0x46, 0xa1, 0xfc}}
@@ -36,7 +36,16 @@ var (
 	iidICoreWebView2Settings2           = guid{0xee9a0f68, 0xf46c, 0x4e32, [8]byte{0xac, 0x23, 0xef, 0x8c, 0xac, 0x22, 0x4d, 0x2a}}
 	iidICoreWebView2Settings3           = guid{0xfdb5ab74, 0xaf33, 0x4854, [8]byte{0x84, 0xf0, 0x0a, 0x63, 0x1d, 0xeb, 0x5e, 0xba}}
 	iidICoreWebView2EnvironmentOptions  = guid{0x2fde08a8, 0x1e9a, 0x4766, [8]byte{0x8c, 0x05, 0x95, 0xa9, 0xce, 0xb9, 0xd1, 0xc5}}
-	iidICoreWebView2EnvironmentOptions2 = guid{0xff85c98a, 0x1ba7, 0x4a6b, [8]byte{0x90, 0xc8, 0x2b, 0x75, 0x2c, 0x89, 0xe9, 0xe2}}
+
+	iidEnvCompletedHandler          = guid{0x4e8a3389, 0xc9d8, 0x4bd2, [8]byte{0xb6, 0xb5, 0x12, 0x4f, 0xee, 0x6c, 0xc1, 0x4d}}
+	iidCtrlCompletedHandler         = guid{0x6c4819f3, 0xc9b7, 0x4260, [8]byte{0x81, 0x27, 0xc9, 0xf5, 0xbd, 0xe7, 0xf6, 0x8c}}
+	iidNavStartingHandler           = guid{0x9adbe429, 0xf36d, 0x432b, [8]byte{0x9d, 0xdc, 0xf8, 0x88, 0x1f, 0xbd, 0x76, 0xe3}}
+	iidNavCompletedHandler          = guid{0xd33a35bf, 0x1c49, 0x4f98, [8]byte{0x93, 0xab, 0x00, 0x6e, 0x05, 0x33, 0xfe, 0x1c}}
+	iidNewWindowRequestedHandler    = guid{0xd4c185fe, 0xc81c, 0x4989, [8]byte{0x97, 0xaf, 0x2d, 0x3f, 0xa7, 0xab, 0x56, 0x51}}
+	iidPermissionRequestedHandler   = guid{0x15e1c6a3, 0xc72a, 0x4df3, [8]byte{0x91, 0xd7, 0xd0, 0x97, 0xfb, 0xec, 0x6b, 0xfd}}
+	iidProcessFailedHandler         = guid{0x79e0aea4, 0x990b, 0x42d9, [8]byte{0xaa, 0x1d, 0x0f, 0xcc, 0x2e, 0x5b, 0xc7, 0xf1}}
+	iidWebMessageReceivedHandler    = guid{0x57213f19, 0x00e6, 0x49fa, [8]byte{0x8e, 0x07, 0x89, 0x8e, 0xa0, 0x1e, 0xcb, 0xd2}}
+	iidAcceleratorKeyPressedHandler = guid{0xb29c7e28, 0xfa79, 0x41a8, [8]byte{0x8e, 0x44, 0x65, 0x81, 0x1c, 0x76, 0xdc, 0xb2}}
 )
 
 type comProc uintptr
@@ -76,7 +85,7 @@ func (e *iCoreWebView2Environment) release() {
 func (e *iCoreWebView2Environment) browserVersion() string {
 	var ptr *uint16
 	hr, _, _ := e.vtbl.GetBrowserVersionString.call(uintptr(unsafe.Pointer(e)), uintptr(unsafe.Pointer(&ptr)))
-	if hr != S_OK || ptr == nil {
+	if !hrOK(hr) || ptr == nil {
 		return ""
 	}
 	defer procCoTaskMemFree.Call(uintptr(unsafe.Pointer(ptr)))
@@ -85,7 +94,7 @@ func (e *iCoreWebView2Environment) browserVersion() string {
 
 func (e *iCoreWebView2Environment) createController(hwnd uintptr, handler *comHandler) error {
 	hr, _, _ := e.vtbl.CreateCoreWebView2Controller.call(uintptr(unsafe.Pointer(e)), hwnd, uintptr(unsafe.Pointer(handler)))
-	if hr != S_OK {
+	if !hrOK(hr) {
 		return fmt.Errorf("CreateCoreWebView2Controller hr=0x%08X", uint32(hr))
 	}
 	return nil
@@ -154,6 +163,7 @@ func (c *iCoreWebView2Controller) putVisible(v bool) {
 	c.vtbl.PutIsVisible.call(uintptr(unsafe.Pointer(c)), b)
 }
 
+// putBounds passes a 16-byte RECT by pointer per Windows x64 ABI (verified amd64-only build tag).
 func (c *iCoreWebView2Controller) putBounds(rc w32Rect) {
 	if c == nil {
 		return
@@ -183,7 +193,7 @@ func (c *iCoreWebView2Controller) addAcceleratorKeyPressed(handler *comHandler) 
 func (c *iCoreWebView2Controller) coreWebView2() (*iCoreWebView2, error) {
 	var wv *iCoreWebView2
 	hr, _, _ := c.vtbl.GetCoreWebView2.call(uintptr(unsafe.Pointer(c)), uintptr(unsafe.Pointer(&wv)))
-	if hr != S_OK || wv == nil {
+	if !hrOK(hr) || wv == nil {
 		return nil, fmt.Errorf("get_CoreWebView2 hr=0x%08X", uint32(hr))
 	}
 	return wv, nil
@@ -192,11 +202,10 @@ func (c *iCoreWebView2Controller) coreWebView2() (*iCoreWebView2, error) {
 func (c *iCoreWebView2Controller) setBackgroundColor(a, r, g, b byte) {
 	var c2 *iCoreWebView2Controller
 	hr, _, _ := c.vtbl.QueryInterface.call(uintptr(unsafe.Pointer(c)), uintptr(unsafe.Pointer(&iidICoreWebView2Controller2)), uintptr(unsafe.Pointer(&c2)))
-	if hr != S_OK || c2 == nil {
+	if !hrOK(hr) || c2 == nil {
 		return
 	}
 	defer c2.release()
-	// COREWEBVIEW2_COLOR layout: A, R, G, B (4 bytes packed in uint32 little-endian).
 	col := uint32(a) | (uint32(r) << 8) | (uint32(g) << 16) | (uint32(b) << 24)
 	c2.vtbl.PutDefaultBackgroundColor.call(uintptr(unsafe.Pointer(c2)), uintptr(col))
 }
@@ -267,12 +276,6 @@ type iCoreWebView2 struct {
 	vtbl *iCoreWebView2Vtbl
 }
 
-func (w *iCoreWebView2) addRef() {
-	if w != nil && w.vtbl != nil {
-		w.vtbl.AddRef.call(uintptr(unsafe.Pointer(w)))
-	}
-}
-
 func (w *iCoreWebView2) release() {
 	if w != nil && w.vtbl != nil {
 		w.vtbl.Release.call(uintptr(unsafe.Pointer(w)))
@@ -281,7 +284,7 @@ func (w *iCoreWebView2) release() {
 
 func (w *iCoreWebView2) navigate(target string) error {
 	hr, _, _ := w.vtbl.Navigate.call(uintptr(unsafe.Pointer(w)), uintptr(unsafe.Pointer(utf16Ptr(target))))
-	if hr != S_OK {
+	if !hrOK(hr) {
 		return fmt.Errorf("Navigate hr=0x%08X", uint32(hr))
 	}
 	return nil
@@ -289,7 +292,7 @@ func (w *iCoreWebView2) navigate(target string) error {
 
 func (w *iCoreWebView2) addScriptOnDocumentCreated(js string) error {
 	hr, _, _ := w.vtbl.AddScriptToExecuteOnDocumentCreated.call(uintptr(unsafe.Pointer(w)), uintptr(unsafe.Pointer(utf16Ptr(js))), 0)
-	if hr != S_OK {
+	if !hrOK(hr) {
 		return fmt.Errorf("AddScriptToExecuteOnDocumentCreated hr=0x%08X", uint32(hr))
 	}
 	return nil
@@ -312,7 +315,7 @@ func (w *iCoreWebView2) postWebMessageAsJSON(jsonText string) {
 func (w *iCoreWebView2) getSettings() *iCoreWebView2Settings {
 	var s *iCoreWebView2Settings
 	hr, _, _ := w.vtbl.GetSettings.call(uintptr(unsafe.Pointer(w)), uintptr(unsafe.Pointer(&s)))
-	if hr != S_OK {
+	if !hrOK(hr) {
 		return nil
 	}
 	return s
@@ -392,7 +395,7 @@ func (s *iCoreWebView2Settings) release() {
 	}
 }
 
-func (s *iCoreWebView2Settings) configure(allowContextMenu, allowDevTools, forceASCIIUA bool) {
+func (s *iCoreWebView2Settings) configure(allowContextMenu, allowDevTools, forceASCIIUA, enableWebMessage bool) {
 	if s == nil {
 		return
 	}
@@ -403,7 +406,7 @@ func (s *iCoreWebView2Settings) configure(allowContextMenu, allowDevTools, force
 		return 0
 	}
 	s.vtbl.PutIsScriptEnabled.call(uintptr(unsafe.Pointer(s)), 1)
-	s.vtbl.PutIsWebMessageEnabled.call(uintptr(unsafe.Pointer(s)), 1)
+	s.vtbl.PutIsWebMessageEnabled.call(uintptr(unsafe.Pointer(s)), boolArg(enableWebMessage))
 	s.vtbl.PutAreDefaultScriptDialogsEnabled.call(uintptr(unsafe.Pointer(s)), 1)
 	s.vtbl.PutIsStatusBarEnabled.call(uintptr(unsafe.Pointer(s)), 0)
 	s.vtbl.PutAreDevToolsEnabled.call(uintptr(unsafe.Pointer(s)), boolArg(allowDevTools))
@@ -413,9 +416,9 @@ func (s *iCoreWebView2Settings) configure(allowContextMenu, allowDevTools, force
 
 	if forceASCIIUA {
 		var s2 *iCoreWebView2Settings
-		if hr, _, _ := s.vtbl.QueryInterface.call(uintptr(unsafe.Pointer(s)), uintptr(unsafe.Pointer(&iidICoreWebView2Settings2)), uintptr(unsafe.Pointer(&s2))); hr == S_OK && s2 != nil {
+		if hr, _, _ := s.vtbl.QueryInterface.call(uintptr(unsafe.Pointer(s)), uintptr(unsafe.Pointer(&iidICoreWebView2Settings2)), uintptr(unsafe.Pointer(&s2))); hrOK(hr) && s2 != nil {
 			var uaPtr *uint16
-			if hr2, _, _ := s2.vtbl.GetUserAgent.call(uintptr(unsafe.Pointer(s2)), uintptr(unsafe.Pointer(&uaPtr))); hr2 == S_OK && uaPtr != nil {
+			if hr2, _, _ := s2.vtbl.GetUserAgent.call(uintptr(unsafe.Pointer(s2)), uintptr(unsafe.Pointer(&uaPtr))); hrOK(hr2) && uaPtr != nil {
 				ua := utf16PtrToString(uaPtr)
 				procCoTaskMemFree.Call(uintptr(unsafe.Pointer(uaPtr)))
 				asciiUA := SanitizeASCIIUA(ua)
@@ -426,12 +429,12 @@ func (s *iCoreWebView2Settings) configure(allowContextMenu, allowDevTools, force
 			s2.release()
 		}
 	}
-	if !allowDevTools {
-		var s3 *iCoreWebView2Settings
-		if hr, _, _ := s.vtbl.QueryInterface.call(uintptr(unsafe.Pointer(s)), uintptr(unsafe.Pointer(&iidICoreWebView2Settings3)), uintptr(unsafe.Pointer(&s3))); hr == S_OK && s3 != nil {
-			// Keep accelerator keys enabled on controller so our handler can intercept F11 / block F12 cleanly.
-			s3.release()
-		}
+	// Disable Edge native browser shortcuts (Ctrl+P, Ctrl+S, Ctrl+F, F5, Alt+Left);
+	// standard text editing (Ctrl+C/V/X/A) and AcceleratorKeyPressed (F11) continue to work.
+	var s3 *iCoreWebView2Settings
+	if hr, _, _ := s.vtbl.QueryInterface.call(uintptr(unsafe.Pointer(s)), uintptr(unsafe.Pointer(&iidICoreWebView2Settings3)), uintptr(unsafe.Pointer(&s3))); hrOK(hr) && s3 != nil {
+		s3.vtbl.PutAreBrowserAcceleratorKeysEnabled.call(uintptr(unsafe.Pointer(s3)), 0)
+		s3.release()
 	}
 }
 
@@ -452,7 +455,7 @@ type navStartingArgs struct{ vtbl *navStartingArgsVtbl }
 
 func (a *navStartingArgs) uri() string {
 	var p *uint16
-	if hr, _, _ := a.vtbl.GetUri.call(uintptr(unsafe.Pointer(a)), uintptr(unsafe.Pointer(&p))); hr == S_OK && p != nil {
+	if hr, _, _ := a.vtbl.GetUri.call(uintptr(unsafe.Pointer(a)), uintptr(unsafe.Pointer(&p))); hrOK(hr) && p != nil {
 		defer procCoTaskMemFree.Call(uintptr(unsafe.Pointer(p)))
 		return utf16PtrToString(p)
 	}
@@ -500,7 +503,7 @@ type newWindowArgs struct{ vtbl *newWindowArgsVtbl }
 
 func (a *newWindowArgs) uri() string {
 	var p *uint16
-	if hr, _, _ := a.vtbl.GetUri.call(uintptr(unsafe.Pointer(a)), uintptr(unsafe.Pointer(&p))); hr == S_OK && p != nil {
+	if hr, _, _ := a.vtbl.GetUri.call(uintptr(unsafe.Pointer(a)), uintptr(unsafe.Pointer(&p))); hrOK(hr) && p != nil {
 		defer procCoTaskMemFree.Call(uintptr(unsafe.Pointer(p)))
 		return utf16PtrToString(p)
 	}
@@ -526,12 +529,6 @@ type permissionArgsVtbl struct {
 }
 
 type permissionArgs struct{ vtbl *permissionArgsVtbl }
-
-func (a *permissionArgs) kind() uint32 {
-	var k uint32
-	a.vtbl.GetPermissionKind.call(uintptr(unsafe.Pointer(a)), uintptr(unsafe.Pointer(&k)))
-	return k
-}
 
 func (a *permissionArgs) putState(state uint32) {
 	a.vtbl.PutState.call(uintptr(unsafe.Pointer(a)), uintptr(state))
@@ -561,7 +558,7 @@ type webMessageArgs struct{ vtbl *webMessageArgsVtbl }
 
 func (a *webMessageArgs) source() string {
 	var p *uint16
-	if hr, _, _ := a.vtbl.GetSource.call(uintptr(unsafe.Pointer(a)), uintptr(unsafe.Pointer(&p))); hr == S_OK && p != nil {
+	if hr, _, _ := a.vtbl.GetSource.call(uintptr(unsafe.Pointer(a)), uintptr(unsafe.Pointer(&p))); hrOK(hr) && p != nil {
 		defer procCoTaskMemFree.Call(uintptr(unsafe.Pointer(p)))
 		return utf16PtrToString(p)
 	}
@@ -570,7 +567,7 @@ func (a *webMessageArgs) source() string {
 
 func (a *webMessageArgs) json() string {
 	var p *uint16
-	if hr, _, _ := a.vtbl.GetWebMessageAsJson.call(uintptr(unsafe.Pointer(a)), uintptr(unsafe.Pointer(&p))); hr == S_OK && p != nil {
+	if hr, _, _ := a.vtbl.GetWebMessageAsJson.call(uintptr(unsafe.Pointer(a)), uintptr(unsafe.Pointer(&p))); hrOK(hr) && p != nil {
 		defer procCoTaskMemFree.Call(uintptr(unsafe.Pointer(p)))
 		return utf16PtrToString(p)
 	}
@@ -603,7 +600,7 @@ func (a *accelKeyArgs) putHandled(handled bool) {
 	a.vtbl.PutHandled.call(uintptr(unsafe.Pointer(a)), v)
 }
 
-// --- Generic COM event/completion handler (fixed callback table, zero callback leak) ---
+// --- Scoped COM event/completion handler with strict IID matching & leak-free disposal ---
 
 type comHandlerVtbl struct {
 	iUnknownVtbl
@@ -611,8 +608,9 @@ type comHandlerVtbl struct {
 }
 
 type comHandler struct {
-	vtbl *comHandlerVtbl
-	id   uintptr
+	vtbl        *comHandlerVtbl
+	id          uintptr
+	expectedIID guid
 }
 
 var (
@@ -630,23 +628,39 @@ var (
 	}
 )
 
-func newCOMHandler(fn func(arg1, arg2 uintptr) uintptr) *comHandler {
+func newCOMHandler(expectedIID guid, fn func(arg1, arg2 uintptr) uintptr) *comHandler {
 	handlerMu.Lock()
 	id := handlerNextID
 	handlerNextID++
-	h := &comHandler{vtbl: &sharedHandlerVtbl, id: id}
+	h := &comHandler{vtbl: &sharedHandlerVtbl, id: id, expectedIID: expectedIID}
 	handlerFuncs[id] = fn
 	handlerObjects[id] = h
 	handlerMu.Unlock()
 	return h
 }
 
+func (h *comHandler) free() {
+	if h == nil {
+		return
+	}
+	handlerMu.Lock()
+	delete(handlerFuncs, h.id)
+	delete(handlerObjects, h.id)
+	handlerMu.Unlock()
+}
+
 func comHandlerQI(this, riid, ppv uintptr) uintptr {
 	if ppv == 0 {
 		return 0x80004003 // E_POINTER
 	}
-	*(*uintptr)(unsafe.Pointer(ppv)) = this
-	return S_OK
+	h := (*comHandler)(unsafe.Pointer(this))
+	req := (*guid)(unsafe.Pointer(riid))
+	if iidIUnknown.equals(req) || h.expectedIID.equals(req) {
+		*(*uintptr)(unsafe.Pointer(ppv)) = this
+		return S_OK
+	}
+	*(*uintptr)(unsafe.Pointer(ppv)) = 0
+	return E_NOINTERFACE
 }
 
 func comHandlerAddRef(this uintptr) uintptr  { return 1 }
@@ -678,16 +692,16 @@ type envOptionsVtbl struct {
 }
 
 type envOptionsCOM struct {
-	vtbl            *envOptionsVtbl
-	additionalArgs  string
-	language        string
-	targetVersion   string
-	allowSSO        bool
+	vtbl           *envOptionsVtbl
+	additionalArgs string
+	language       string
+	targetVersion  string
+	allowSSO       bool
 }
 
 var (
-	envOptMu   sync.Mutex
-	envOptKeep []*envOptionsCOM
+	envOptMu             sync.Mutex
+	activeEnvOpt         *envOptionsCOM
 	sharedEnvOptionsVtbl = envOptionsVtbl{
 		iUnknownVtbl: iUnknownVtbl{
 			QueryInterface: comProc(syscall.NewCallback(envOptQI)),
@@ -714,7 +728,7 @@ func newEnvOptions(additionalArgs, lang string) *envOptionsCOM {
 		allowSSO:       false,
 	}
 	envOptMu.Lock()
-	envOptKeep = append(envOptKeep, opt)
+	activeEnvOpt = opt
 	envOptMu.Unlock()
 	return opt
 }
@@ -772,7 +786,7 @@ func envOptGetSSO(this uintptr, out *int32) uintptr {
 	return S_OK
 }
 
-// --- Dual-mode WebView2 Runtime discovery & environment creation ---
+// --- Dual-mode WebView2 Runtime discovery & cached DLL loader ---
 
 type webView2RuntimeInfo struct {
 	Found   bool
@@ -790,6 +804,25 @@ var wv2Channels = []struct {
 	{"beta", "{2CD8A007-E189-409D-A2C8-9AF4EF3C72AA}"},
 	{"dev", "{0D50BFEC-CD6A-4F9A-964C-C7416E3ACB10}"},
 	{"canary", "{65C35B14-6C1D-4122-AC46-7148CC9D6497}"},
+}
+
+var (
+	wv2DLLMu    sync.Mutex
+	wv2DLLCache = map[string]*syscall.DLL{}
+)
+
+func loadCachedDLL(dllPath string) (*syscall.DLL, error) {
+	wv2DLLMu.Lock()
+	defer wv2DLLMu.Unlock()
+	if d, ok := wv2DLLCache[dllPath]; ok {
+		return d, nil
+	}
+	d, err := syscall.LoadDLL(dllPath)
+	if err != nil {
+		return nil, err
+	}
+	wv2DLLCache[dllPath] = d
+	return d, nil
 }
 
 func compareDottedVersion(a, b string) int {
@@ -817,37 +850,68 @@ func compareDottedVersion(a, b string) int {
 	return 0
 }
 
-func detectWebView2Runtime() webView2RuntimeInfo {
-	arch := "x64"
-	switch runtime.GOARCH {
-	case "arm64":
-		arch = "arm64"
-	case "386":
-		arch = "x86"
+func findEmbeddedDLLFromClients(root uintptr, chName, chGUID string) (webView2RuntimeInfo, bool) {
+	subKey := `Software\Microsoft\EdgeUpdate\Clients\` + chGUID
+	pv, ok := regReadString(root, subKey, "pv", true)
+	if !ok || pv == "" || pv == "0.0.0.0" || compareDottedVersion(pv, "86.0.616.0") < 0 {
+		return webView2RuntimeInfo{}, false
 	}
+	var baseDirs []string
+	if loc, ok := regReadString(root, subKey, "location", true); ok && loc != "" {
+		baseDirs = append(baseDirs, loc)
+	}
+	if root == HKEY_LOCAL_MACHINE {
+		if pf86 := os.Getenv("ProgramFiles(x86)"); pf86 != "" {
+			baseDirs = append(baseDirs, filepath.Join(pf86, "Microsoft", "EdgeWebView", "Application"))
+		}
+		if pf := os.Getenv("ProgramFiles"); pf != "" {
+			baseDirs = append(baseDirs, filepath.Join(pf, "Microsoft", "EdgeWebView", "Application"))
+		}
+	} else {
+		if local := os.Getenv("LOCALAPPDATA"); local != "" {
+			baseDirs = append(baseDirs, filepath.Join(local, "Microsoft", "EdgeWebView", "Application"))
+		}
+	}
+	for _, base := range baseDirs {
+		dllPath := filepath.Join(base, pv, "EBWebView", "x64", "EmbeddedBrowserWebView.dll")
+		if st, err := os.Stat(dllPath); err == nil && !st.IsDir() {
+			return webView2RuntimeInfo{
+				Found:   true,
+				Source:  "embedded-dll",
+				Channel: chName,
+				Version: pv,
+				DLLPath: dllPath,
+			}, true
+		}
+	}
+	return webView2RuntimeInfo{}, false
+}
 
-	// First inspect installed WebView2 Runtime in registry (both HKLM and HKCU, 32-bit view).
+func detectWebView2Runtime() webView2RuntimeInfo {
 	var detected webView2RuntimeInfo
 	for _, ch := range wv2Channels {
 		subKey := `Software\Microsoft\EdgeUpdate\ClientState\` + ch.guid
 		for _, root := range []uintptr{HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER} {
 			ebDir, ok := regReadString(root, subKey, "EBWebView", true)
-			if !ok || ebDir == "" {
-				continue
-			}
-			ver := filepath.Base(ebDir)
-			if compareDottedVersion(ver, "86.0.616.0") < 0 {
-				continue
-			}
-			dllPath := filepath.Join(ebDir, "EBWebView", arch, "EmbeddedBrowserWebView.dll")
-			if st, err := os.Stat(dllPath); err == nil && !st.IsDir() {
-				detected = webView2RuntimeInfo{
-					Found:   true,
-					Source:  "embedded-dll",
-					Channel: ch.name,
-					Version: ver,
-					DLLPath: dllPath,
+			if ok && ebDir != "" {
+				ver := filepath.Base(ebDir)
+				if compareDottedVersion(ver, "86.0.616.0") >= 0 {
+					dllPath := filepath.Join(ebDir, "EBWebView", "x64", "EmbeddedBrowserWebView.dll")
+					if st, err := os.Stat(dllPath); err == nil && !st.IsDir() {
+						detected = webView2RuntimeInfo{
+							Found:   true,
+							Source:  "embedded-dll",
+							Channel: ch.name,
+							Version: ver,
+							DLLPath: dllPath,
+						}
+						break
+					}
 				}
+			}
+			// Fallback to Clients\{GUID} pv + location for fresh Win11 preinstalled runtimes.
+			if info, found := findEmbeddedDLLFromClients(root, ch.name, ch.guid); found {
+				detected = info
 				break
 			}
 		}
@@ -856,7 +920,6 @@ func detectWebView2Runtime() webView2RuntimeInfo {
 		}
 	}
 
-	// Check if official WebView2Loader.dll sits next to the executable.
 	if exe, err := os.Executable(); err == nil {
 		loaderPath := filepath.Join(filepath.Dir(exe), "WebView2Loader.dll")
 		if st, err := os.Stat(loaderPath); err == nil && !st.IsDir() {
@@ -865,7 +928,6 @@ func detectWebView2Runtime() webView2RuntimeInfo {
 				detected.DLLPath = loaderPath
 				return detected
 			}
-			// Even if registry check missed a non-standard install, let official loader try.
 			return webView2RuntimeInfo{
 				Found:   true,
 				Source:  "loader-dll",
@@ -893,12 +955,14 @@ func createWebView2Environment(userDataDir, additionalArgs string, diag *DiagLog
 		_ = os.MkdirAll(userDataDir, 0o755)
 	}
 	opts := newEnvOptions(additionalArgs, "zh-CN")
-	handler := newCOMHandler(func(hr, envPtr uintptr) uintptr {
+	var handler *comHandler
+	handler = newCOMHandler(iidEnvCompletedHandler, func(hr, envPtr uintptr) uintptr {
+		defer handler.free()
 		var env *iCoreWebView2Environment
-		if hr == S_OK && envPtr != 0 {
+		if hrOK(hr) && envPtr != 0 {
 			raw := (*iCoreWebView2Environment)(unsafe.Pointer(envPtr))
 			var qiEnv *iCoreWebView2Environment
-			if qiHR, _, _ := raw.vtbl.QueryInterface.call(envPtr, uintptr(unsafe.Pointer(&iidICoreWebView2Environment)), uintptr(unsafe.Pointer(&qiEnv))); qiHR == S_OK && qiEnv != nil {
+			if qiHR, _, _ := raw.vtbl.QueryInterface.call(envPtr, uintptr(unsafe.Pointer(&iidICoreWebView2Environment)), uintptr(unsafe.Pointer(&qiEnv))); hrOK(qiHR) && qiEnv != nil {
 				env = qiEnv
 			} else {
 				raw.vtbl.AddRef.call(envPtr)
@@ -909,24 +973,27 @@ func createWebView2Environment(userDataDir, additionalArgs string, diag *DiagLog
 		return S_OK
 	})
 
-	dll, err := syscall.LoadDLL(info.DLLPath)
+	dll, err := loadCachedDLL(info.DLLPath)
 	if err != nil {
+		handler.free()
 		return info, fmt.Errorf("load %s failed: %w", info.Source, err)
 	}
 
 	if info.Source == "loader-dll" {
 		proc, err := dll.FindProc("CreateCoreWebView2EnvironmentWithOptions")
 		if err != nil {
+			handler.free()
 			return info, fmt.Errorf("CreateCoreWebView2EnvironmentWithOptions missing: %w", err)
 		}
 		hr, _, _ := proc.Call(
-			0, // browserExecutableFolder = NULL (use installed Evergreen runtime)
+			0,
 			uintptr(unsafe.Pointer(utf16Ptr(userDataDir))),
 			uintptr(unsafe.Pointer(opts)),
 			uintptr(unsafe.Pointer(handler)),
 		)
-		if hr != S_OK {
-			if uint32(hr) == 0x80070002 { // HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)
+		if !hrOK(hr) {
+			handler.free()
+			if uint32(hr) == 0x80070002 {
 				return info, errWebView2Missing
 			}
 			return info, fmt.Errorf("CreateCoreWebView2EnvironmentWithOptions hr=0x%08X", uint32(hr))
@@ -934,14 +1001,14 @@ func createWebView2Environment(userDataDir, additionalArgs string, diag *DiagLog
 		return info, nil
 	}
 
-	// Pure-Go embedded-dll entrypoint (identical to wailsapp/go-webview2 webviewloader).
 	proc, err := dll.FindProc("CreateWebViewEnvironmentWithOptionsInternal")
 	if err != nil {
+		handler.free()
 		return info, fmt.Errorf("CreateWebViewEnvironmentWithOptionsInternal missing: %w", err)
 	}
 	const (
-		checkRunning       = 1
-		runtimeInstalled   = 0
+		checkRunning     = 1
+		runtimeInstalled = 0
 	)
 	hr, _, _ := proc.Call(
 		checkRunning,
@@ -950,7 +1017,8 @@ func createWebView2Environment(userDataDir, additionalArgs string, diag *DiagLog
 		uintptr(unsafe.Pointer(opts)),
 		uintptr(unsafe.Pointer(handler)),
 	)
-	if hr != S_OK {
+	if !hrOK(hr) {
+		handler.free()
 		return info, fmt.Errorf("CreateWebViewEnvironmentWithOptionsInternal hr=0x%08X", uint32(hr))
 	}
 	return info, nil

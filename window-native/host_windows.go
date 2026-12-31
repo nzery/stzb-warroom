@@ -35,30 +35,32 @@ type secondInstancePayload struct {
 }
 
 type webWindow struct {
-	kind           string // "main" | "mini" | "tool"
-	hwnd           uintptr
-	controller     *iCoreWebView2Controller
-	webview        *iCoreWebView2
-	allowedOrigin  string
-	pendingURL     string
-	ready          bool
-	navReady       bool
-	shown          bool
-	allowExternal  bool
-	isTool         bool
-	dpi            int
-	minWidthDIP    int
-	minHeightDIP   int
-	aspectRatio    float64
-	borderless     bool
-	borderlessFS   bool
-	savedBounds    *Rect
-	onClose        func()
-	onMessage      func(src, jsonText string)
-	onNavResult    func(ok bool, errStatus uint32)
-	onProcessFail  func(kind uint32)
-	onToolKey      func(vk uint32) bool
-	onBoundsChange func()
+	kind              string // "main" | "mini" | "tool"
+	hwnd              uintptr
+	controller        *iCoreWebView2Controller
+	webview           *iCoreWebView2
+	handlers          []*comHandler
+	allowedOrigin     string
+	pendingURL        string
+	ready             bool
+	navReady          bool
+	shown             bool
+	allowExternal     bool
+	isTool            bool
+	dpi               int
+	minWidthDIP       int
+	minHeightDIP      int
+	aspectRatio       float64
+	borderless        bool
+	borderlessFS      bool
+	suppressDPIChange bool
+	savedBounds       *Rect // physical px while toggling fullscreen
+	onClose           func()
+	onMessage         func(src, jsonText string)
+	onNavResult       func(ok bool, errStatus uint32)
+	onProcessFail     func(kind uint32)
+	onToolKey         func(vk uint32) bool
+	onBoundsChange    func()
 }
 
 func (w *webWindow) isAlive() bool {
@@ -81,10 +83,7 @@ func (w *webWindow) resizeWebView() {
 func (w *webWindow) navigate(target string) {
 	w.pendingURL = target
 	if w.webview != nil {
-		if err := w.webview.navigate(target); err != nil {
-			// Logged by caller if needed.
-			_ = err
-		}
+		_ = w.webview.navigate(target)
 	}
 }
 
@@ -97,6 +96,11 @@ func (w *webWindow) postEvent(event string, data any) {
 		return
 	}
 	w.webview.postWebMessageAsJSON(string(payload))
+}
+
+func (w *webWindow) trackHandler(h *comHandler) *comHandler {
+	w.handlers = append(w.handlers, h)
+	return h
 }
 
 func (w *webWindow) disposeWebView() {
@@ -112,6 +116,10 @@ func (w *webWindow) disposeWebView() {
 		w.webview.release()
 		w.webview = nil
 	}
+	for _, h := range w.handlers {
+		h.free()
+	}
+	w.handlers = nil
 }
 
 type AppHost struct {
@@ -122,11 +130,11 @@ type AppHost struct {
 	ipcHwnd   uintptr
 	mutexH    uintptr
 
-	env       *iCoreWebView2Environment
-	envInit   bool
-	envReady  bool
-	envQueue  []func()
-	wv2Info   webView2RuntimeInfo
+	env      *iCoreWebView2Environment
+	envInit  bool
+	envReady bool
+	envQueue []func()
+	wv2Info  webView2RuntimeInfo
 
 	mainWin *webWindow
 	miniWin *webWindow
@@ -212,7 +220,6 @@ func (a *AppHost) acquireSingleInstance() bool {
 		return true
 	}
 	if errno, ok := err.(syscall.Errno); ok && errno == ERROR_ALREADY_EXISTS {
-		// Hand off our URL / banner flag to the already-running instance.
 		title := a.ipcWindowTitle()
 		var target uintptr
 		for i := 0; i < 20; i++ {
@@ -243,8 +250,7 @@ func (a *AppHost) acquireSingleInstance() bool {
 func (a *AppHost) registerWindowClasses() error {
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	cursor, _, _ := procLoadCursorW.Call(0, IDC_ARROW)
-	// Match app theme background so even a 1-frame resize never flashes black/white.
-	mainColorRef := uintptr(0x00FAF6F4) // light #F4F6FA (COLORREF is 0x00BBGGRR)
+	mainColorRef := uintptr(0x00FAF6F4) // light #F4F6FA
 	if isSystemDarkMode() {
 		mainColorRef = uintptr(0x00120E0B) // dark #0B0E12
 	}
@@ -307,6 +313,21 @@ func (a *AppHost) createIPCWindow() error {
 	return nil
 }
 
+func (a *AppHost) hasLiveWebWindow() bool {
+	return (a.mainWin != nil && a.mainWin.isAlive()) ||
+		(a.miniWin != nil && a.miniWin.isAlive()) ||
+		(a.toolWin != nil && a.toolWin.isAlive())
+}
+
+func (a *AppHost) cleanupFailedWindow(w *webWindow, exitCode int) {
+	if w != nil && w.isAlive() {
+		procDestroyWindow.Call(w.hwnd)
+	}
+	if !a.banner.isActive() && !a.hasLiveWebWindow() {
+		os.Exit(exitCode)
+	}
+}
+
 func (a *AppHost) ensureEnv(readyFn func()) {
 	if a.envReady && a.env != nil {
 		readyFn()
@@ -323,18 +344,35 @@ func (a *AppHost) ensureEnv(readyFn func()) {
 			userDir = filepath.Join(base, "stzb-warroom", "window")
 		}
 	}
-	// Separate WebView2 userData subdir to avoid colliding with legacy Electron Cache files.
 	wv2Dir := filepath.Join(userDir, "wv2")
 	addArgs := a.cfg.AdditionalBrowserArguments()
 	a.diag.Trace("wv2-env-create safe=%v args=%q dir=%s", a.cfg.SafeMode, addArgs, wv2Dir)
 	started := time.Now()
 	info, err := createWebView2Environment(wv2Dir, addArgs, a.diag, func(hr uintptr, env *iCoreWebView2Environment) {
 		a.postUI(func() {
-			if hr != S_OK || env == nil {
+			if !hrOK(hr) || env == nil {
 				a.diag.Error("wv2-env-failed hr=0x%08X elapsed=%dms", uint32(hr), time.Since(started).Milliseconds())
-				if a.mainWin != nil && !a.mainWin.navReady && !a.banner.isActive() && a.miniWin == nil {
-					os.Exit(exitCodeLoadFail)
+				a.envInit = false
+				a.envReady = false
+				a.envQueue = nil
+				// Destroy any unshown pending windows so future opens are never permanently locked out.
+				if a.mainWin != nil && !a.mainWin.navReady {
+					a.cleanupFailedWindow(a.mainWin, exitCodeLoadFail)
 				}
+				if a.miniWin != nil && !a.miniWin.navReady {
+					a.cleanupFailedWindow(a.miniWin, exitCodeLoadFail)
+				}
+				if a.toolWin != nil && !a.toolWin.navReady {
+					a.cleanupFailedWindow(a.toolWin, exitCodeLoadFail)
+				}
+				return
+			}
+			// If all web windows closed while environment was initializing, release immediately to save RAM.
+			if !a.hasLiveWebWindow() {
+				env.release()
+				a.envInit = false
+				a.envReady = false
+				a.envQueue = nil
 				return
 			}
 			a.env = env
@@ -351,12 +389,26 @@ func (a *AppHost) ensureEnv(readyFn func()) {
 	a.wv2Info = info
 	if err != nil {
 		a.envInit = false
+		a.envQueue = nil
+		code := exitCodeLoadFail
 		if errors.Is(err, errWebView2Missing) {
 			a.diag.Error("webview2-runtime-missing")
-			os.Exit(exitCodeNoWebView2)
+			code = exitCodeNoWebView2
+		} else {
+			a.diag.Error("wv2-env-error: %v", err)
 		}
-		a.diag.Error("wv2-env-error: %v", err)
-		os.Exit(exitCodeLoadFail)
+		// Never kill an active banner-only process when a banner click fails to open WebView2;
+		// destroy unshown pending windows and fall back gracefully.
+		if a.banner.isActive() {
+			if a.mainWin != nil && !a.mainWin.navReady {
+				procDestroyWindow.Call(a.mainWin.hwnd)
+			}
+			if errors.Is(err, errWebView2Missing) && a.cfg.PageURL != "" {
+				openExternalURL(BuildHashURL(a.cfg.PageURL, "notices"))
+			}
+			return
+		}
+		os.Exit(code)
 	}
 }
 
@@ -366,11 +418,12 @@ func (a *AppHost) attachWebView(w *webWindow, bgDark bool) {
 			return
 		}
 		started := time.Now()
-		handler := newCOMHandler(func(hr, ctrlPtr uintptr) uintptr {
+		var ctrlHandler *comHandler
+		ctrlHandler = newCOMHandler(iidCtrlCompletedHandler, func(hr, ctrlPtr uintptr) uintptr {
+			defer ctrlHandler.free()
 			var ctrl *iCoreWebView2Controller
-			if hr == S_OK && ctrlPtr != 0 {
+			if hrOK(hr) && ctrlPtr != 0 {
 				ctrl = (*iCoreWebView2Controller)(unsafe.Pointer(ctrlPtr))
-				// Must AddRef synchronously inside Invoke before WebView2 releases its callback ref.
 				ctrl.addRef()
 			}
 			a.postUI(func() {
@@ -381,10 +434,10 @@ func (a *AppHost) attachWebView(w *webWindow, bgDark bool) {
 					}
 					return
 				}
-				if hr != S_OK || ctrl == nil {
+				if !hrOK(hr) || ctrl == nil {
 					a.diag.Error("wv2-ctrl-failed kind=%s hr=0x%08X", w.kind, uint32(hr))
-					if w.kind == "main" && !w.navReady && !a.banner.isActive() && a.miniWin == nil {
-						os.Exit(exitCodeLoadFail)
+					if !w.navReady {
+						a.cleanupFailedWindow(w, exitCodeLoadFail)
 					}
 					return
 				}
@@ -393,8 +446,8 @@ func (a *AppHost) attachWebView(w *webWindow, bgDark bool) {
 					a.diag.Error("wv2-core-failed kind=%s err=%v", w.kind, err)
 					ctrl.close()
 					ctrl.release()
-					if w.kind == "main" && !w.navReady && !a.banner.isActive() && a.miniWin == nil {
-						os.Exit(exitCodeLoadFail)
+					if !w.navReady {
+						a.cleanupFailedWindow(w, exitCodeLoadFail)
 					}
 					return
 				}
@@ -409,23 +462,21 @@ func (a *AppHost) attachWebView(w *webWindow, bgDark bool) {
 				} else {
 					ctrl.setBackgroundColor(255, 244, 246, 250)
 				}
+				enableWebMsg := w.kind == "main" || w.kind == "tool"
 				if s := wv.getSettings(); s != nil {
-					// Keep context menu on main window (for right-click paste on token input), disable on tool canvas.
-					s.configure(!w.isTool, false, w.isTool)
+					s.configure(!w.isTool, false, w.isTool, enableWebMsg)
 					s.release()
 				}
 				w.resizeWebView()
 				ctrl.putVisible(true)
 
-				// Inject warroomWindow / warroomBridge at document creation.
-				if w.kind == "main" || w.kind == "tool" {
-					if err := wv.addScriptOnDocumentCreated(BridgeJS()); err != nil {
+				if enableWebMsg {
+					if err := wv.addScriptOnDocumentCreated(BridgeJS(w.allowedOrigin)); err != nil {
 						a.diag.Error("wv2-bridge-inject kind=%s err=%v", w.kind, err)
 					}
 				}
 
-				// NavigationStarting: keep window within allowed origin; open external links in default browser.
-				wv.addNavigationStarting(newCOMHandler(func(_sender, argsPtr uintptr) uintptr {
+				wv.addNavigationStarting(w.trackHandler(newCOMHandler(iidNavStartingHandler, func(_sender, argsPtr uintptr) uintptr {
 					args := (*navStartingArgs)(unsafe.Pointer(argsPtr))
 					target := args.uri()
 					if target == "" || strings.HasPrefix(target, "about:") {
@@ -438,10 +489,9 @@ func (a *AppHost) attachWebView(w *webWindow, bgDark bool) {
 						}
 					}
 					return S_OK
-				}))
+				})))
 
-				// NewWindowRequested: never allow stray popup windows.
-				wv.addNewWindowRequested(newCOMHandler(func(_sender, argsPtr uintptr) uintptr {
+				wv.addNewWindowRequested(w.trackHandler(newCOMHandler(iidNewWindowRequestedHandler, func(_sender, argsPtr uintptr) uintptr {
 					args := (*newWindowArgs)(unsafe.Pointer(argsPtr))
 					target := args.uri()
 					args.putHandled(true)
@@ -449,22 +499,16 @@ func (a *AppHost) attachWebView(w *webWindow, bgDark bool) {
 						openExternalURL(target)
 					}
 					return S_OK
-				}))
+				})))
 
-				// PermissionRequested: deny camera/mic/geo/etc; allow only clipboard read/write if asked.
-				wv.addPermissionRequested(newCOMHandler(func(_sender, argsPtr uintptr) uintptr {
+				// Deny all browser permission prompts (matches Electron only allowing sanitized clipboard write).
+				wv.addPermissionRequested(w.trackHandler(newCOMHandler(iidPermissionRequestedHandler, func(_sender, argsPtr uintptr) uintptr {
 					args := (*permissionArgs)(unsafe.Pointer(argsPtr))
-					// 6 = COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ; state 1 = Allow, 2 = Deny
-					if args.kind() == 6 {
-						args.putState(1)
-					} else {
-						args.putState(2)
-					}
+					args.putState(2) // COREWEBVIEW2_PERMISSION_STATE_DENY
 					return S_OK
-				}))
+				})))
 
-				// NavigationCompleted: diagnostic trace & reveal window.
-				wv.addNavigationCompleted(newCOMHandler(func(_sender, argsPtr uintptr) uintptr {
+				wv.addNavigationCompleted(w.trackHandler(newCOMHandler(iidNavCompletedHandler, func(_sender, argsPtr uintptr) uintptr {
 					args := (*navCompletedArgs)(unsafe.Pointer(argsPtr))
 					ok, errStatus := args.result()
 					a.diag.Trace("nav-done kind=%s ok=%v status=%d elapsed=%dms", w.kind, ok, errStatus, time.Since(started).Milliseconds())
@@ -472,10 +516,9 @@ func (a *AppHost) attachWebView(w *webWindow, bgDark bool) {
 						w.onNavResult(ok, errStatus)
 					}
 					return S_OK
-				}))
+				})))
 
-				// ProcessFailed: log & exit cleanly on fatal renderer crash before first paint.
-				wv.addProcessFailed(newCOMHandler(func(_sender, argsPtr uintptr) uintptr {
+				wv.addProcessFailed(w.trackHandler(newCOMHandler(iidProcessFailedHandler, func(_sender, argsPtr uintptr) uintptr {
 					args := (*processFailedArgs)(unsafe.Pointer(argsPtr))
 					kind := args.kind()
 					a.diag.Error("render-process-gone kind=%s failKind=%d", w.kind, kind)
@@ -483,30 +526,27 @@ func (a *AppHost) attachWebView(w *webWindow, bgDark bool) {
 						w.onProcessFail(kind)
 					}
 					return S_OK
-				}))
+				})))
 
-				// WebMessageReceived: bridge calls from JS.
 				if w.onMessage != nil {
-					wv.addWebMessageReceived(newCOMHandler(func(_sender, argsPtr uintptr) uintptr {
+					wv.addWebMessageReceived(w.trackHandler(newCOMHandler(iidWebMessageReceivedHandler, func(_sender, argsPtr uintptr) uintptr {
 						args := (*webMessageArgs)(unsafe.Pointer(argsPtr))
 						w.onMessage(args.source(), args.json())
 						return S_OK
-					}))
+					})))
 				}
 
-				// AcceleratorKeyPressed: tool window intercepts F11/F12/DevTools shortcuts.
 				if w.onToolKey != nil {
-					ctrl.addAcceleratorKeyPressed(newCOMHandler(func(_sender, argsPtr uintptr) uintptr {
+					ctrl.addAcceleratorKeyPressed(w.trackHandler(newCOMHandler(iidAcceleratorKeyPressedHandler, func(_sender, argsPtr uintptr) uintptr {
 						args := (*accelKeyArgs)(unsafe.Pointer(argsPtr))
 						keyKind, vk := args.info()
-						// 0 = KeyDown, 2 = SystemKeyDown
 						if keyKind == 0 || keyKind == 2 {
 							if w.onToolKey(vk) {
 								args.putHandled(true)
 							}
 						}
 						return S_OK
-					}))
+					})))
 				}
 
 				a.diag.Trace("wv2-ctrl-ready kind=%s bpid=%d elapsed=%dms", w.kind, wv.browserProcessID(), time.Since(started).Milliseconds())
@@ -518,8 +558,12 @@ func (a *AppHost) attachWebView(w *webWindow, bgDark bool) {
 			})
 			return S_OK
 		})
-		if err := a.env.createController(w.hwnd, handler); err != nil {
+		if err := a.env.createController(w.hwnd, ctrlHandler); err != nil {
+			ctrlHandler.free()
 			a.diag.Error("createController kind=%s err=%v", w.kind, err)
+			if !w.navReady {
+				a.cleanupFailedWindow(w, exitCodeLoadFail)
+			}
 		}
 	})
 }
@@ -534,7 +578,7 @@ func (a *AppHost) createMainWindow(hashAfterLoad string) {
 	a.diag.Trace("create-window")
 	displays := getDisplays()
 	disp := displays[0]
-	dpi := disp.DPI
+	dpi := NormalizeDPI(disp.DPI)
 	style := uint32(WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN)
 	winW, winH := adjustWindowSizeForClient(scaleDPI(1052, dpi), scaleDPI(662, dpi), style, 0, dpi)
 	if winW > disp.WorkArea.Width {
@@ -557,7 +601,10 @@ func (a *AppHost) createMainWindow(hashAfterLoad string) {
 	)
 	if hwnd == 0 {
 		a.diag.Error("CreateWindowExW main failed: %v", err)
-		os.Exit(exitCodeLoadFail)
+		if !a.banner.isActive() {
+			os.Exit(exitCodeLoadFail)
+		}
+		return
 	}
 	applyDarkTitleBar(hwnd, isSystemDarkMode())
 
@@ -589,16 +636,17 @@ func (a *AppHost) createMainWindow(hashAfterLoad string) {
 				procSetForegroundWindow.Call(w.hwnd)
 			}
 			a.sendToolWindowStatus()
-		} else if errStatus != 14 { // 14 = OperationCanceled (e.g., 303 redirect from /?k= to /)
+		} else if errStatus != 14 { // 14 = OperationCanceled (303 redirect /?k= -> /)
 			a.diag.Error("did-fail-load: status=%d", errStatus)
-			if !w.navReady && !a.banner.isActive() && a.miniWin == nil {
-				os.Exit(exitCodeLoadFail)
+			if !w.navReady {
+				a.cleanupFailedWindow(w, exitCodeLoadFail)
 			}
 		}
 	}
 	w.onProcessFail = func(kind uint32) {
-		if !w.navReady && !a.banner.isActive() && a.miniWin == nil {
-			os.Exit(exitCodeRenderGone)
+		// 0 = BROWSER_PROCESS_EXITED, 1 = RENDER_PROCESS_EXITED
+		if (kind == 0 || kind == 1) && !w.navReady {
+			a.cleanupFailedWindow(w, exitCodeRenderGone)
 		}
 	}
 	w.onMessage = func(src, raw string) {
@@ -611,9 +659,10 @@ func (a *AppHost) createMainWindow(hashAfterLoad string) {
 		a.diag.Trace("main-window-closed")
 		w.disposeWebView()
 		delete(a.winMap, w.hwnd)
-		a.mainWin = nil
-		// If banner stays alive in tray, release WebView2 environment when no web windows remain so idle RAM drops to ~8MB.
-		if a.miniWin == nil && a.env != nil {
+		if a.mainWin == w {
+			a.mainWin = nil
+		}
+		if !a.hasLiveWebWindow() && a.env != nil {
 			a.env.release()
 			a.env = nil
 			a.envReady = false
@@ -624,7 +673,6 @@ func (a *AppHost) createMainWindow(hashAfterLoad string) {
 
 	a.mainWin = w
 	a.winMap[hwnd] = w
-	// Keep window hidden until NavigationCompleted(ok=true) so no blank black frame flashes on startup.
 	a.attachWebView(w, false)
 }
 
@@ -634,7 +682,6 @@ func (a *AppHost) bringMainToFront(hash string) {
 		return
 	}
 	if !a.mainWin.navReady {
-		// Still loading initial page; wait for onNavResult to reveal without flashing a blank window.
 		return
 	}
 	hwnd := a.mainWin.hwnd
@@ -652,6 +699,14 @@ func (a *AppHost) bringMainToFront(hash string) {
 }
 
 func (a *AppHost) showMainWindowFromBanner() {
+	// If WebView2 is absent (browser fallback mode), open the browser directly instead of killing the banner process.
+	if a.mainWin == nil || !a.mainWin.isAlive() {
+		if !detectWebView2Runtime().Found {
+			a.diag.Trace("banner-open-browser-fallback")
+			openExternalURL(BuildHashURL(a.cfg.PageURL, "notices"))
+			return
+		}
+	}
 	a.bringMainToFront("notices")
 }
 
@@ -690,7 +745,7 @@ func (a *AppHost) handleMainWebMessage(raw string) {
 	}
 }
 
-// --- Mini Notices Window (Always-on-top) ---
+// --- Mini Notices Window (Always-on-top, DIP-compatible storage) ---
 
 func (a *AppHost) miniStorePath() string {
 	dir := a.cfg.ActiveProfile()
@@ -702,6 +757,9 @@ func (a *AppHost) miniStorePath() string {
 
 func (a *AppHost) openMiniWindow() {
 	if a.miniWin != nil && a.miniWin.isAlive() {
+		if !a.miniWin.shown {
+			return
+		}
 		if r, _, _ := procIsIconic.Call(a.miniWin.hwnd); r != 0 {
 			procShowWindow.Call(a.miniWin.hwnd, SW_RESTORE)
 		}
@@ -709,23 +767,32 @@ func (a *AppHost) openMiniWindow() {
 		return
 	}
 
-	displays := getDisplays()
-	disp := displays[0]
-	dpi := disp.DPI
+	physDisplays := getDisplays()
+	dipDisplays := make([]DisplayInfo, len(physDisplays))
+	for i, d := range physDisplays {
+		dipDisplays[i] = DisplayToDIP(d)
+	}
+	targetPhys := physDisplays[0]
+	dpi := NormalizeDPI(targetPhys.DPI)
 	style := uint32(WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_CLIPCHILDREN)
 	exStyle := uint32(WS_EX_TOPMOST)
 
-	clientW := scaleDPI(MiniDefaultSize.Width, dpi)
-	clientH := scaleDPI(MiniDefaultSize.Height, dpi)
-	winW, winH := adjustWindowSizeForClient(clientW, clientH, style, exStyle, dpi)
-	posX := disp.WorkArea.X + maxInt(0, (disp.WorkArea.Width-winW)/2)
-	posY := disp.WorkArea.Y + maxInt(0, (disp.WorkArea.Height-winH)/2)
+	winW, winH := adjustWindowSizeForClient(scaleDPI(MiniDefaultSize.Width, dpi), scaleDPI(MiniDefaultSize.Height, dpi), style, exStyle, dpi)
+	posX := targetPhys.WorkArea.X + maxInt(0, (targetPhys.WorkArea.Width-winW)/2)
+	posY := targetPhys.WorkArea.Y + maxInt(0, (targetPhys.WorkArea.Height-winH)/2)
 
-	if saved, ok := ReadMiniBounds(a.miniStorePath()); ok {
-		d := PickDisplayForRect(displays, saved)
-		if MiniBoundsVisible(saved, d.WorkArea) {
-			posX, posY = saved.X, saved.Y
-			winW, winH = adjustWindowSizeForClient(saved.Width, saved.Height, style, exStyle, d.DPI)
+	if savedDIP, ok := ReadMiniBounds(a.miniStorePath()); ok {
+		matchedDIP := PickDisplayForRect(dipDisplays, savedDIP)
+		if MiniBoundsVisible(savedDIP, matchedDIP.WorkArea) {
+			for i, dd := range dipDisplays {
+				if dd.ID == matchedDIP.ID {
+					targetPhys = physDisplays[i]
+					break
+				}
+			}
+			phys := DIPRectToPhys(savedDIP, targetPhys)
+			posX, posY = phys.X, phys.Y
+			winW, winH = adjustWindowSizeForClient(phys.Width, phys.Height, style, exStyle, targetPhys.DPI)
 		}
 	}
 
@@ -754,13 +821,15 @@ func (a *AppHost) openMiniWindow() {
 		minWidthDIP:   MiniMinSize.Width,
 		minHeightDIP:  MiniMinSize.Height,
 	}
-	w.onNavResult = func(ok bool, _ uint32) {
+	w.onNavResult = func(ok bool, errStatus uint32) {
 		if ok && !w.shown {
 			w.navReady = true
 			w.shown = true
 			w.resizeWebView()
 			procShowWindow.Call(w.hwnd, SW_SHOWNOACTIVATE)
 			procSetWindowPos.Call(w.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW)
+		} else if !ok && errStatus != 14 && !w.navReady {
+			procDestroyWindow.Call(w.hwnd)
 		}
 	}
 	w.onBoundsChange = func() {
@@ -771,8 +840,10 @@ func (a *AppHost) openMiniWindow() {
 		procKillTimer.Call(w.hwnd, miniSaveTimerID)
 		w.disposeWebView()
 		delete(a.winMap, w.hwnd)
-		a.miniWin = nil
-		if a.mainWin == nil && a.env != nil {
+		if a.miniWin == w {
+			a.miniWin = nil
+		}
+		if !a.hasLiveWebWindow() && a.env != nil {
 			a.env.release()
 			a.env = nil
 			a.envReady = false
@@ -784,12 +855,11 @@ func (a *AppHost) openMiniWindow() {
 	a.miniWin = w
 	a.winMap[hwnd] = w
 	procSetTimer.Call(hwnd, miniTopTimerID, 3000, 0)
-	// Keep mini window hidden until first page load completes so no blank frame flashes.
 	a.attachWebView(w, false)
 }
 
 func (a *AppHost) saveMiniBoundsNow() {
-	if a.miniWin == nil || !a.miniWin.isAlive() {
+	if a.miniWin == nil || !a.miniWin.isAlive() || !a.miniWin.shown {
 		return
 	}
 	if r, _, _ := procIsIconic.Call(a.miniWin.hwnd); r != 0 {
@@ -797,7 +867,10 @@ func (a *AppHost) saveMiniBoundsNow() {
 	}
 	wr := getWindowRect(a.miniWin.hwnd)
 	cr := getClientRect(a.miniWin.hwnd)
-	WriteMiniBounds(a.miniStorePath(), Rect{X: wr.X, Y: wr.Y, Width: cr.Width, Height: cr.Height})
+	disp := PickDisplayForRect(getDisplays(), wr)
+	// Store position + client size in logical DIP (compatible with Electron notices-window.json).
+	dip := PhysRectToDIP(Rect{X: wr.X, Y: wr.Y, Width: cr.Width, Height: cr.Height}, disp)
+	WriteMiniBounds(a.miniStorePath(), dip)
 }
 
 // --- Isolated Livestream Tool Window (parent <-> child NDJSON IPC) ---
@@ -888,6 +961,8 @@ func (a *AppHost) ensureToolProc() {
 	}
 
 	cmd := exec.Command(exe, childArgs...)
+	// Avoid Go's default NUL open for Stderr on Windows systems where Null.sys is disabled.
+	cmd.Stderr = io.Discard
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		a.toolMu.Unlock()
@@ -943,8 +1018,7 @@ func (a *AppHost) ensureToolProc() {
 
 func (a *AppHost) handleToolProcMessage(cmd *exec.Cmd, msg ToolIPCMessage) {
 	a.toolMu.Lock()
-	same := a.toolCmd == cmd
-	if !same {
+	if a.toolCmd != cmd {
 		a.toolMu.Unlock()
 		return
 	}
@@ -972,11 +1046,8 @@ func (a *AppHost) handleToolProcMessage(cmd *exec.Cmd, msg ToolIPCMessage) {
 			a.mainWin.postEvent("tool-state", msg.State)
 		}
 	case "toast":
-		t := strings.TrimSpace(msg.Msg)
+		t := TruncateRunes(strings.TrimSpace(msg.Msg), 160)
 		if a.mainWin != nil && a.mainWin.isAlive() && t != "" {
-			if len(t) > 160 {
-				t = t[:160]
-			}
 			a.mainWin.postEvent("tool-toast", t)
 		}
 	}
@@ -984,8 +1055,8 @@ func (a *AppHost) handleToolProcMessage(cmd *exec.Cmd, msg ToolIPCMessage) {
 
 func (a *AppHost) sendToToolProc(msg ToolIPCMessage) {
 	a.toolMu.Lock()
-	defer a.toolMu.Unlock()
 	if a.toolCmd == nil || a.toolStdin == nil {
+		a.toolMu.Unlock()
 		return
 	}
 	if !a.toolReady {
@@ -1001,10 +1072,13 @@ func (a *AppHost) sendToToolProc(msg ToolIPCMessage) {
 		if len(a.toolPending) < 32 {
 			a.toolPending = append(a.toolPending, msg)
 		}
+		a.toolMu.Unlock()
 		return
 	}
+	stdin := a.toolStdin
+	a.toolMu.Unlock()
 	if raw, err := json.Marshal(msg); err == nil {
-		_, _ = a.toolStdin.Write(append(raw, '\n'))
+		_, _ = stdin.Write(append(raw, '\n'))
 	}
 }
 
@@ -1037,9 +1111,7 @@ func (a *AppHost) openToolInMain(rawURL, title, key string, reload bool, layout 
 	if !ok {
 		return
 	}
-	if len(title) > 40 {
-		title = string([]rune(title)[:minInt(40, len([]rune(title)))])
-	}
+	title = TruncateRunes(strings.TrimSpace(title), 40)
 	if title == "" {
 		title = "工作台"
 	}
@@ -1100,8 +1172,10 @@ func (a *AppHost) openToolWindow(rawURL, title, key string, reload bool, layout 
 			if layoutChanged {
 				a.toolWin.postEvent("tool-cmd", map[string]any{"type": "set_layout", "layout": nextLayout})
 			}
-			procShowWindow.Call(a.toolWin.hwnd, SW_SHOW)
-			procSetForegroundWindow.Call(a.toolWin.hwnd)
+			if a.toolWin.shown {
+				procShowWindow.Call(a.toolWin.hwnd, SW_SHOW)
+				procSetForegroundWindow.Call(a.toolWin.hwnd)
+			}
 		}
 		a.sendToolWindowStatus()
 		return
@@ -1111,9 +1185,9 @@ func (a *AppHost) openToolWindow(rawURL, title, key string, reload bool, layout 
 	a.toolLayout = nextLayout
 	spec := ToolSpecs[nextLayout]
 	displays := getDisplays()
-	bounds := ResolveToolBounds(a.toolStorePath(), nextLayout, displays, nil)
+	bounds, disp := ResolveToolBounds(a.toolStorePath(), nextLayout, displays, nil)
 
-	style := uint32(WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_CLIPCHILDREN)
+	style := uint32(WS_POPUP | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN)
 	hInst, _, _ := procGetModuleHandleW.Call(0)
 	hwnd, _, err := procCreateWindowExW.Call(
 		0,
@@ -1136,18 +1210,19 @@ func (a *AppHost) openToolWindow(rawURL, title, key string, reload bool, layout 
 		allowExternal: false,
 		isTool:        true,
 		borderless:    true,
-		dpi:           getWindowDPI(hwnd),
+		dpi:           NormalizeDPI(disp.DPI),
 		minWidthDIP:   spec.MinW,
 		minHeightDIP:  spec.MinH,
 		aspectRatio:   spec.Ratio,
 	}
-	w.onNavResult = func(ok bool, _ uint32) {
+	w.onNavResult = func(ok bool, errStatus uint32) {
 		if ok {
 			w.navReady = true
 			if !w.shown {
 				w.shown = true
 				w.resizeWebView()
-				procSetWindowPos.Call(w.hwnd, 0, uintptr(bounds.X), uintptr(bounds.Y), uintptr(bounds.Width), uintptr(bounds.Height), SWP_NOZORDER|SWP_FRAMECHANGED|SWP_SHOWWINDOW)
+				// Never pass stale initial bounds here; layout/fullscreen/screen may already have changed.
+				procSetWindowPos.Call(w.hwnd, 0, 0, 0, 0, 0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_FRAMECHANGED|SWP_SHOWWINDOW)
 				procShowWindow.Call(w.hwnd, SW_SHOWNORMAL)
 				procUpdateWindow.Call(w.hwnd)
 				a.sendToolWindowStatus()
@@ -1155,6 +1230,9 @@ func (a *AppHost) openToolWindow(rawURL, title, key string, reload bool, layout 
 			if w.borderlessFS {
 				w.postEvent("tool-cmd", map[string]any{"type": "set_fs", "fullscreen": true})
 			}
+		} else if errStatus != 14 && !w.navReady {
+			a.diag.Error("tool did-fail-load: status=%d", errStatus)
+			procDestroyWindow.Call(w.hwnd)
 		}
 	}
 	w.onToolKey = func(vk uint32) bool {
@@ -1177,7 +1255,7 @@ func (a *AppHost) openToolWindow(rawURL, title, key string, reload bool, layout 
 		return false
 	}
 	w.onMessage = func(src, raw string) {
-		if !SameOrigin(src, toolOrigin) {
+		if _, valid := ValidateToolURL(src); !valid {
 			return
 		}
 		var msg struct {
@@ -1202,20 +1280,23 @@ func (a *AppHost) openToolWindow(rawURL, title, key string, reload bool, layout 
 		case "tool-toast":
 			var text string
 			if json.Unmarshal(msg.Payload, &text) == nil && strings.TrimSpace(text) != "" {
-				a.emitToolIPC(ToolIPCMessage{Type: "toast", Msg: strings.TrimSpace(text)})
+				a.emitToolIPC(ToolIPCMessage{Type: "toast", Msg: TruncateRunes(strings.TrimSpace(text), 160)})
 			}
 		case "tool-copy":
 			var text string
 			if a.toolKey == "lc:official" && json.Unmarshal(msg.Payload, &text) == nil && text != "" {
-				if len(text) > 8192 {
-					text = text[:8192]
-				}
-				writeClipboardText(text)
+				writeClipboardText(TruncateRunes(text, 8192))
 			}
 		case "tool-drag":
-			if !w.borderlessFS {
+			if !w.borderlessFS && isMouseLeftDown() {
 				procReleaseCapture.Call()
-				procSendMessageW.Call(w.hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0)
+				procSendMessageW.Call(w.hwnd, WM_NCLBUTTONDOWN, HTCAPTION, packCursorLParam())
+			}
+		case "tool-resize":
+			var edge int
+			if !w.borderlessFS && isMouseLeftDown() && json.Unmarshal(msg.Payload, &edge) == nil && edge >= HTLEFT && edge <= HTBOTTOMRIGHT {
+				procReleaseCapture.Call()
+				procSendMessageW.Call(w.hwnd, WM_NCLBUTTONDOWN, uintptr(edge), packCursorLParam())
 			}
 		}
 	}
@@ -1228,7 +1309,9 @@ func (a *AppHost) openToolWindow(rawURL, title, key string, reload bool, layout 
 		procKillTimer.Call(w.hwnd, toolSaveTimerID)
 		w.disposeWebView()
 		delete(a.winMap, w.hwnd)
-		a.toolWin = nil
+		if a.toolWin == w {
+			a.toolWin = nil
+		}
 		a.toolKey = ""
 		a.sendToolWindowStatus()
 		if a.cfg.ToolOnly {
@@ -1238,7 +1321,6 @@ func (a *AppHost) openToolWindow(rawURL, title, key string, reload bool, layout 
 
 	a.toolWin = w
 	a.winMap[hwnd] = w
-	// Keep tool canvas hidden until initial load finishes so no blank black box flashes before render.
 	procSetWindowPos.Call(hwnd, 0, uintptr(bounds.X), uintptr(bounds.Y), uintptr(bounds.Width), uintptr(bounds.Height), SWP_NOZORDER|SWP_FRAMECHANGED|SWP_NOACTIVATE)
 	a.attachWebView(w, true)
 	a.sendToolWindowStatus()
@@ -1266,7 +1348,7 @@ func (a *AppHost) applyToolLayout(nextLayout string) {
 		cur := getWindowRect(w.hwnd)
 		curRatio := float64(cur.Width) / float64(maxInt(1, cur.Height))
 		if prev != mode || (curRatio-spec.Ratio > 0.03 || spec.Ratio-curRatio > 0.03) {
-			next := ResolveToolBounds(a.toolStorePath(), mode, displays, &curDisp)
+			next, _ := ResolveToolBounds(a.toolStorePath(), mode, displays, &curDisp)
 			w.aspectRatio = 0
 			procSetWindowPos.Call(w.hwnd, 0, uintptr(next.X), uintptr(next.Y), uintptr(next.Width), uintptr(next.Height), SWP_NOZORDER|SWP_FRAMECHANGED)
 			cp := next
@@ -1302,7 +1384,7 @@ func (a *AppHost) setToolBorderlessFS(on bool) {
 		w.borderlessFS = false
 		w.minWidthDIP = spec.MinW
 		w.minHeightDIP = spec.MinH
-		target := ResolveToolBounds(a.toolStorePath(), a.toolLayout, displays, &disp)
+		target, _ := ResolveToolBounds(a.toolStorePath(), a.toolLayout, displays, &disp)
 		if w.savedBounds != nil {
 			r := float64(w.savedBounds.Width) / float64(maxInt(1, w.savedBounds.Height))
 			if r-spec.Ratio <= 0.04 && spec.Ratio-r <= 0.04 {
@@ -1338,23 +1420,31 @@ func (a *AppHost) moveToolNextScreen() {
 	if r, _, _ := procIsIconic.Call(w.hwnd); r != 0 {
 		procShowWindow.Call(w.hwnd, SW_RESTORE)
 	}
+	// Suppress WM_DPICHANGED default suggested rect while moving programmatically across different-DPI displays.
+	w.suppressDPIChange = true
+	defer func() { w.suppressDPIChange = false }()
 	if w.borderlessFS {
 		fs := ToolFullscreenBounds(a.toolLayout, target)
 		procSetWindowPos.Call(w.hwnd, 0, uintptr(fs.X), uintptr(fs.Y), uintptr(fs.Width), uintptr(fs.Height), SWP_NOZORDER|SWP_FRAMECHANGED)
 		w.savedBounds = nil
 	} else {
-		wasFullH := a.toolLayout == "portrait" && cur.Height >= curDisp.WorkArea.Height-8
-		reqW, reqH := cur.Width, cur.Height
+		curDIP := PhysRectToDIP(cur, curDisp)
+		curDispDIP := DisplayToDIP(curDisp)
+		targetDIP := DisplayToDIP(target)
+		wasFullH := a.toolLayout == "portrait" && curDIP.Height >= curDispDIP.WorkArea.Height-8
+		reqW, reqH := curDIP.Width, curDIP.Height
 		if wasFullH {
-			reqH = target.WorkArea.Height
+			reqH = targetDIP.WorkArea.Height
 			reqW = (reqH * 9) / 16
 		}
-		fw, fh := FitToolSize(reqW, reqH, a.toolLayout, target.WorkArea)
-		x := target.WorkArea.X + (target.WorkArea.Width-fw)/2
-		y := target.WorkArea.Y + (target.WorkArea.Height-fh)/2
-		procSetWindowPos.Call(w.hwnd, 0, uintptr(x), uintptr(y), uintptr(fw), uintptr(fh), SWP_NOZORDER|SWP_FRAMECHANGED)
-		b := Rect{X: x, Y: y, Width: fw, Height: fh}
-		w.savedBounds = &b
+		fw, fh := FitToolSize(reqW, reqH, a.toolLayout, targetDIP.WorkArea)
+		xDIP := targetDIP.WorkArea.X + (targetDIP.WorkArea.Width-fw)/2
+		yDIP := targetDIP.WorkArea.Y + (targetDIP.WorkArea.Height-fh)/2
+		phys := DIPRectToPhys(Rect{X: xDIP, Y: yDIP, Width: fw, Height: fh}, target)
+		procSetWindowPos.Call(w.hwnd, 0, uintptr(phys.X), uintptr(phys.Y), uintptr(phys.Width), uintptr(phys.Height), SWP_NOZORDER|SWP_FRAMECHANGED)
+		w.dpi = NormalizeDPI(target.DPI)
+		cp := phys
+		w.savedBounds = &cp
 	}
 	a.sendToolWindowStatus()
 }
@@ -1383,8 +1473,10 @@ func (a *AppHost) controlToolWindow(action string) {
 		if r, _, _ := procIsIconic.Call(a.toolWin.hwnd); r != 0 {
 			procShowWindow.Call(a.toolWin.hwnd, SW_RESTORE)
 		}
-		procShowWindow.Call(a.toolWin.hwnd, SW_SHOW)
-		procSetForegroundWindow.Call(a.toolWin.hwnd)
+		if a.toolWin.shown {
+			procShowWindow.Call(a.toolWin.hwnd, SW_SHOW)
+			procSetForegroundWindow.Call(a.toolWin.hwnd)
+		}
 	case "close":
 		procPostMessageW.Call(a.toolWin.hwnd, WM_CLOSE, 0, 0)
 	}
@@ -1394,9 +1486,7 @@ func (a *AppHost) maybeQuitIfIdle() {
 	if a.cfg.ToolOnly {
 		return
 	}
-	if (a.mainWin == nil || !a.mainWin.isAlive()) &&
-		(a.miniWin == nil || !a.miniWin.isAlive()) &&
-		!a.banner.isActive() {
+	if !a.hasLiveWebWindow() && !a.banner.isActive() {
 		a.stopToolProc()
 		procPostQuitMessage.Call(0)
 	}
@@ -1426,7 +1516,9 @@ func (a *AppHost) handleSecondInstance(p secondInstancePayload) {
 		}
 	}
 	if p.BannerOnly {
-		a.banner.start(a.cfg.PageURL)
+		if !a.banner.isActive() {
+			a.banner.start(a.cfg.PageURL)
+		}
 		return
 	}
 	if a.mainWin == nil || !a.mainWin.isAlive() {
@@ -1453,7 +1545,7 @@ func globalWndProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			return 0
 		case WM_COPYDATA:
 			cds := (*w32CopyDataStruct)(unsafe.Pointer(lparam))
-			if cds != nil && cds.DwData == copyDataSecondInstance && cds.CbData > 0 && cds.CbData < 65536 {
+			if cds != nil && cds.DwData == copyDataSecondInstance && cds.CbData > 0 && cds.CbData < 65536 && cds.LpData != nil {
 				raw := unsafe.Slice((*byte)(cds.LpData), cds.CbData)
 				var p secondInstancePayload
 				if json.Unmarshal(raw, &p) == nil {
@@ -1483,10 +1575,13 @@ func globalWndProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			}
 		case WM_NCCALCSIZE:
 			if w.borderless && wparam != 0 {
-				return 0 // Frameless client fills full window rect.
+				return 0
 			}
 		case WM_NCHITTEST:
-			if w.borderless && !w.borderlessFS {
+			if w.borderless {
+				if w.borderlessFS {
+					return HTCLIENT
+				}
 				x := int(int16(lparam & 0xFFFF))
 				y := int(int16((lparam >> 16) & 0xFFFF))
 				rc := getWindowRect(hwnd)
@@ -1522,6 +1617,14 @@ func globalWndProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 				minH := scaleDPI(w.minHeightDIP, w.dpi)
 				if w.borderlessFS {
 					minW, minH = 320, 240
+				} else if w.isTool {
+					disp := PickDisplayForRect(getDisplays(), getWindowRect(hwnd))
+					if minW > disp.WorkArea.Width {
+						minW = maxInt(320, disp.WorkArea.Width)
+					}
+					if minH > disp.WorkArea.Height {
+						minH = maxInt(240, disp.WorkArea.Height)
+					}
 				}
 				mmi.PtMinTrackSize.X = int32(minW)
 				mmi.PtMinTrackSize.Y = int32(minH)
@@ -1530,8 +1633,9 @@ func globalWndProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 		case WM_SIZING:
 			if w.aspectRatio > 0 && !w.borderlessFS && lparam != 0 {
 				rc := (*w32Rect)(unsafe.Pointer(lparam))
-				minW := scaleDPI(w.minWidthDIP, w.dpi)
-				minH := scaleDPI(w.minHeightDIP, w.dpi)
+				disp := PickDisplayForRect(getDisplays(), Rect{X: int(rc.Left), Y: int(rc.Top), Width: int(rc.Right - rc.Left), Height: int(rc.Bottom - rc.Top)})
+				minW := minInt(scaleDPI(w.minWidthDIP, w.dpi), maxInt(320, disp.WorkArea.Width))
+				minH := minInt(scaleDPI(w.minHeightDIP, w.dpi), maxInt(240, disp.WorkArea.Height))
 				adj := ConstrainAspectRect(
 					Rect{X: int(rc.Left), Y: int(rc.Top), Width: int(rc.Right - rc.Left), Height: int(rc.Bottom - rc.Top)},
 					int(wparam), w.aspectRatio, minW, minH,
@@ -1545,7 +1649,7 @@ func globalWndProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 		case WM_SIZE:
 			if wparam != SIZE_MINIMIZED {
 				w.resizeWebView()
-				if w.onBoundsChange != nil {
+				if w.shown && w.onBoundsChange != nil {
 					w.onBoundsChange()
 				}
 			}
@@ -1554,12 +1658,12 @@ func globalWndProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			if w.controller != nil {
 				w.controller.notifyPositionChanged()
 			}
-			if w.onBoundsChange != nil {
+			if w.shown && w.onBoundsChange != nil {
 				w.onBoundsChange()
 			}
 			return 0
 		case WM_EXITSIZEMOVE:
-			if w.onBoundsChange != nil {
+			if w.shown && w.onBoundsChange != nil {
 				w.onBoundsChange()
 			}
 			return 0
@@ -1569,14 +1673,14 @@ func globalWndProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 			}
 			return 0
 		case WM_ACTIVATE:
-			if w.kind == "mini" && (wparam&0xFFFF) == WA_INACTIVE {
+			if w.kind == "mini" && w.shown && (wparam&0xFFFF) == WA_INACTIVE {
 				if r, _, _ := procIsIconic.Call(hwnd); r == 0 {
 					procSetWindowPos.Call(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE)
 				}
 			}
 		case WM_DPICHANGED:
-			w.dpi = int(wparam & 0xFFFF)
-			if lparam != 0 && !w.borderlessFS {
+			w.dpi = NormalizeDPI(int(wparam & 0xFFFF))
+			if lparam != 0 && !w.borderlessFS && !w.suppressDPIChange {
 				sug := (*w32Rect)(unsafe.Pointer(lparam))
 				procSetWindowPos.Call(hwnd, 0, uintptr(sug.Left), uintptr(sug.Top), uintptr(sug.Right-sug.Left), uintptr(sug.Bottom-sug.Top), SWP_NOZORDER|SWP_NOACTIVATE)
 			}
@@ -1588,8 +1692,10 @@ func globalWndProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 		case WM_TIMER:
 			switch wparam {
 			case miniTopTimerID:
-				if r, _, _ := procIsIconic.Call(hwnd); r == 0 {
-					procSetWindowPos.Call(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE)
+				if w.shown {
+					if r, _, _ := procIsIconic.Call(hwnd); r == 0 {
+						procSetWindowPos.Call(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE)
+					}
 				}
 				return 0
 			case miniSaveTimerID:
@@ -1598,9 +1704,11 @@ func globalWndProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) uintptr {
 				return 0
 			case toolSaveTimerID:
 				procKillTimer.Call(hwnd, toolSaveTimerID)
-				if !w.borderlessFS {
+				if w.shown && !w.borderlessFS {
 					if r, _, _ := procIsIconic.Call(hwnd); r == 0 {
-						WriteToolBounds(app.toolStorePath(), app.toolLayout, getWindowRect(hwnd))
+						wr := getWindowRect(hwnd)
+						disp := PickDisplayForRect(getDisplays(), wr)
+						WriteToolBounds(app.toolStorePath(), app.toolLayout, PhysRectToDIP(wr, disp))
 					}
 				}
 				return 0
@@ -1647,7 +1755,7 @@ func main() {
 	}
 
 	hr, _, _ := procCoInitializeEx.Call(0, COINIT_APARTMENTTHREADED)
-	if hr == S_OK || hr == 1 {
+	if hrOK(hr) || int32(hr) == 1 {
 		defer procCoUninitialize.Call()
 	}
 
@@ -1695,7 +1803,6 @@ func main() {
 					}
 				})
 			}
-			// Parent disconnected: exit cleanly so no orphan process remains.
 			app.postUI(func() {
 				if app.toolWin != nil && app.toolWin.isAlive() {
 					procDestroyWindow.Call(app.toolWin.hwnd)
@@ -1707,7 +1814,6 @@ func main() {
 	} else if cfg.BannerOnly {
 		app.banner.start(cfg.PageURL)
 	} else {
-		// Pre-check WebView2 before creating main window so missing runtime returns exitCodeNoWebView2 cleanly.
 		info := detectWebView2Runtime()
 		app.diag.Trace("wv2-precheck found=%v src=%s ch=%s ver=%s", info.Found, info.Source, info.Channel, info.Version)
 		if !info.Found {

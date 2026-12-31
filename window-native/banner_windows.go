@@ -23,35 +23,42 @@ import (
 var (
 	modGdiplus = syscall.NewLazyDLL("gdiplus.dll")
 
-	procGdiplusStartup              = modGdiplus.NewProc("GdiplusStartup")
-	procGdiplusShutdown             = modGdiplus.NewProc("GdiplusShutdown")
-	procGdipCreateFromHDC           = modGdiplus.NewProc("GdipCreateFromHDC")
-	procGdipDeleteGraphics          = modGdiplus.NewProc("GdipDeleteGraphics")
-	procGdipSetSmoothingMode        = modGdiplus.NewProc("GdipSetSmoothingMode")
-	procGdipSetTextRenderingHint    = modGdiplus.NewProc("GdipSetTextRenderingHint")
-	procGdipGraphicsClear           = modGdiplus.NewProc("GdipGraphicsClear")
-	procGdipCreateSolidFill         = modGdiplus.NewProc("GdipCreateSolidFill")
-	procGdipDeleteBrush             = modGdiplus.NewProc("GdipDeleteBrush")
-	procGdipCreatePen1              = modGdiplus.NewProc("GdipCreatePen1")
-	procGdipDeletePen               = modGdiplus.NewProc("GdipDeletePen")
-	procGdipCreatePath              = modGdiplus.NewProc("GdipCreatePath")
-	procGdipDeletePath              = modGdiplus.NewProc("GdipDeletePath")
-	procGdipAddPathArc              = modGdiplus.NewProc("GdipAddPathArc")
-	procGdipClosePathFigure         = modGdiplus.NewProc("GdipClosePathFigure")
-	procGdipFillPath                = modGdiplus.NewProc("GdipFillPath")
-	procGdipDrawPath                = modGdiplus.NewProc("GdipDrawPath")
-	procGdipCreateFontFamilyFromName = modGdiplus.NewProc("GdipCreateFontFamilyFromName")
-	procGdipDeleteFontFamily        = modGdiplus.NewProc("GdipDeleteFontFamily")
-	procGdipCreateFont              = modGdiplus.NewProc("GdipCreateFont")
-	procGdipDeleteFont              = modGdiplus.NewProc("GdipDeleteFont")
-	procGdipCreateStringFormat      = modGdiplus.NewProc("GdipCreateStringFormat")
-	procGdipDeleteStringFormat      = modGdiplus.NewProc("GdipDeleteStringFormat")
-	procGdipSetStringFormatAlign    = modGdiplus.NewProc("GdipSetStringFormatAlign")
-	procGdipDrawString              = modGdiplus.NewProc("GdipDrawString")
-	procGdipMeasureString           = modGdiplus.NewProc("GdipMeasureString")
-	procGdipCreateBitmapFromHICON   = modGdiplus.NewProc("GdipCreateBitmapFromHICON")
-	procGdipDrawImageRect           = modGdiplus.NewProc("GdipDrawImageRect")
-	procGdipDisposeImage            = modGdiplus.NewProc("GdipDisposeImage")
+	procGdiplusStartup                  = modGdiplus.NewProc("GdiplusStartup")
+	procGdipCreateFromHDC               = modGdiplus.NewProc("GdipCreateFromHDC")
+	procGdipCreateBitmapFromScan0       = modGdiplus.NewProc("GdipCreateBitmapFromScan0")
+	procGdipGetImageGraphicsContext     = modGdiplus.NewProc("GdipGetImageGraphicsContext")
+	procGdipDeleteGraphics              = modGdiplus.NewProc("GdipDeleteGraphics")
+	procGdipSetSmoothingMode            = modGdiplus.NewProc("GdipSetSmoothingMode")
+	procGdipSetTextRenderingHint        = modGdiplus.NewProc("GdipSetTextRenderingHint")
+	procGdipGraphicsClear               = modGdiplus.NewProc("GdipGraphicsClear")
+	procGdipCreateSolidFill             = modGdiplus.NewProc("GdipCreateSolidFill")
+	procGdipDeleteBrush                 = modGdiplus.NewProc("GdipDeleteBrush")
+	procGdipCreatePen1                  = modGdiplus.NewProc("GdipCreatePen1")
+	procGdipDeletePen                   = modGdiplus.NewProc("GdipDeletePen")
+	procGdipCreatePath                  = modGdiplus.NewProc("GdipCreatePath")
+	procGdipDeletePath                  = modGdiplus.NewProc("GdipDeletePath")
+	procGdipAddPathArc                  = modGdiplus.NewProc("GdipAddPathArc")
+	procGdipClosePathFigure             = modGdiplus.NewProc("GdipClosePathFigure")
+	procGdipFillPath                    = modGdiplus.NewProc("GdipFillPath")
+	procGdipDrawPath                    = modGdiplus.NewProc("GdipDrawPath")
+	procGdipCreateFontFamilyFromName    = modGdiplus.NewProc("GdipCreateFontFamilyFromName")
+	procGdipGetGenericFontFamilySans    = modGdiplus.NewProc("GdipGetGenericFontFamilySansSerif")
+	procGdipDeleteFontFamily            = modGdiplus.NewProc("GdipDeleteFontFamily")
+	procGdipCreateFont                  = modGdiplus.NewProc("GdipCreateFont")
+	procGdipDeleteFont                  = modGdiplus.NewProc("GdipDeleteFont")
+	procGdipCreateStringFormat          = modGdiplus.NewProc("GdipCreateStringFormat")
+	procGdipDeleteStringFormat          = modGdiplus.NewProc("GdipDeleteStringFormat")
+	procGdipSetStringFormatAlign        = modGdiplus.NewProc("GdipSetStringFormatAlign")
+	procGdipDrawString                  = modGdiplus.NewProc("GdipDrawString")
+	procGdipMeasureString               = modGdiplus.NewProc("GdipMeasureString")
+	procGdipCreateBitmapFromHICON       = modGdiplus.NewProc("GdipCreateBitmapFromHICON")
+	procGdipDrawImageRect               = modGdiplus.NewProc("GdipDrawImageRect")
+	procGdipDisposeImage                = modGdiplus.NewProc("GdipDisposeImage")
+)
+
+const (
+	// PixelFormat32bppPARGB = 10 | (32 << 8) | PixelFormatAlpha(0x40000) | PixelFormatPAlpha(0x80000) | PixelFormatGDI(0x20000) = 0xE200B
+	pixelFormat32bppPARGB = 0x000E200B
 )
 
 type gdiplusStartupInput struct {
@@ -81,7 +88,7 @@ func ensureGdiplus() bool {
 			return
 		}
 		in := gdiplusStartupInput{GdiplusVersion: 1}
-		if st, _, _ := procGdiplusStartup.Call(uintptr(unsafe.Pointer(&gdipToken)), uintptr(unsafe.Pointer(&in)), 0); st == 0 {
+		if st, _, _ := procGdiplusStartup.Call(uintptr(unsafe.Pointer(&gdipToken)), uintptr(unsafe.Pointer(&in)), 0); int32(st) == 0 {
 			gdipReady = true
 		}
 	})
@@ -147,17 +154,17 @@ func gdipDrawText(gfx, font, fmtHandle, brush uintptr, text string, rc gdipRectF
 	)
 }
 
-// Native Win32 layered banner overlay — zero Chromium memory, zero focus steal, zero transparency artifacts.
+// Native Win32 layered banner overlay — zero Chromium memory, zero focus steal, explicit PARGB alpha.
 
 const (
-	bannerWidthDIP       = 640
-	bannerMaxVisible     = 3
-	bannerShowDuration   = 5 * time.Second
-	bannerEnterDuration  = 340 * time.Millisecond
-	bannerLeaveDuration  = 240 * time.Millisecond
-	bannerTimerID        = 901
-	bannerTickMS         = 16
-	bannerPollMaxFail    = 10
+	bannerWidthDIP      = 640
+	bannerMaxVisible    = 3
+	bannerShowDuration  = 5 * time.Second
+	bannerEnterDuration = 340 * time.Millisecond
+	bannerLeaveDuration = 240 * time.Millisecond
+	bannerTimerID       = 901
+	bannerTickMS        = 16
+	bannerPollMaxFail   = 10
 )
 
 type bannerCard struct {
@@ -193,6 +200,9 @@ type nativeBanner struct {
 	visible    bool
 	iconBmp    uintptr
 	dpi        int
+	darkMode   bool
+	activeDisp DisplayInfo
+	hasDisp    bool
 	surfW      int
 	surfH      int
 	posX       int
@@ -210,6 +220,8 @@ func (b *nativeBanner) isActive() bool {
 func (b *nativeBanner) start(pageURL string) {
 	if !ensureGdiplus() {
 		b.app.diag.Error("banner: gdiplus init failed")
+		b.stop()
+		b.app.maybeQuitIfIdle()
 		return
 	}
 	b.mu.Lock()
@@ -228,6 +240,11 @@ func (b *nativeBanner) start(pageURL string) {
 
 	if !wasRunning {
 		b.ensureWindow()
+		if b.hwnd == 0 {
+			b.stop()
+			b.app.maybeQuitIfIdle()
+			return
+		}
 		b.app.diag.Trace("banner-native-start hwnd=0x%X", b.hwnd)
 	} else {
 		b.app.diag.Trace("banner-native-reload origin-updated")
@@ -252,9 +269,10 @@ func (b *nativeBanner) stop() {
 	b.mu.Unlock()
 
 	if b.hwnd != 0 {
-		procKillTimer.Call(b.hwnd, bannerTimerID)
-		procDestroyWindow.Call(b.hwnd)
+		h := b.hwnd
 		b.hwnd = 0
+		procKillTimer.Call(h, bannerTimerID)
+		procDestroyWindow.Call(h)
 	}
 	if b.iconBmp != 0 {
 		procGdipDisposeImage.Call(b.iconBmp)
@@ -263,6 +281,10 @@ func (b *nativeBanner) stop() {
 	b.cards = nil
 	b.queue = nil
 	b.visible = false
+	b.hasDisp = false
+	b.dragCardID = 0
+	b.hoverCard = 0
+	b.tracking = false
 	b.app.diag.Trace("banner-native-stop")
 }
 
@@ -306,6 +328,8 @@ func loopbackHTTPGet(ctx context.Context, rawURL, cookieHeader string) (int, []b
 	}
 	defer conn.Close()
 
+	// Set request timeout BEFORE starting ctx cancellation watcher to avoid racing deadline overwrites.
+	_ = conn.SetDeadline(time.Now().Add(35 * time.Second))
 	done := make(chan struct{})
 	go func() {
 		select {
@@ -316,7 +340,6 @@ func loopbackHTTPGet(ctx context.Context, rawURL, cookieHeader string) (int, []b
 	}()
 	defer close(done)
 
-	_ = conn.SetDeadline(time.Now().Add(35 * time.Second))
 	reqURI := u.RequestURI()
 	req := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nCookie: %s\r\nConnection: close\r\n\r\n", reqURI, u.Host, cookieHeader)
 	if _, err := io.WriteString(conn, req); err != nil {
@@ -369,6 +392,19 @@ func loopbackHTTPGet(ctx context.Context, rawURL, cookieHeader string) (int, []b
 	return status, body, err
 }
 
+func (b *nativeBanner) quitFromPoll(gen int, reason string) {
+	b.app.postUI(func() {
+		b.mu.Lock()
+		same := b.pollGen == gen
+		b.mu.Unlock()
+		if same {
+			b.app.diag.Trace("banner-poll-quit %s", reason)
+			b.stop()
+			b.app.maybeQuitIfIdle()
+		}
+	})
+}
+
 func (b *nativeBanner) pollLoop(ctx context.Context, gen int) {
 	after := -1
 	failures := 0
@@ -386,6 +422,7 @@ func (b *nativeBanner) pollLoop(ctx context.Context, gen int) {
 		apiURL := BuildBannerAPIURL(curURL, after)
 		key := ExtractPageKey(curURL)
 		if apiURL == "" || key == "" {
+			b.quitFromPoll(gen, "invalid-url-or-key")
 			return
 		}
 
@@ -396,16 +433,7 @@ func (b *nativeBanner) pollLoop(ctx context.Context, gen int) {
 			}
 			failures++
 			if failures >= bannerPollMaxFail {
-				b.app.postUI(func() {
-					b.mu.Lock()
-					same := b.pollGen == gen
-					b.mu.Unlock()
-					if same {
-						b.app.diag.Trace("banner-poll-quit failures=%d", failures)
-						b.stop()
-						b.app.maybeQuitIfIdle()
-					}
-				})
+				b.quitFromPoll(gen, fmt.Sprintf("failures=%d", failures))
 				return
 			}
 			select {
@@ -421,16 +449,7 @@ func (b *nativeBanner) pollLoop(ctx context.Context, gen int) {
 		if status != 200 || decErr != nil {
 			failures++
 			if failures >= bannerPollMaxFail {
-				b.app.postUI(func() {
-					b.mu.Lock()
-					same := b.pollGen == gen
-					b.mu.Unlock()
-					if same {
-						b.app.diag.Trace("banner-poll-quit status=%d", status)
-						b.stop()
-						b.app.maybeQuitIfIdle()
-					}
-				})
+				b.quitFromPoll(gen, fmt.Sprintf("status=%d", status))
 				return
 			}
 			select {
@@ -443,16 +462,7 @@ func (b *nativeBanner) pollLoop(ctx context.Context, gen int) {
 
 		failures = 0
 		if !payload.On {
-			b.app.postUI(func() {
-				b.mu.Lock()
-				same := b.pollGen == gen
-				b.mu.Unlock()
-				if same {
-					b.app.diag.Trace("banner-disabled-by-server")
-					b.stop()
-					b.app.maybeQuitIfIdle()
-				}
-			})
+			b.quitFromPoll(gen, "disabled-by-server")
 			return
 		}
 		after = payload.After
@@ -500,6 +510,12 @@ func (b *nativeBanner) pump() {
 		added = true
 	}
 	if added || len(b.cards) > 0 {
+		// Lock display & theme when cards enter (not mid-drag / mid-animation) so banners stay anchored.
+		if (!b.hasDisp || (added && b.dragCardID == 0)) {
+			b.activeDisp = getCursorDisplay()
+			b.hasDisp = true
+			b.darkMode = isSystemDarkMode()
+		}
 		if b.hwnd != 0 {
 			procSetTimer.Call(b.hwnd, bannerTimerID, bannerTickMS, 0)
 		}
@@ -515,7 +531,9 @@ func (b *nativeBanner) hideSurface() {
 		procShowWindow.Call(b.hwnd, SW_HIDE)
 	}
 	b.visible = false
+	b.hasDisp = false
 	b.dragCardID = 0
+	b.hoverCard = 0
 }
 
 func (b *nativeBanner) startLeave(c *bannerCard) {
@@ -584,18 +602,39 @@ func (b *nativeBanner) onTick() {
 
 func (b *nativeBanner) cardAt(x, y int) *bannerCard {
 	for i := len(b.cards) - 1; i >= 0; i-- {
-		r := b.cards[i].rect
+		c := b.cards[i]
+		if c.state == "out" || c.rect.Width <= 0 || c.rect.Height <= 0 {
+			continue
+		}
+		r := c.rect
 		if x >= r.X && x < r.X+r.Width && y >= r.Y && y < r.Y+r.Height {
-			return b.cards[i]
+			return c
 		}
 	}
 	return nil
+}
+
+func (b *nativeBanner) refreshHover(x, y int) {
+	hit := b.cardAt(x, y)
+	hitID := 0
+	if hit != nil {
+		hitID = hit.id
+	}
+	for _, c := range b.cards {
+		c.hovered = (c.id == hitID)
+	}
+	b.hoverCard = hitID
 }
 
 func (b *nativeBanner) handleWndProc(hwnd uintptr, msg uint32, wparam, lparam uintptr) (uintptr, bool) {
 	switch msg {
 	case WM_MOUSEACTIVATE:
 		return MA_NOACTIVATE, true
+	case WM_DESTROY:
+		procKillTimer.Call(hwnd, bannerTimerID)
+		b.hwnd = 0
+		b.visible = false
+		return 0, true
 	case WM_TIMER:
 		if wparam == bannerTimerID {
 			b.onTick()
@@ -627,15 +666,7 @@ func (b *nativeBanner) handleWndProc(hwnd uintptr, msg uint32, wparam, lparam ui
 			}
 			return 0, true
 		}
-		hit := b.cardAt(x, y)
-		hitID := 0
-		if hit != nil {
-			hitID = hit.id
-		}
-		for _, c := range b.cards {
-			c.hovered = (c.id == hitID)
-		}
-		b.hoverCard = hitID
+		b.refreshHover(x, y)
 		return 0, true
 	case WM_MOUSELEAVE:
 		b.tracking = false
@@ -656,6 +687,7 @@ func (b *nativeBanner) handleWndProc(hwnd uintptr, msg uint32, wparam, lparam ui
 		}
 		return 0, true
 	case WM_LBUTTONUP:
+		x := int(int16(lparam & 0xFFFF))
 		y := int(int16((lparam >> 16) & 0xFFFF))
 		procReleaseCapture.Call()
 		if b.dragCardID != 0 {
@@ -677,6 +709,8 @@ func (b *nativeBanner) handleWndProc(hwnd uintptr, msg uint32, wparam, lparam ui
 					break
 				}
 			}
+			// Recompute hover after release so dragging outside the card never pins it forever.
+			b.refreshHover(x, y)
 			b.render()
 		}
 		return 0, true
@@ -685,8 +719,10 @@ func (b *nativeBanner) handleWndProc(hwnd uintptr, msg uint32, wparam, lparam ui
 			for _, c := range b.cards {
 				c.dragging = false
 				c.dragY = 0
+				c.hovered = false
 			}
 			b.dragCardID = 0
+			b.hoverCard = 0
 			b.render()
 		}
 		return 0, true
@@ -723,11 +759,13 @@ func (b *nativeBanner) render() {
 	if b.hwnd == 0 || len(b.cards) == 0 {
 		return
 	}
-	disp := getCursorDisplay()
-	dpi := disp.DPI
-	if dpi < 72 {
-		dpi = 96
+	if !b.hasDisp {
+		b.activeDisp = getCursorDisplay()
+		b.hasDisp = true
+		b.darkMode = isSystemDarkMode()
 	}
+	disp := b.activeDisp
+	dpi := NormalizeDPI(disp.DPI)
 	b.dpi = dpi
 	scale := float32(dpi) / 96.0
 	sc := func(v float32) float32 { return v * scale }
@@ -759,18 +797,20 @@ func (b *nativeBanner) render() {
 	}
 	defer procDeleteDC.Call(memDC)
 
-	// Measure pass with a temporary 1x1 graphics context so surface height matches exact text wrapping.
 	var measureGfx uintptr
 	procGdipCreateFromHDC.Call(memDC, uintptr(unsafe.Pointer(&measureGfx)))
 	if measureGfx == 0 {
 		return
 	}
 	var fam uintptr
-	if st, _, _ := procGdipCreateFontFamilyFromName.Call(uintptr(unsafe.Pointer(utf16Ptr("Microsoft YaHei UI"))), 0, uintptr(unsafe.Pointer(&fam))); st != 0 || fam == 0 {
+	if st, _, _ := procGdipCreateFontFamilyFromName.Call(uintptr(unsafe.Pointer(utf16Ptr("Microsoft YaHei UI"))), 0, uintptr(unsafe.Pointer(&fam))); int32(st) != 0 || fam == 0 {
 		procGdipCreateFontFamilyFromName.Call(uintptr(unsafe.Pointer(utf16Ptr("Microsoft YaHei"))), 0, uintptr(unsafe.Pointer(&fam)))
 	}
 	if fam == 0 {
 		procGdipCreateFontFamilyFromName.Call(uintptr(unsafe.Pointer(utf16Ptr("Segoe UI"))), 0, uintptr(unsafe.Pointer(&fam)))
+	}
+	if fam == 0 {
+		procGdipGetGenericFontFamilySans.Call(uintptr(unsafe.Pointer(&fam)))
 	}
 	defer func() {
 		if fam != 0 {
@@ -850,7 +890,6 @@ func (b *nativeBanner) render() {
 		surfH = 1
 	}
 
-	// Create 32-bit premultiplied ARGB DIB section.
 	var bi w32BitmapInfo
 	bi.BmiHeader.BiSize = uint32(unsafe.Sizeof(bi.BmiHeader))
 	bi.BmiHeader.BiWidth = int32(surfW)
@@ -859,31 +898,40 @@ func (b *nativeBanner) render() {
 	bi.BmiHeader.BiBitCount = 32
 	var bits unsafe.Pointer
 	hBmp, _, _ := procCreateDIBSection.Call(memDC, uintptr(unsafe.Pointer(&bi)), DIB_RGB_COLORS, uintptr(unsafe.Pointer(&bits)), 0, 0)
-	if hBmp == 0 {
+	if hBmp == 0 || bits == nil {
 		return
 	}
 	defer procDeleteObject.Call(hBmp)
 	oldBmp, _, _ := procSelectObject.Call(memDC, hBmp)
 	defer procSelectObject.Call(memDC, oldBmp)
 
-	var gfx uintptr
-	procGdipCreateFromHDC.Call(memDC, uintptr(unsafe.Pointer(&gfx)))
+	// Explicitly wrap the DIB buffer as 32bpp premultiplied ARGB so UpdateLayeredWindow(AC_SRC_ALPHA)
+	// renders crisp anti-aliased text and shadows with zero dark fringe.
+	var gdipBmp, gfx uintptr
+	if st, _, _ := procGdipCreateBitmapFromScan0.Call(
+		uintptr(surfW), uintptr(surfH), uintptr(surfW*4), pixelFormat32bppPARGB, uintptr(bits), uintptr(unsafe.Pointer(&gdipBmp)),
+	); int32(st) == 0 && gdipBmp != 0 {
+		defer procGdipDisposeImage.Call(gdipBmp)
+		procGdipGetImageGraphicsContext.Call(gdipBmp, uintptr(unsafe.Pointer(&gfx)))
+	}
+	if gfx == 0 {
+		procGdipCreateFromHDC.Call(memDC, uintptr(unsafe.Pointer(&gfx)))
+	}
 	if gfx == 0 {
 		return
 	}
 	defer procGdipDeleteGraphics.Call(gfx)
 	procGdipSetSmoothingMode.Call(gfx, 4)     // SmoothingModeAntiAlias
-	procGdipSetTextRenderingHint.Call(gfx, 4) // TextRenderingHintAntiAliasGridFit
+	procGdipSetTextRenderingHint.Call(gfx, 4) // TextRenderingHintAntiAlias
 	procGdipGraphicsClear.Call(gfx, 0)
 
-	dark := isSystemDarkMode()
+	dark := b.darkMode
 	now := time.Now()
 	curY := padTop
 	radius := sc(14)
 
 	for i, c := range b.cards {
 		ch := cardHeights[i]
-		// Compute animation offset & alpha.
 		var offsetY float32
 		alphaMul := 1.0
 		switch c.state {
@@ -902,6 +950,7 @@ func (b *nativeBanner) render() {
 			offsetY += float32(c.dragY)
 		}
 		if alphaMul <= 0.01 {
+			c.rect = Rect{}
 			curY += ch + gap
 			continue
 		}
@@ -910,7 +959,6 @@ func (b *nativeBanner) render() {
 		y := curY + offsetY
 		c.rect = Rect{X: int(x), Y: int(y), Width: int(cardW), Height: int(ch)}
 
-		// Soft layered drop shadow (3 concentric rounded silhouettes).
 		for s := 3; s >= 1; s-- {
 			spread := sc(float32(s) * 2.4)
 			sy := y + sc(float32(s)*1.8)
@@ -927,7 +975,6 @@ func (b *nativeBanner) render() {
 			procGdipDeletePath.Call(spath)
 		}
 
-		// Card background + subtle border.
 		var bgCol, borderCol, titleCol, bodyCol, timeCol uintptr
 		aCard := byte(math.Round(247 * alphaMul))
 		aText := byte(math.Round(255 * alphaMul))
@@ -956,12 +1003,10 @@ func (b *nativeBanner) render() {
 		procGdipDeleteBrush.Call(brush)
 		procGdipDeletePath.Call(path)
 
-		// App icon
 		if b.iconBmp != 0 {
 			procGdipDrawImageRect.Call(gfx, b.iconBmp, f32bits(x+cardPadX), f32bits(y+cardPadY+sc(1)), f32bits(iconSize), f32bits(iconSize))
 		}
 
-		// Title, "现在", Body
 		var bTitle, bTime, bBody uintptr
 		procGdipCreateSolidFill.Call(titleCol, uintptr(unsafe.Pointer(&bTitle)))
 		procGdipCreateSolidFill.Call(timeCol, uintptr(unsafe.Pointer(&bTime)))
@@ -1011,8 +1056,4 @@ func (b *nativeBanner) render() {
 		SWP_NOACTIVATE|SWP_SHOWWINDOW,
 	)
 	b.visible = true
-}
-
-func (b *nativeBanner) diagSummary() string {
-	return fmt.Sprintf("native-gdiplus running=%v cards=%d", b.running, len(b.cards))
 }

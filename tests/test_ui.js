@@ -26,8 +26,10 @@ assert.match(html, /id="notice-tools">\s*<span id="tap-feedback"[^>]*><\/span>\s
 let resolveFetch;
 let requests = 0;
 const docListeners = new Map();
+const winListeners = new Map();
 let selection = { isCollapsed: true, anchorNode: null, focusNode: null, cleared: 0, removeAllRanges() { this.cleared++; }, containsNode() { return false; } };
 const context = vm.createContext({
+  winListeners,
   document: {
     getElementById: (id) => nodes.get(id) || null,
     querySelectorAll: () => [],
@@ -36,7 +38,13 @@ const context = vm.createContext({
       docListeners.get(type).push(fn);
     },
   },
-  window: { addEventListener() {}, getSelection: () => selection },
+  window: {
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    getSelection: () => selection,
+  },
   localStorage: { getItem: () => null, setItem() {} },
   history: { replaceState() {} }, location: { hash: '', search: '' },
   setTimeout() { return 1; }, clearTimeout() {}, setInterval() {}, btoa,
@@ -737,6 +745,28 @@ async function main() {
   assert.equal(nodes.get('nav-prefs').classList.contains('hidden'), false);
   assert.equal(nodes.get('nav-phone').classList.contains('hidden'), false);
   assert.equal(vm.runInContext('S.page', context), 'notices');
+  assert.equal(nodes.get('ov-accounts-title').textContent, '账号与手机');
+  // round-trip: revoke permission -> hides nav & updates overview card title; manual navigation prevents auto-land steal
+  vm.runInContext(`
+    S.data.notices_enabled = false;
+    S.data.tokens[0].features = { notices: false };
+    S.userNavigated = false; S.autoLandedNotices = false;
+    renderChrome(S.data);
+    show('accounts');  // user explicitly clicks accounts before permission arrives
+    S.data.notices_enabled = true;
+    S.data.tokens[0].features = { notices: true };
+    renderChrome(S.data);
+  `, context);
+  assert.equal(vm.runInContext('S.userNavigated', context), true);
+  assert.equal(vm.runInContext('S.page', context), 'accounts');
+  // hashchange to restricted page while unverified must not pull user off current page
+  vm.runInContext(`
+    S.data.notices_enabled = false; S.page = 'accounts';
+    location.hash = '#notices';
+    const hc = (winListeners.get('hashchange') || []);
+    hc.forEach((fn) => fn());
+  `, context);
+  assert.equal(vm.runInContext('S.page', context), 'accounts');
   // one-time chat nickname rename button: shown only when online and can_rename===true, hidden once renamed
   vm.runInContext(`
     S.chat.messages = [{ seq: 1, id: 10, name: '沉稳的赤兔', text: '测试', time: 100, mine: true }];

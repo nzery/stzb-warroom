@@ -78,8 +78,9 @@ jobs:
           ST_WINDOW_ENGINE: ${{ inputs.window_engine || 'electron' }}
           ST_BUILD_VERSION: ${{ inputs.version || '' }}
         run: |
-          if ($env:ST_BUILD_VERSION) {
-            powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1 -Version $env:ST_BUILD_VERSION
+          $ver = if ($env:ST_BUILD_VERSION) { $env:ST_BUILD_VERSION.Trim() } else { "" }
+          if ($ver) {
+            powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1 -Version "$ver"
           } else {
             powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
           }

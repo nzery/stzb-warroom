@@ -24,11 +24,18 @@ $ErrorActionPreference = "Stop"
 if (-not $Server) { throw "no server: pass -Server or set ST_SERVER" }
 $root = Resolve-Path "$PSScriptRoot\..\.."
 Set-Location $root
-$Version = $Version -replace '^v', ''
-if ($Version -notmatch '^\d+(\.\d+)*$') {
+$rawVersion = if ($Version) { $Version.Trim() } else { "" }
+$Version = $rawVersion -replace '^v', ''
+if ($Version -and $Version -notmatch '^\d+(\.\d+){0,3}$') {
+    if ($rawVersion -ne $env:GITHUB_REF_NAME) {
+        throw "invalid -Version '$rawVersion': expected up to 4 dot-separated numbers (e.g. 1.40.56)"
+    }
+    $Version = ""
+}
+if (-not $Version) {
     try { $tag = (git describe --tags --abbrev=0 --match "v*" 2>$null) -replace '^v', '' } catch { $tag = "" }
     $run = if ($env:GITHUB_RUN_NUMBER) { $env:GITHUB_RUN_NUMBER } else { "0" }
-    $Version = if ($tag -match '^\d+(\.\d+)*$') { "$tag.$run" } else { "0.0.0" }
+    $Version = if ($tag -match '^\d+(\.\d+){0,2}$') { "$tag.$run" } else { "0.0.0" }
 }
 [IO.File]::WriteAllText("$root\stzb_warroom\_version.py", "__version__ = `"$Version`"`n")
 Write-Host "version $Version"
@@ -78,7 +85,9 @@ if ($WindowEngine -eq "webview2") {
         Pop-Location
     }
     Copy-Item stzb_warroom\ui\icon.ico "$window\icon.ico"
-    $winMeta = @{ engine = "webview2"; version = $Version }
+    # Keep window.json & stzb-window.exe PE version fixed across code-only releases so unchanged
+    # native shells keep the same runtime fingerprint and support incremental app.zip updates.
+    $winMeta = @{ engine = "webview2" }
     [IO.File]::WriteAllText("$root\$window\window.json", (ConvertTo-Json $winMeta), (New-Object Text.UTF8Encoding $false))
 } else {
     Expand-Archive "build\downloads\electron-v$electronVersion-win32-x64.zip" $window
@@ -93,10 +102,11 @@ if ($WindowEngine -eq "webview2") {
     [IO.File]::WriteAllText((Join-Path $app.FullName "package.json"), ($electronPkg | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
 }
 $name = -join ([char[]](0x5DE5, 0x4F5C, 0x53F0))  # the window's plain name (工作台); Windows PowerShell 5 misreads a BOM-less script's Chinese
+$winPeVersion = if ($WindowEngine -eq "webview2") { "1.0.0" } else { $Version }
 & build\downloads\rcedit-x64.exe "$window\stzb-window.exe" --set-icon stzb_warroom\ui\icon.ico `
     --set-version-string ProductName $name --set-version-string FileDescription $name `
     --set-version-string OriginalFilename stzb-window.exe --set-version-string InternalName stzb-window `
-    --set-file-version $Version --set-product-version $Version
+    --set-file-version $winPeVersion --set-product-version $winPeVersion
 if ($LASTEXITCODE) { throw "rcedit failed" }
 
 Copy-Item "packaging\windows\*.txt" $package  # the players' guide

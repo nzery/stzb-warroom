@@ -5,17 +5,23 @@ import (
 	"strings"
 )
 
-// BridgeJS returns the exact document-start script injected into WebView2 so the existing
-// stzb_warroom/ui/app.js and remote /live pages work without any code changes.
-func BridgeJS() string {
+// BridgeJS returns the document-start script injected into WebView2 so the existing
+// stzb_warroom/ui/app.js and remote /live pages work without code changes.
+// Scoped strictly to top-level documents matching expectedOrigin.
+func BridgeJS(expectedOrigin string) string {
 	host := AllowedToolHost()
 	return fmt.Sprintf(`(function() {
+  if (window.top !== window) return;
   if (window.__stzbBridgeInstalled) return;
   window.__stzbBridgeInstalled = true;
   var proto = window.location.protocol;
   var host = window.location.hostname;
   var pathname = window.location.pathname;
+  var origin = window.location.origin;
+  var expectedOrigin = %q;
   var allowedToolHost = %q;
+  var wv = window.chrome && window.chrome.webview;
+  var sendMsg = wv && typeof wv.postMessage === 'function' ? wv.postMessage.bind(wv) : null;
   var listeners = Object.create(null);
 
   function addListener(ev, fn) {
@@ -29,15 +35,12 @@ func BridgeJS() string {
   }
 
   function post(type, payload) {
-    try {
-      if (window.chrome && window.chrome.webview) {
-        window.chrome.webview.postMessage({ type: type, payload: payload });
-      }
-    } catch (_) {}
+    if (!sendMsg) return;
+    try { sendMsg({ type: type, payload: payload }); } catch (_) {}
   }
 
-  if (window.chrome && window.chrome.webview) {
-    window.chrome.webview.addEventListener('message', function(event) {
+  if (wv && typeof wv.addEventListener === 'function') {
+    wv.addEventListener('message', function(event) {
       var msg = event && event.data;
       if (typeof msg === 'string') {
         try { msg = JSON.parse(msg); } catch (_) { return; }
@@ -51,7 +54,7 @@ func BridgeJS() string {
     });
   }
 
-  if (proto === 'http:' && host === '127.0.0.1') {
+  if (proto === 'http:' && host === '127.0.0.1' && (!expectedOrigin || origin === expectedOrigin)) {
     window.warroomWindow = Object.freeze({
       openMini: function() { post('mini-open', null); },
       openTool: function(url, title, key, reload, layout) {
@@ -70,15 +73,47 @@ func BridgeJS() string {
       onToolToast: function(fn) { return addListener('tool-toast', fn); }
     });
   } else if (proto === 'https:' && !window.location.port && pathname === '/live' && host.toLowerCase() === allowedToolHost) {
+    var toolFullscreen = false;
+    addListener('tool-cmd', function(cmd) {
+      if (cmd && cmd.type === 'set_fs') toolFullscreen = Boolean(cmd.fullscreen);
+    });
     window.warroomBridge = Object.freeze({
       emitState: function(state) { if (state && typeof state === 'object') post('tool-state', state); },
       emitToast: function(msg) { post('tool-toast', String(msg || '')); },
       copyText: function(text) { post('tool-copy', String(text || '')); },
       onCommand: function(fn) { return addListener('tool-cmd', fn); }
     });
-    // Native Win32 drag bridge for CSS -webkit-app-region: drag regions in frameless tool canvas.
+
+    // Frameless edge resize (6px hot zone) + CSS -webkit-app-region: drag bridge.
+    var EDGE = 6;
+    function hitEdge(x, y) {
+      if (toolFullscreen) return 0;
+      var w = window.innerWidth, h = window.innerHeight;
+      var l = x < EDGE, r = x >= w - EDGE, t = y < EDGE, b = y >= h - EDGE;
+      if (t && l) return 13; // HTTOPLEFT
+      if (t && r) return 14; // HTTOPRIGHT
+      if (b && l) return 16; // HTBOTTOMLEFT
+      if (b && r) return 17; // HTBOTTOMRIGHT
+      if (l) return 10;      // HTLEFT
+      if (r) return 11;      // HTRIGHT
+      if (t) return 12;      // HTTOP
+      if (b) return 15;      // HTBOTTOM
+      return 0;
+    }
+    var EDGE_CURSOR = { 10: 'ew-resize', 11: 'ew-resize', 12: 'ns-resize', 15: 'ns-resize', 13: 'nwse-resize', 17: 'nwse-resize', 14: 'nesw-resize', 16: 'nesw-resize' };
+    document.addEventListener('mousemove', function(e) {
+      var edge = hitEdge(e.clientX, e.clientY);
+      var cur = EDGE_CURSOR[edge] || '';
+      if (document.documentElement.style.cursor !== cur) document.documentElement.style.cursor = cur;
+    }, true);
     document.addEventListener('mousedown', function(e) {
       if (e.button !== 0 || e.defaultPrevented) return;
+      var edge = hitEdge(e.clientX, e.clientY);
+      if (edge) {
+        e.preventDefault();
+        post('tool-resize', edge);
+        return;
+      }
       var el = e.target;
       while (el && el.nodeType === 1) {
         var tag = el.tagName;
@@ -95,7 +130,7 @@ func BridgeJS() string {
       }
     }, true);
   }
-})();`, strings.ToLower(host))
+})();`, expectedOrigin, strings.ToLower(host))
 }
 
 // ToolStatus mirrors electron/main.js tool-window-status payload.

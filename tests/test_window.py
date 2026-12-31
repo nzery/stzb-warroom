@@ -1370,9 +1370,13 @@ class PageServerTests(unittest.TestCase):
     def cookie(self):
         return {"Cookie": f"{webui.COOKIE}={self.window.key}"}
 
+    def allow_notices(self):
+        self.app.accounts[GOOD] = {"state": "ready", "features": {"notices": True}}
+
     def test_banners_show_what_the_phone_gets_as_the_server_worded_it(self):
         # 2026-11-02 user: the desktop popup did not work, and was to match the phone's.
         app = self.app
+        self.allow_notices()
         app.on_notice({"title": "列表用", "level": "warn", "body": "列表正文"})  # the phone does not get this one
         self.assertEqual(app.banners_after(-1), {"on": False, "after": 0, "clock": 0.0, "items": []})
         app.set_ui("desktop", True)
@@ -1397,6 +1401,7 @@ class PageServerTests(unittest.TestCase):
 
     def test_a_banner_arriving_wakes_the_waiting_request(self):
         app = self.app
+        self.allow_notices()
         app.set_ui("desktop", True)
         threading.Timer(0.05, app.on_notice, ({"title": "t", "level": "warn", "banner": {"title": "到了"}},)).start()
         began = time.monotonic()
@@ -1405,6 +1410,7 @@ class PageServerTests(unittest.TestCase):
 
     def test_a_test_banner_waits_for_the_window_that_is_still_starting(self):
         app = self.app
+        self.allow_notices()
         app.set_ui("desktop", True)
         app.on_notice({"title": "旧", "level": "warn", "banner": {"title": "旧"}})
         app.banner_test()
@@ -1412,6 +1418,7 @@ class PageServerTests(unittest.TestCase):
 
     def test_the_banner_window_is_started_when_wanted_and_not_again(self):
         started = []
+        self.allow_notices()
         self.window.banner_opener = lambda: started.append(1)
         self.window.keep_banner()
         self.assertEqual(started, [])  # not turned on
@@ -1709,6 +1716,7 @@ class PageServerTests(unittest.TestCase):
 
     def test_cached_and_live_chat_pins_and_popups_hide_endpoints(self):
         app = self.app
+        self.allow_notices()
         public = "https://stzb.nzery.dev/help"
         raw = 'API.NZERY.DEV:443 192.0.2.6:433 API%252ENZERY%252EDEV 192。0。2。5 连接失败 ' + public
         message = {"id": 1, "name": "甲", "text": raw, "time": 1, "seq": 1}
@@ -2239,6 +2247,7 @@ class PageServerTests(unittest.TestCase):
 
     def test_keep_banner_waits_while_main_window_is_cold_starting(self):
         opened = []
+        self.allow_notices()
         self.app.settings["ui"] = {"desktop": True}
         self.window.banner_opener = lambda: opened.append(1)
         # Main window is currently launching: banner must not spawn a racing Electron process.
@@ -2874,3 +2883,124 @@ class NativeWebView2ShellTests(unittest.TestCase):
             srv.json = lambda *a, **k: {"name": "n", "approved": True, "role": ROLE, "bark": {"bound": False}, "features": {"notices": False}}
             app.check_accounts()
             self.assertFalse(app.notices_enabled())
+
+    def test_banners_and_keep_banner_are_fail_closed_without_notice_permission(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            plain_vault(self)
+            vault.save(root / "tokens.bin", GOOD)
+            srv = FakeServer()
+            srv.json = lambda *a, **k: {"name": "n", "approved": True, "role": ROLE, "bark": {"bound": False}, "features": {"notices": False}}
+            app = App(srv, root, opener=lambda *a, **k: Response(b"{}"))
+            app.find_dumpcap = lambda: (None, ["nowhere"])
+            app.find_pktmon = lambda: None
+            app.set_ui("desktop", True)
+            app.check_accounts()
+            self.assertFalse(app.notices_enabled())
+            self.assertFalse(app.banner_test())
+            self.assertEqual(list(app.banners), [])
+            poll = app.banners_after(-1, timeout=0)
+            self.assertFalse(poll["on"])
+            self.assertEqual(poll["items"], [])
+
+            window = webui.Window(app)
+            self.addCleanup(window.server_close)
+            opened = []
+            window.banner_opener = lambda: opened.append(1)
+            window.keep_banner()
+            self.assertEqual(opened, [])
+
+            # Once permission is granted, keep_banner and banner_test work normally.
+            srv.json = FakeServer().json
+            app.check_accounts()
+            self.assertTrue(app.notices_enabled())
+            self.assertTrue(app.banner_test())
+            poll2 = app.banners_after(-1, timeout=0)
+            self.assertTrue(poll2["on"])
+            self.assertEqual(len(poll2["items"]), 1)
+            window.keep_banner()
+            self.assertEqual(opened, [1])
+
+    def test_mixed_multi_account_permissions_and_st_window_exe_engine_detection(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            plain_vault(self)
+            vault.save(root / "tokens.bin", f"{GOOD},{NEW}")
+            srv = FakeServer()
+
+            def mixed_status(path, token, body=None, timeout=45):
+                if token == GOOD:
+                    return {"name": "n1", "approved": True, "role": ROLE, "bark": {"bound": False}, "features": {"notices": False}}
+                return {"name": "n2", "approved": True, "role": {"id": 8, "label": "乙 · 某盟 · 服务器 2"},
+                        "bark": {"bound": False}, "features": {"notices": True}}
+
+            srv.json = mixed_status
+            app = App(srv, root, opener=lambda *a, **k: Response(b"{}"))
+            app.find_dumpcap = lambda: (None, ["nowhere"])
+            app.find_pktmon = lambda: None
+            app.check_accounts()
+            self.assertTrue(app.notices_enabled())
+            self.assertFalse(app.notify_ready(GOOD)())
+            self.assertTrue(app.notify_ready(NEW)())
+
+            # ST_WINDOW_EXE override and fallback without window.json both resolve webview2 cleanly.
+            ext_dir = root / "custom-shell"
+            ext_dir.mkdir()
+            exe_name = "stzb-window.exe" if winsys.WINDOWS else "stzb-window"
+            ext_exe = ext_dir / exe_name
+            ext_exe.write_bytes(b"MZ")
+            with unittest.mock.patch.dict("os.environ", {"ST_WINDOW_EXE": str(ext_exe)}):
+                self.assertEqual(winsys.window_command(), [str(ext_exe)])
+                self.assertEqual(winsys.window_engine(), "webview2")
+                self.assertEqual(winsys.window_missing_files(), [])
+                self.assertEqual(winsys.window_install_info()["engine"], "webview2")
+
+    def test_browser_fallback_tracks_missing_webview2_separately_from_launch_errors(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            plain_vault(self)
+            vault.save(root / "tokens.bin", GOOD)
+            app = App(FakeServer(), root, opener=lambda *a, **k: Response(b"{}"))
+            window = webui.Window(app)
+            self.addCleanup(window.server_close)
+            opened = []
+
+            class ExitedProc:
+                def __init__(self, code):
+                    self.code = code
+
+                def poll(self):
+                    return self.code
+
+            # Exit code 10 (missing WebView2): _browser_fallback_no_wv2 becomes True.
+            with unittest.mock.patch.object(winsys, "window_missing_files", return_value=[]), \
+                    unittest.mock.patch.object(window, "_auto_report_window_issue", lambda *a, **k: None), \
+                    unittest.mock.patch.object(webui, "WINDOW_READY_TIMEOUT", 1.0):
+                window._open_with_recovery(
+                    root / "window",
+                    launcher=lambda *a, **k: ExitedProc(webui.WINDOW_EXIT_NO_WEBVIEW2),
+                    browser=opened.append,
+                    close_all=lambda **k: None,
+                )
+                deadline = time.monotonic() + 2.0
+                while not opened and time.monotonic() < deadline:
+                    time.sleep(0.02)
+            self.assertEqual(opened, [window.url])
+            self.assertTrue(window._browser_fallback)
+            self.assertTrue(window._browser_fallback_no_wv2)
+
+            # Launch OSError on a fresh window: _browser_fallback is True, but _browser_fallback_no_wv2 stays False.
+            window2 = webui.Window(app)
+            self.addCleanup(window2.server_close)
+            opened2 = []
+            with unittest.mock.patch.object(winsys, "window_missing_files", return_value=[]), \
+                    unittest.mock.patch.object(window2, "_auto_report_window_issue", lambda *a, **k: None):
+                window2._open_with_recovery(
+                    root / "window",
+                    launcher=lambda *a, **k: (_ for _ in ()).throw(OSError("exe blocked")),
+                    browser=opened2.append,
+                    close_all=lambda **k: None,
+                )
+            self.assertEqual(opened2, [window2.url])
+            self.assertTrue(window2._browser_fallback)
+            self.assertFalse(window2._browser_fallback_no_wv2)

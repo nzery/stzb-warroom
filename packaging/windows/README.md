@@ -1,6 +1,6 @@
 # Windows 整合包：构建、更新与发布
 
-玩家上手见 [README](../../README.md)，贡献者测试见 [CONTRIBUTING](../../CONTRIBUTING.md)。以下操作从仓库根目录执行。Windows 整合包自带 Python 和 Electron，解压整个文件夹后双击 `stzb-warroom.exe`，无需另外安装 Python 或 Node.js。
+玩家上手见 [README](../../README.md)，贡献者测试见 [CONTRIBUTING](../../CONTRIBUTING.md)。以下操作从仓库根目录执行。Windows 整合包自带 Python 和窗口壳（默认 Electron，支持 `-WindowEngine webview2` 使用纯 Go 原生 WebView2 轻壳），解压整个文件夹后双击 `stzb-warroom.exe`，无需另外安装 Python 或 Node.js。
 
 ## 一、选对流程
 
@@ -34,8 +34,8 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1 -Server htt
     -Site https://example.com -Version 1.0.2
 ```
 
-- `-Server`、`-Site` 默认取 `ST_SERVER`、`ST_SITE`。可选的 `-Transport` 默认取 `ST_TRANSPORT_BIN`，指向已准备好的组件文件。`-Include` 只用于有权分发的附带文件。
-- `-Version` 默认取 `GITHUB_REF_NAME`，去掉前缀 `v` 后使用点分数字版本。不是数字版本时，以 `git describe --tags --abbrev=0 --match "v*"` 找到的最近可达标签为基础，追加 `GITHUB_RUN_NUMBER`（本机默认 `0`）。例如 `v1.7.2` 加第 38 次运行得到 `1.7.2.38`。找不到可用数字标签才退回 `0.0.0`，手动构建不再固定为 `0.0.0`。
+- `-Server`、`-Site` 默认取 `ST_SERVER`、`ST_SITE`。可选的 `-Transport` 默认取 `ST_TRANSPORT_BIN`，指向已准备好的组件文件。`-WindowEngine` 支持 `electron`（默认）和 `webview2`（需 Go 1.24 编译 `window-native/`，不含 Electron 运行时，完整包约 15 MB；`workflow_dispatch` 同步提供 `window_engine` 与可选 `version` 覆盖输入）。`-Include` 只用于有权分发的附带文件。
+- `-Version` 默认取 `GITHUB_REF_NAME`，去掉前缀 `v` 后使用点分数字版本（最多 4 段，显式传入非法版本会直接报错）。不是数字版本时，以 `git describe --tags --abbrev=0 --match "v*"` 找到的最近可达标签为基础，追加 `GITHUB_RUN_NUMBER`（本机默认 `0`）。例如 `v1.7.2` 加第 38 次运行得到 `1.7.2.38`。找不到可用数字标签才退回 `0.0.0`，手动构建不再固定为 `0.0.0`。
 - 脚本写入 `stzb_warroom/_version.py`，不手改源码版本。PyInstaller 以 [launcher.py](launcher.py) 为入口，采用 `--onedir --windowed` 模式，带图标和页面，不带 tkinter。
 - Electron 和 rcedit 按脚本中固定的版本与 SHA-256 下载，缓存到 `build\downloads`。升级 Electron 要一起更新 `$electronVersion` 和 `$downloads` 中的摘要。脚本只保留中英文语言包，用 rcedit 设置程序名称、图标和版本。
 
@@ -45,8 +45,9 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1 -Server htt
 build\dist\stzb-warroom\
 ├── stzb-warroom.exe       程序入口
 ├── _internal\             Python 运行文件和 stzb_warroom\ui 页面
-├── window\                Electron（stzb-window.exe）
-│   └── resources\app\     bootstrap.js、main.js、两个 preload、package.json 和图标
+├── window\                窗口壳（stzb-window.exe）
+│   ├── resources\app\     Electron 模式：bootstrap.js、main.js、两个 preload、package.json 和图标
+│   └── window.json        WebView2 模式：{"engine":"webview2"} 与 icon.ico（不打包 Electron）
 ├── transport\             可选：stzb-transport.exe
 ├── 使用说明.txt            从 packaging\windows\ 原样复制
 └── config.json            地址、版本和 runtime
@@ -69,7 +70,7 @@ build\dist\stzb-warroom\
 
 判断依据是 [release.py](release.py) 生成的 runtime 和 [update.py](../../stzb_warroom/update.py) 读取到的更新信息。不要只看改动的目录。
 
-- **完整包**：`launcher.py`、[window-bootstrap.js](window-bootstrap.js)、Python、PyInstaller、Electron 版本变更，或打入程序的外部 Python 模块清单、运行文件名、窗口中不可增量更新的文件内容等改变，都会影响 runtime。即使只改 Python 业务代码，新增模块依赖也可能导致 runtime 变化。
+- **完整包**：`launcher.py`、[window-bootstrap.js](window-bootstrap.js)、Python、PyInstaller、Electron 版本或 WebView2 原生壳二进制（`window-native/`）变更，以及打入程序的外部 Python 模块清单、运行文件名、窗口中不可增量更新的文件内容等改变，都会影响 runtime。`webview2` 模式下 `window.json` 与 `stzb-window.exe` PE 版本固定，仅修改 Python/UI 代码不改变 runtime，仍走 `app.zip` 增量更新。即使只改 Python 业务代码，新增模块依赖也可能导致 runtime 变化。
 - **代码包**：支持增量更新且 runtime 相同的整合包，可以更新 Python 代码、页面和上表中的三个 Electron 脚本。自 `v1.39.1` 起，打包时将窗口入口改为 `bootstrap.js`，这三个脚本的内容不再计入 runtime。早期没有该入口的包不能靠代码包切换到新入口。
 - **可选网络组件**：独立打包，不改变 runtime。客户端按组件 exe 摘要判断是否已有相同文件，不必随每次客户端发版重复下载。在“关于”页点“检查更新”也可检查组件。
 
@@ -110,7 +111,7 @@ build\dist\stzb-warroom\
 ### 窗口和网络组件
 
 - `launcher.py` 不带参数启动窗口，`--background` 用于登录后先在后台运行；其他参数传给命令行入口。整合包没有控制台，命令行排查请用源码 `python -m stzb_warroom`。
-- 本机窗口由 [webui.py](../../stzb_warroom/webui.py) 和 Electron 显示。窗口数据在 `%LOCALAPPDATA%\stzb-warroom\window`，外部链接交给默认浏览器。内置窗口无法使用时可回退到浏览器，但浏览器不能使用置顶小窗和桌面弹窗。
+- 本机窗口由 [webui.py](../../stzb_warroom/webui.py) 和窗口壳（Electron 或 WebView2 原生壳）显示。窗口数据在 `%LOCALAPPDATA%\stzb-warroom\window`，外部链接交给默认浏览器。内置窗口无法使用或系统未安装 Microsoft Edge WebView2 运行时（退出码 10）时自动回退到浏览器；原生 WebView2 壳的顶部悬浮横幅由 Win32 GDI+ 绘制，主窗因缺 WebView2 回退浏览器时仍可弹窗提醒。
 - Windows 10（2004 及以后）和 Windows 11 可用内置 PktMon，启动时可能要确认权限。“设置 → 网络组件”默认选“自动（推荐）”：通常优先用可用的 Wireshark 和 Npcap，必要时尝试内置抓包。“仅 Wireshark”不会自动切换。手动指定 `dumpcap.exe` 后，自动模式优先用指定方式；选择“Windows 内置抓包”时，保存路径不会切换当前方式。
 - `dumpcap.exe` 的查找顺序见 [capture.py](../../stzb_warroom/capture.py)：`ST_DUMPCAP`、手动选择的路径、注册表、PATH、标准安装目录和本地固定磁盘常用目录。没有可用组件时，可从窗口安装 Wireshark 或手动选择 `dumpcap.exe`。
 

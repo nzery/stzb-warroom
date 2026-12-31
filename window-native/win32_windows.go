@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"unicode/utf16"
 	"unsafe"
@@ -31,8 +32,6 @@ var (
 	procGetWindowRect                 = modUser32.NewProc("GetWindowRect")
 	procGetClientRect                 = modUser32.NewProc("GetClientRect")
 	procSetWindowTextW                = modUser32.NewProc("SetWindowTextW")
-	procGetWindowLongPtrW             = modUser32.NewProc("GetWindowLongPtrW")
-	procSetWindowLongPtrW             = modUser32.NewProc("SetWindowLongPtrW")
 	procDefWindowProcW                = modUser32.NewProc("DefWindowProcW")
 	procGetMessageW                   = modUser32.NewProc("GetMessageW")
 	procTranslateMessage              = modUser32.NewProc("TranslateMessage")
@@ -43,15 +42,11 @@ var (
 	procSetForegroundWindow           = modUser32.NewProc("SetForegroundWindow")
 	procIsIconic                      = modUser32.NewProc("IsIconic")
 	procIsWindow                      = modUser32.NewProc("IsWindow")
-	procIsWindowVisible               = modUser32.NewProc("IsWindowVisible")
 	procFindWindowW                   = modUser32.NewProc("FindWindowW")
 	procLoadImageW                    = modUser32.NewProc("LoadImageW")
 	procLoadIconW                     = modUser32.NewProc("LoadIconW")
 	procLoadCursorW                   = modUser32.NewProc("LoadCursorW")
 	procGetCursorPos                  = modUser32.NewProc("GetCursorPos")
-	procMonitorFromPoint              = modUser32.NewProc("MonitorFromPoint")
-	procMonitorFromWindow             = modUser32.NewProc("MonitorFromWindow")
-	procMonitorFromRect               = modUser32.NewProc("MonitorFromRect")
 	procGetMonitorInfoW               = modUser32.NewProc("GetMonitorInfoW")
 	procEnumDisplayMonitors           = modUser32.NewProc("EnumDisplayMonitors")
 	procAdjustWindowRectEx            = modUser32.NewProc("AdjustWindowRectEx")
@@ -66,6 +61,7 @@ var (
 	procEmptyClipboard                = modUser32.NewProc("EmptyClipboard")
 	procSetClipboardData              = modUser32.NewProc("SetClipboardData")
 	procGetKeyState                   = modUser32.NewProc("GetKeyState")
+	procGetAsyncKeyState              = modUser32.NewProc("GetAsyncKeyState")
 	procSetCapture                    = modUser32.NewProc("SetCapture")
 	procReleaseCapture                = modUser32.NewProc("ReleaseCapture")
 	procTrackMouseEvent               = modUser32.NewProc("TrackMouseEvent")
@@ -94,11 +90,11 @@ var (
 
 	procShellExecuteW = modShell32.NewProc("ShellExecuteW")
 
-	procRegOpenKeyExW     = modAdvapi32.NewProc("RegOpenKeyExW")
-	procRegQueryValueExW  = modAdvapi32.NewProc("RegQueryValueExW")
-	procRegCloseKey       = modAdvapi32.NewProc("RegCloseKey")
-	procGetDpiForMonitor  = modShcore.NewProc("GetDpiForMonitor")
-	procDwmSetWindowAttr  = modDwmapi.NewProc("DwmSetWindowAttribute")
+	procRegOpenKeyExW    = modAdvapi32.NewProc("RegOpenKeyExW")
+	procRegQueryValueExW = modAdvapi32.NewProc("RegQueryValueExW")
+	procRegCloseKey      = modAdvapi32.NewProc("RegCloseKey")
+	procGetDpiForMonitor = modShcore.NewProc("GetDpiForMonitor")
+	procDwmSetWindowAttr = modDwmapi.NewProc("DwmSetWindowAttribute")
 )
 
 const (
@@ -109,9 +105,7 @@ const (
 	WS_THICKFRAME       = 0x00040000
 	WS_MINIMIZEBOX      = 0x00020000
 	WS_MAXIMIZEBOX      = 0x00010000
-	WS_VISIBLE          = 0x10000000
 	WS_CLIPCHILDREN     = 0x02000000
-	WS_CLIPSIBLINGS     = 0x04000000
 	WS_OVERLAPPEDWINDOW = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
 
 	WS_EX_TOPMOST    = 0x00000008
@@ -119,15 +113,12 @@ const (
 	WS_EX_LAYERED    = 0x00080000
 	WS_EX_NOACTIVATE = 0x08000000
 
-	GWL_STYLE = ^uintptr(15) // -16
-
 	SW_HIDE           = 0
 	SW_SHOWNORMAL     = 1
 	SW_SHOWNOACTIVATE = 4
 	SW_SHOW           = 5
 	SW_RESTORE        = 9
 
-	HWND_TOP       = uintptr(0)
 	HWND_TOPMOST   = ^uintptr(0) // -1
 	HWND_NOTOPMOST = ^uintptr(1) // -2
 
@@ -138,35 +129,34 @@ const (
 	SWP_FRAMECHANGED = 0x0020
 	SWP_SHOWWINDOW   = 0x0040
 
-	WM_DESTROY       = 0x0002
-	WM_MOVE          = 0x0003
-	WM_SIZE          = 0x0005
-	WM_ACTIVATE      = 0x0006
-	WM_SETFOCUS      = 0x0007
-	WM_CLOSE         = 0x0010
-	WM_ERASEBKGND    = 0x0014
-	WM_MOUSEACTIVATE = 0x0021
-	WM_GETMINMAXINFO = 0x0024
-	WM_COPYDATA      = 0x004A
-	WM_NCCALCSIZE    = 0x0083
-	WM_NCHITTEST     = 0x0084
-	WM_NCLBUTTONDOWN = 0x00A1
-	WM_TIMER         = 0x0113
-
-	HTCAPTION = 2
-	WM_MOUSEMOVE     = 0x0200
-	WM_LBUTTONDOWN   = 0x0201
-	WM_LBUTTONUP     = 0x0202
-	WM_SIZING        = 0x0214
+	WM_DESTROY        = 0x0002
+	WM_MOVE           = 0x0003
+	WM_SIZE           = 0x0005
+	WM_ACTIVATE       = 0x0006
+	WM_SETFOCUS       = 0x0007
+	WM_CLOSE          = 0x0010
+	WM_ERASEBKGND     = 0x0014
+	WM_MOUSEACTIVATE  = 0x0021
+	WM_GETMINMAXINFO  = 0x0024
+	WM_COPYDATA       = 0x004A
+	WM_NCCALCSIZE     = 0x0083
+	WM_NCHITTEST      = 0x0084
+	WM_NCLBUTTONDOWN  = 0x00A1
+	WM_TIMER          = 0x0113
+	WM_MOUSEMOVE      = 0x0200
+	WM_LBUTTONDOWN    = 0x0201
+	WM_LBUTTONUP      = 0x0202
+	WM_SIZING         = 0x0214
 	WM_CAPTURECHANGED = 0x0215
-	WM_EXITSIZEMOVE  = 0x0232
-	WM_MOUSELEAVE    = 0x02A3
-	WM_DPICHANGED    = 0x02E0
-	WM_APP_RUN       = 0x8000 + 42
+	WM_EXITSIZEMOVE   = 0x0232
+	WM_MOUSELEAVE     = 0x02A3
+	WM_DPICHANGED     = 0x02E0
+	WM_APP_RUN        = 0x8000 + 42
 
 	MA_NOACTIVATE = 3
 
 	HTCLIENT      = 1
+	HTCAPTION     = 2
 	HTLEFT        = 10
 	HTRIGHT       = 11
 	HTTOP         = 12
@@ -179,8 +169,7 @@ const (
 	SIZE_MINIMIZED = 1
 	WA_INACTIVE    = 0
 
-	MONITOR_DEFAULTTONEAREST = 2
-	MDT_EFFECTIVE_DPI        = 0
+	MDT_EFFECTIVE_DPI = 0
 
 	IMAGE_ICON      = 1
 	LR_LOADFROMFILE = 0x0010
@@ -201,23 +190,29 @@ const (
 	REG_SZ             = 1
 	REG_DWORD          = 4
 
-	ULW_ALPHA   = 0x00000002
-	AC_SRC_OVER = 0x00
-	AC_SRC_ALPHA = 0x01
-	TME_LEAVE   = 0x00000002
+	ULW_ALPHA      = 0x00000002
+	AC_SRC_OVER    = 0x00
+	AC_SRC_ALPHA   = 0x01
+	TME_LEAVE      = 0x00000002
 	DIB_RGB_COLORS = 0
 
 	COINIT_APARTMENTTHREADED = 0x2
 	S_OK                     = 0
 	E_NOINTERFACE            = 0x80004002
 
-	VK_CONTROL = 0x11
-	VK_SHIFT   = 0x10
-	VK_MENU    = 0x12
+	VK_LBUTTON = 0x01
 	VK_TAB     = 0x09
+	VK_SHIFT   = 0x10
+	VK_CONTROL = 0x11
+	VK_MENU    = 0x12
 	VK_F11     = 0x7A
 	VK_F12     = 0x7B
 )
+
+// hrOK checks a 32-bit Win32/COM HRESULT safely on 64-bit Windows (upper 32 bits of RAX are undefined).
+func hrOK(hr uintptr) bool {
+	return int32(hr) == S_OK
+}
 
 type w32Rect struct {
 	Left, Top, Right, Bottom int32
@@ -322,7 +317,6 @@ func utf16PtrToString(p *uint16) string {
 	if p == nil {
 		return ""
 	}
-	// Walk until NUL terminator (bounded for safety).
 	var buf []uint16
 	for i := uintptr(0); i < 65536; i++ {
 		v := *(*uint16)(unsafe.Add(unsafe.Pointer(p), i*2))
@@ -335,7 +329,6 @@ func utf16PtrToString(p *uint16) string {
 }
 
 func initDPIAwareness() string {
-	// Per-Monitor V2 (-4), fallback to System Aware (-2), then SetProcessDPIAware.
 	if procSetProcessDpiAwarenessContext.Find() == nil {
 		if r, _, _ := procSetProcessDpiAwarenessContext.Call(^uintptr(3)); r != 0 {
 			return "pmv2"
@@ -363,7 +356,7 @@ func getWindowDPI(hwnd uintptr) int {
 func getMonitorDPI(hmon uintptr) int {
 	if hmon != 0 && procGetDpiForMonitor.Find() == nil {
 		var dx, dy uint32
-		if hr, _, _ := procGetDpiForMonitor.Call(hmon, MDT_EFFECTIVE_DPI, uintptr(unsafe.Pointer(&dx)), uintptr(unsafe.Pointer(&dy))); hr == 0 && dx >= 72 && dx <= 480 {
+		if hr, _, _ := procGetDpiForMonitor.Call(hmon, MDT_EFFECTIVE_DPI, uintptr(unsafe.Pointer(&dx)), uintptr(unsafe.Pointer(&dy))); hrOK(hr) && dx >= 72 && dx <= 480 {
 			return int(dx)
 		}
 	}
@@ -371,44 +364,53 @@ func getMonitorDPI(hmon uintptr) int {
 }
 
 func scaleDPI(dip, dpi int) int {
-	if dpi <= 0 {
-		dpi = 96
+	return DIPToPhys(dip, dpi)
+}
+
+// Package-level single callback for EnumDisplayMonitors so we never exhaust Go's 2000 callback slot limit.
+var (
+	enumDisplaysMu  sync.Mutex
+	enumDisplaysBuf []DisplayInfo
+	enumDisplaysCB  = syscall.NewCallback(enumDisplayMonitorProc)
+)
+
+func enumDisplayMonitorProc(hmon, hdc uintptr, lprc *w32Rect, lparam uintptr) uintptr {
+	var mi w32MonitorInfo
+	mi.CbSize = uint32(unsafe.Sizeof(mi))
+	if r, _, _ := procGetMonitorInfoW.Call(hmon, uintptr(unsafe.Pointer(&mi))); r != 0 {
+		info := DisplayInfo{
+			ID: len(enumDisplaysBuf),
+			Bounds: Rect{
+				X:      int(mi.RcMonitor.Left),
+				Y:      int(mi.RcMonitor.Top),
+				Width:  int(mi.RcMonitor.Right - mi.RcMonitor.Left),
+				Height: int(mi.RcMonitor.Bottom - mi.RcMonitor.Top),
+			},
+			WorkArea: Rect{
+				X:      int(mi.RcWork.Left),
+				Y:      int(mi.RcWork.Top),
+				Width:  int(mi.RcWork.Right - mi.RcWork.Left),
+				Height: int(mi.RcWork.Bottom - mi.RcWork.Top),
+			},
+			DPI: getMonitorDPI(hmon),
+		}
+		if mi.DwFlags&1 != 0 {
+			enumDisplaysBuf = append([]DisplayInfo{info}, enumDisplaysBuf...)
+		} else {
+			enumDisplaysBuf = append(enumDisplaysBuf, info)
+		}
 	}
-	return (dip*dpi + 48) / 96
+	return 1
 }
 
 func getDisplays() []DisplayInfo {
-	var list []DisplayInfo
-	cb := syscall.NewCallback(func(hmon, hdc uintptr, lprc *w32Rect, lparam uintptr) uintptr {
-		var mi w32MonitorInfo
-		mi.CbSize = uint32(unsafe.Sizeof(mi))
-		if r, _, _ := procGetMonitorInfoW.Call(hmon, uintptr(unsafe.Pointer(&mi))); r != 0 {
-			info := DisplayInfo{
-				ID: len(list),
-				Bounds: Rect{
-					X:      int(mi.RcMonitor.Left),
-					Y:      int(mi.RcMonitor.Top),
-					Width:  int(mi.RcMonitor.Right - mi.RcMonitor.Left),
-					Height: int(mi.RcMonitor.Bottom - mi.RcMonitor.Top),
-				},
-				WorkArea: Rect{
-					X:      int(mi.RcWork.Left),
-					Y:      int(mi.RcWork.Top),
-					Width:  int(mi.RcWork.Right - mi.RcWork.Left),
-					Height: int(mi.RcWork.Bottom - mi.RcWork.Top),
-				},
-				DPI: getMonitorDPI(hmon),
-			}
-			// Put primary monitor (DwFlags & 1 != 0) first.
-			if mi.DwFlags&1 != 0 {
-				list = append([]DisplayInfo{info}, list...)
-			} else {
-				list = append(list, info)
-			}
-		}
-		return 1
-	})
-	procEnumDisplayMonitors.Call(0, 0, cb, 0)
+	enumDisplaysMu.Lock()
+	enumDisplaysBuf = enumDisplaysBuf[:0]
+	procEnumDisplayMonitors.Call(0, 0, enumDisplaysCB, 0)
+	list := make([]DisplayInfo, len(enumDisplaysBuf))
+	copy(list, enumDisplaysBuf)
+	enumDisplaysMu.Unlock()
+
 	for i := range list {
 		list[i].ID = i
 	}
@@ -492,7 +494,6 @@ func loadAppIcons() (bigIcon, smallIcon uintptr) {
 	}
 	if bigIcon == 0 {
 		hInst, _, _ := procGetModuleHandleW.Call(0)
-		// Resource ID 1 is where rcedit places the exe icon.
 		bigIcon, _, _ = procLoadImageW.Call(hInst, 1, IMAGE_ICON, 48, 48, LR_DEFAULTSIZE)
 		smallIcon, _, _ = procLoadImageW.Call(hInst, 1, IMAGE_ICON, 16, 16, LR_DEFAULTSIZE)
 	}
@@ -593,8 +594,7 @@ func applyDarkTitleBar(hwnd uintptr, dark bool) {
 	if dark {
 		v = 1
 	}
-	// DWMWA_USE_IMMERSIVE_DARK_MODE = 20 (Win10 2004+/Win11), fallback 19 (Win10 1903-1909).
-	if hr, _, _ := procDwmSetWindowAttr.Call(hwnd, 20, uintptr(unsafe.Pointer(&v)), 4); hr != 0 {
+	if hr, _, _ := procDwmSetWindowAttr.Call(hwnd, 20, uintptr(unsafe.Pointer(&v)), 4); !hrOK(hr) {
 		procDwmSetWindowAttr.Call(hwnd, 19, uintptr(unsafe.Pointer(&v)), 4)
 	}
 }
@@ -602,6 +602,17 @@ func applyDarkTitleBar(hwnd uintptr, dark bool) {
 func isKeyDown(vk int) bool {
 	r, _, _ := procGetKeyState.Call(uintptr(vk))
 	return (uint16(r) & 0x8000) != 0
+}
+
+func isMouseLeftDown() bool {
+	r, _, _ := procGetAsyncKeyState.Call(VK_LBUTTON)
+	return (uint16(r) & 0x8000) != 0
+}
+
+func packCursorLParam() uintptr {
+	var pt w32Point
+	procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+	return uintptr(uint16(int16(pt.X))) | (uintptr(uint16(int16(pt.Y))) << 16)
 }
 
 func windowsBuildDiag() string {

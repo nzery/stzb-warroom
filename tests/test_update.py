@@ -268,6 +268,38 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.build("e", ["json"])
 
+    def test_webview2_runtime_is_stable_across_code_only_releases(self):
+        base = ["json", "stzb_warroom", "stzb_warroom.app"] + [f"m{n}" for n in range(20)]
+
+        def build_wv2(name, modules, exe_bytes=b"MZ-v1", ui_text="v1"):
+            package, work = self.root / name / "dist", self.root / name / "work"
+            for rel, data in (
+                ("_internal/base_library.zip", b"x"),
+                ("_internal/python312.dll", b"x"),
+                ("_internal/stzb_warroom/ui/index.html", ui_text.encode()),
+                ("window/stzb-window.exe", exe_bytes),
+                ("window/window.json", b'{"engine":"webview2"}'),
+                ("window/icon.ico", b"ico"),
+                ("stzb-warroom.exe", name.encode()),
+            ):
+                p = package / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data)
+            work.mkdir(parents=True)
+            toc = [(module, f"C:\\py\\{module}.py", "PYMODULE") for module in modules]
+            (work / "PYZ-00.toc").write_text(repr(("C:\\work\\PYZ-00.pyz", toc)))
+            return self.release.runtime(package, work, "", window_engine="webview2")
+
+        r1 = build_wv2("wv1", base, exe_bytes=b"MZ-v1", ui_text="1.40.56")
+        r2 = build_wv2("wv2", base + ["stzb_warroom.newmod"], exe_bytes=b"MZ-v1", ui_text="1.40.57")
+        r3 = build_wv2("wv3", base, exe_bytes=b"MZ-v2-changed", ui_text="1.40.57")
+        self.assertEqual(r1, r2)  # Python/UI-only release must preserve runtime for app.zip incremental updates
+        self.assertNotEqual(r1, r3)  # Native shell exe change invalidates runtime
+        # Guard build.ps1 so webview2 never stamps $Version into window.json or stzb-window.exe PE version.
+        build_ps1 = (ROOT / "packaging" / "windows" / "build.ps1").read_text(encoding="utf-8")
+        self.assertIn('$winMeta = @{ engine = "webview2" }', build_ps1)
+        self.assertIn('$winPeVersion = if ($WindowEngine -eq "webview2") { "1.0.0" } else { $Version }', build_ps1)
+
     def test_code_zip_includes_hot_updatable_electron_scripts(self):
         archive_path = self.root / "app.zip"
         self.release.code_zip(archive_path)

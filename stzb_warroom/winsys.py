@@ -166,11 +166,19 @@ def webview2_runtime_info():
     return {"installed": False, "version": None, "channel": None, "scope": None}
 
 
+def _window_dir(folder=None):
+    """Resolve the active window shell directory (honoring ST_WINDOW_EXE when folder is omitted)."""
+    if folder is None:
+        override = os.environ.get("ST_WINDOW_EXE")
+        if override and Path(override).is_file():
+            return Path(override).resolve().parent
+        folder = frozen_folder()
+    return Path(folder) / "window"
+
+
 def window_engine(folder=None):
     """Detect whether the packaged window folder uses the native WebView2 shell or Electron."""
-    if folder is None:
-        folder = frozen_folder()
-    window_dir = Path(folder) / "window"
+    window_dir = _window_dir(folder)
     meta_path = window_dir / "window.json"
     if meta_path.is_file():
         try:
@@ -181,8 +189,9 @@ def window_engine(folder=None):
         except (OSError, ValueError):
             pass
     exe_name = "stzb-window.exe" if WINDOWS else "stzb-window"
-    if (window_dir / exe_name).is_file() and (window_dir / "WebView2Loader.dll").is_file() \
-            and not (window_dir / "resources").is_dir():
+    if (window_dir / exe_name).is_file() \
+            and not (window_dir / "resources").is_dir() \
+            and not (window_dir / "icudtl.dat").is_file():
         return "webview2"
     return "electron"
 
@@ -190,10 +199,12 @@ def window_engine(folder=None):
 def window_missing_files(folder=None):
     """Packaged window files missing on disk (e.g. archive temp dir cleaned or incomplete extract)."""
     if folder is None:
+        override = os.environ.get("ST_WINDOW_EXE")
+        if override and Path(override).is_file():
+            return []
         if not getattr(sys, "frozen", False):
             return []
-        folder = frozen_folder()
-    window_dir = Path(folder) / "window"
+    window_dir = _window_dir(folder)
     exe_name = "stzb-window.exe" if WINDOWS else "stzb-window"
     if window_engine(folder) == "webview2":
         return [] if (window_dir / exe_name).is_file() else [exe_name]
@@ -214,9 +225,7 @@ def window_missing_files(folder=None):
 
 def window_install_info(folder=None):
     """Summary of the packaged window folder for diagnostics (safe to call from source too)."""
-    if folder is None:
-        folder = frozen_folder()
-    window_dir = Path(folder) / "window"
+    window_dir = _window_dir(folder)
     exe_name = "stzb-window.exe" if WINDOWS else "stzb-window"
     exe_path = window_dir / exe_name
     exists = window_dir.is_dir()

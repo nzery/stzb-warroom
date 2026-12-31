@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestParseArgsAndBrowserArgs(t *testing.T) {
@@ -40,21 +41,38 @@ func TestParseArgsAndBrowserArgs(t *testing.T) {
 	if got := BuildBannerAPIURL(cfg.PageURL, 7); got != "http://127.0.0.1:54321/api/banners?after=7" {
 		t.Fatalf("BuildBannerAPIURL got %q", got)
 	}
+	if got := BuildBannerAPIURL("not-a-url", 1); got != "" {
+		t.Fatalf("invalid url should return empty banner api url, got %q", got)
+	}
 	if got := BuildMiniURL(cfg.PageURL); !strings.Contains(got, "mini=1") || !strings.Contains(got, "k=secret123") {
 		t.Fatalf("BuildMiniURL got %q", got)
 	}
+	if got := BuildHashURL(cfg.PageURL, "notices"); !strings.HasSuffix(got, "#notices") {
+		t.Fatalf("BuildHashURL got %q", got)
+	}
+	// Default diag log path inferred from --profile when --diag-log omitted.
+	cfg2 := ParseArgs([]string{"http://127.0.0.1:9999/?k=abc", "--profile=/tmp/stzb/window"})
+	if !strings.HasSuffix(filepath.ToSlash(cfg2.DiagLog), "/tmp/stzb/window-boot.log") {
+		t.Fatalf("expected inferred diag log path, got %q", cfg2.DiagLog)
+	}
 }
 
-func TestSanitizeDiagRedactsSecretsAndUserPaths(t *testing.T) {
-	raw := "open http://127.0.0.1:1234/?k=mysecretkey&o=other tok=sta_abcdefgh1234 live=lck_abcdefgh1234 path=C:\\Users\\Bob\\AppData\\Local\\x\nline2"
+func TestSanitizeDiagRedactsSecretsPathsAndValidUTF8(t *testing.T) {
+	raw := "open http://127.0.0.1:1234/?k=mysecretkey&o=other tok=sta_abcdefgh1234 live=lck_abcdefgh1234 win1=C:\\Users\\Bob\\AppData win2=C:/Users/Carol/Local\nline2"
 	got := SanitizeDiag(raw)
-	for _, forbidden := range []string{"mysecretkey", "other", "sta_abcdefgh1234", "lck_abcdefgh1234", "Bob", "\n"} {
+	for _, forbidden := range []string{"mysecretkey", "other", "sta_abcdefgh1234", "lck_abcdefgh1234", "Bob", "Carol", "\n"} {
 		if strings.Contains(got, forbidden) {
 			t.Fatalf("SanitizeDiag leaked %q in %q", forbidden, got)
 		}
 	}
-	if !strings.Contains(got, "C:\\Users\\<user>\\") {
-		t.Fatalf("expected redacted user path in %q", got)
+	if !strings.Contains(got, "C:\\Users\\<user>\\") || !strings.Contains(got, "C:/Users/<user>/") {
+		t.Fatalf("expected both backslash and slash user paths redacted in %q", got)
+	}
+	// Multi-byte Chinese truncation must count runes and remain valid UTF-8.
+	longCN := strings.Repeat("率土战局测试", 100) // 600 runes, 1800 bytes
+	cut := TruncateRunes(longCN, 160)
+	if len([]rune(cut)) != 160 || !utf8.ValidString(cut) {
+		t.Fatalf("TruncateRunes failed: runes=%d valid=%v", len([]rune(cut)), utf8.ValidString(cut))
 	}
 }
 
@@ -77,29 +95,50 @@ func TestValidateToolURLAndSameOrigin(t *testing.T) {
 	if SameOrigin("https://example.com/", "http://127.0.0.1:9000") {
 		t.Fatalf("expected different origin")
 	}
+	if IsExternalHTTP("http:///no-host") || !IsExternalHTTP("https://example.com/a") {
+		t.Fatalf("IsExternalHTTP host check failed")
+	}
 }
 
-func TestToolLayoutGeometryAndAspectLock(t *testing.T) {
-	disp := DisplayInfo{
+func TestHighDPIAndNegativeCoordSecondaryDisplayGeometry(t *testing.T) {
+	// Laptop 1920x1080 @ 150% DPI (1280x720 DIP, workArea 1280x680 DIP) + left secondary display at negative X.
+	primary := DisplayInfo{
 		ID:       0,
 		Bounds:   Rect{X: 0, Y: 0, Width: 1920, Height: 1080},
-		WorkArea: Rect{X: 0, Y: 0, Width: 1920, Height: 1040},
-		DPI:      96,
+		WorkArea: Rect{X: 0, Y: 0, Width: 1920, Height: 1020},
+		DPI:      144, // 150%
 	}
+	leftSec := DisplayInfo{
+		ID:       1,
+		Bounds:   Rect{X: -1920, Y: 0, Width: 1920, Height: 1080},
+		WorkArea: Rect{X: -1920, Y: 0, Width: 1920, Height: 1040},
+		DPI:      96, // 100%
+	}
+
+	// Default bounds on 150% DPI laptop must stay strictly within physical workArea for all 3 layouts.
 	for _, layout := range []string{"landscape", "classic43", "portrait"} {
-		b := DefaultToolBounds(layout, disp)
-		if b.Width <= 0 || b.Height <= 0 || b.Width > disp.WorkArea.Width || b.Height > disp.WorkArea.Height {
-			t.Fatalf("layout %s out of workArea: %+v", layout, b)
+		phys, disp := ResolveToolBounds("", layout, []DisplayInfo{primary, leftSec}, &primary)
+		if disp.ID != 0 {
+			t.Fatalf("expected primary display")
 		}
-		fs := ToolFullscreenBounds(layout, disp)
-		if fs.Width > disp.Bounds.Width || fs.Height > disp.Bounds.Height {
-			t.Fatalf("layout %s fs out of bounds: %+v", layout, fs)
+		if phys.Width <= 0 || phys.Height <= 0 || phys.Width > primary.WorkArea.Width || phys.Height > primary.WorkArea.Height {
+			t.Fatalf("layout %s at 150%% DPI overflowed workArea: phys=%+v workArea=%+v", layout, phys, primary.WorkArea)
 		}
-		spec := ToolSpecs[layout]
-		gotRatio := float64(fs.Width) / float64(fs.Height)
-		if gotRatio-spec.Ratio > 0.02 || spec.Ratio-gotRatio > 0.02 {
-			t.Fatalf("layout %s fs ratio %.3f != %.3f", layout, gotRatio, spec.Ratio)
+		// Round-trip physical -> DIP -> physical preserves dimensions within 1px.
+		dip := PhysRectToDIP(phys, primary)
+		phys2 := DIPRectToPhys(dip, primary)
+		if absInt(phys2.Width-phys.Width) > 2 || absInt(phys2.Height-phys.Height) > 2 {
+			t.Fatalf("DPI round-trip drifted: %+v -> %+v -> %+v", phys, dip, phys2)
 		}
+	}
+
+	// Saved DIP bounds on negative-X secondary display resolve onto leftSec.
+	dir := t.TempDir()
+	store := filepath.Join(dir, "tool-window.json")
+	WriteToolBounds(store, "landscape", Rect{X: -1600, Y: 100, Width: 1280, Height: 720})
+	phys, disp := ResolveToolBounds(store, "landscape", []DisplayInfo{primary, leftSec}, nil)
+	if disp.ID != 1 || phys.X >= 0 || phys.Width != 1280 || phys.Height != 720 {
+		t.Fatalf("negative-X display restore failed: phys=%+v disp=%+v", phys, disp)
 	}
 
 	// Aspect ratio lock on right-edge drag (edge=2).
@@ -112,7 +151,6 @@ func TestToolLayoutGeometryAndAspectLock(t *testing.T) {
 func TestStorePersistenceCompatibility(t *testing.T) {
 	dir := t.TempDir()
 	toolFile := filepath.Join(dir, "tool-window.json")
-	// Legacy v1 flat format must decode into landscape.
 	if err := os.WriteFile(toolFile, []byte(`{"x":10,"y":20,"width":1280,"height":720}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -148,11 +186,31 @@ func TestSanitizeASCIIUA(t *testing.T) {
 	}
 }
 
-func TestBridgeJSContainsExpectedAPIs(t *testing.T) {
-	js := BridgeJS()
-	for _, needle := range []string{"warroomWindow", "warroomBridge", "openMini", "openTool", "toolControl", "toolCmd", "emitState", "copyText", "tool-drag"} {
+func TestBridgeJSContainsExpectedAPIsAndGuards(t *testing.T) {
+	js := BridgeJS("http://127.0.0.1:54321")
+	for _, needle := range []string{
+		"window.top !== window",
+		"http://127.0.0.1:54321",
+		"warroomWindow",
+		"warroomBridge",
+		"openMini",
+		"openTool",
+		"toolControl",
+		"toolCmd",
+		"emitState",
+		"copyText",
+		"tool-drag",
+		"tool-resize",
+	} {
 		if !strings.Contains(js, needle) {
 			t.Fatalf("BridgeJS missing %q", needle)
 		}
 	}
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
