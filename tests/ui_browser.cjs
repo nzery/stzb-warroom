@@ -999,11 +999,44 @@ async function checkLiveTool(browser) {
         window.__emitToolState({ ...window.__lastSnap, view: 'gap', analyzing: false, autoMode: false });
       });
       await page.keyboard.press('Space');
-      await page.keyboard.press('n');
       await page.evaluate(() => {
-        window.__emitToolState({ ...window.__lastSnap, preview: true });
+        window.__emitToolState({
+          ...window.__lastSnap,
+          view: 'roster',
+          mustHero: 100478,
+          mustOptions: [
+            { id: 100478, label: '陆逊·S2', red: 5, isNewMeta: true },
+            { id: 100800, label: '蒋琬·XP', red: 0, isNewMeta: false },
+          ],
+        });
       });
-      await page.locator('.lc-now-badges .tag', { hasText: '12.30推演·非真实数据' }).waitFor();
+      await page.locator('.lc-now-badges .tag', { hasText: '必带·陆逊·S2' }).waitFor();
+      const optTexts = await page.locator('#lc-must-select option').allTextContents();
+      assert.ok(optTexts.some((t) => t.includes('陆逊·S2 (满红 · 新)')), `must option format mismatch: ${JSON.stringify(optTexts)}`);
+      assert.ok(optTexts.some((t) => t.includes('蒋琬·XP (白板)')), `0-red must option should show 白板: ${JSON.stringify(optTexts)}`);
+      // Focus select -> defer incoming snapshot -> press Escape to blur and flush deferredRender without changing value
+      await page.locator('#lc-must-select').focus();
+      await page.evaluate(() => {
+        window.__emitToolState({
+          ...window.__lastSnap,
+          view: 'roster',
+          mustHero: 100478,
+          mustOptions: [
+            { id: 100478, label: '陆逊·S2', red: 5, isNewMeta: true },
+            { id: 100800, label: '蒋琬·XP', red: 0, isNewMeta: false },
+          ],
+          cutoffActive: true,
+        });
+      });
+      await page.keyboard.press('Escape');
+      await page.locator('[data-lc-cmd="toggle_cutoff"].is-warn').waitFor();
+      await page.selectOption('#lc-must-select', '100800');
+      await page.click('[data-lc-cmd="clear_must"]');
+      // Switching to gap view must disable #lc-must-select
+      await page.evaluate(() => {
+        window.__emitToolState({ ...window.__lastSnap, view: 'gap', mustHero: null, mustOptions: [] });
+      });
+      assert.equal(await page.locator('#lc-must-select').isDisabled(), true, 'gap view must disable #lc-must-select');
 
       const cmds = await page.evaluate(() => ({ cmds: window.__toolCmds, ctrls: window.__toolControls }));
       assert.ok(cmds.ctrls.includes('fullscreen'));
@@ -1015,7 +1048,8 @@ async function checkLiveTool(browser) {
       assert.ok(cmds.cmds.some((c) => c.type === 'set_view' && c.view === 'roster'));
       assert.ok(cmds.cmds.some((c) => c.type === 'skip_ceremony'));
       assert.ok(cmds.cmds.some((c) => c.type === 'toggle_wander'));
-      assert.ok(cmds.cmds.some((c) => c.type === 'toggle_preview'));
+      assert.ok(cmds.cmds.some((c) => c.type === 'set_must' && c.hero === 100800));
+      assert.ok(cmds.cmds.some((c) => c.type === 'set_must' && c.hero === null));
       assert.ok(cmds.cmds.some((c) => c.type === 'toggle_mask'));
       assert.ok(cmds.cmds.some((c) => c.type === 'toggle_cutoff'));
       assert.ok(cmds.cmds.some((c) => c.type === 'toggle_guide'));
@@ -1311,7 +1345,7 @@ async function checkLiveTool(browser) {
       await page.click('#lc-renderer-btn');
       await page.locator('#lc-renderer-stop').waitFor();
       assert.equal(lanStarts.length, 1);
-      assert.equal(lanStarts[0].preview, false, 'Cold start must explicitly disable stale patch preview');
+      assert.equal(lanStarts[0].preview, undefined, 'Cold start must not send retired preview flag');
       const lastOpened = await page.evaluate(() => (window.__openedTools || []).at(-1));
       assert.equal(lastOpened.url, 'http://10.0.0.2:18899/view');
       assert.equal(lastOpened.key, 'lc:lan');

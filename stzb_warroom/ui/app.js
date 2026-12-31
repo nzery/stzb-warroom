@@ -159,11 +159,11 @@ const LC_DOCK_TEMPLATES = [
   },
   {
     key: 'preview',
-    label: '模板：新版本主五实测',
-    title: '12.30 新版本主五推演',
-    tags: ['加强将实测', '新体系共存'],
+    label: '模板：新将热门体系实测',
+    title: '新将热门体系实测',
+    tags: ['全服真实战报', '新将必带对比'],
     theme: 'crimson',
-    notice: '结合改前实战底座与新版本加强思路，按红度定制主五',
+    notice: '全服真实战报结合必带新将对比，按红度定制主五',
     steps: [...LC_DOCK_DEFAULT_STEPS],
   },
 ];
@@ -4003,10 +4003,6 @@ async function lcStartRemoteRenderer(index, layoutOverride = null, { keepExistin
   const targetIdx = Number.isInteger(index) ? index : st.index;
   if (!Number.isInteger(targetIdx)) return;
   const chosenLayout = normalizeCoachLayout(layoutOverride || st.layout);
-  // On cold start explicitly disable stale patch-preview mode; preserve active preview state only when switching layouts.
-  const previewFlag = keepExisting
-    ? (typeof st.remote?.preview === 'boolean' ? st.remote.preview : undefined)
-    : false;
   const startGen = (st.rendererGen = (st.rendererGen || 0) + 1);
   const startRemoteGen = st.remoteGen;
   st.rendererBusy = true;
@@ -4014,7 +4010,6 @@ async function lcStartRemoteRenderer(index, layoutOverride = null, { keepExistin
   if (S.page === 'live_coach') renderLiveCoach(S.data);
   try {
     const body = { index: targetIdx, layout: chosenLayout };
-    if (typeof previewFlag === 'boolean') body.preview = previewFlag;
     const res = await act('live_coach_renderer_start', body);
     if (startGen !== st.rendererGen || startRemoteGen !== st.remoteGen || st.index !== targetIdx) return;
     const effLayout = normalizeCoachLayout(res?.layout || chosenLayout);
@@ -4961,9 +4956,14 @@ function lcRenderRemoteDeck(st) {
     : (activeTab === 'waiting' ? waitList : histList);
   const noNoteCnt = tabPool.filter((x) => !x.douyin).length;
 
+  const mustOptions = Array.isArray(r.mustOptions) ? r.mustOptions : [];
+  const mustHeroId = Number(r.mustHero) > 0 ? Number(r.mustHero) : null;
+  const mustMatch = mustHeroId ? mustOptions.find((o) => Number(o.id) === mustHeroId) : null;
+  const mustHeroName = (mustMatch && (mustMatch.label || mustMatch.name)) || (mustHeroId ? `#${mustHeroId}` : '');
+
   // Fixed-height 3-row viewer + progress card (identical geometry whether idle or active)
   const statusBadges = [
-    r.preview ? '<span class="tag warn">12.30推演·非真实数据</span>' : '',
+    mustHeroId ? `<span class="tag warn">必带·${esc(mustHeroName)}</span>` : '',
     autoOn ? `<span class="tag lc-auto-badge" id="lc-auto-badge">${esc(autoPhaseLabel)}</span>` : '',
     cur && cur.is_history ? '<span class="tag warn">历史补截中</span>' : '',
     r.analyzing ? '<button type="button" class="btn ghost lc-kbd-btn" data-lc-cmd="skip_ceremony">跳过动画<kbd>Space</kbd></button>' : '',
@@ -5037,6 +5037,24 @@ function lcRenderRemoteDeck(st) {
         <div class="lc-qlist" id="lc-wait-list">${historyRows}</div>
       `);
 
+  const canMust = Boolean(hasCard && r.view !== 'gap' && mustOptions.length);
+  const mustOptsHtml = [
+    `<option value=""${!mustHeroId ? ' selected' : ''}>全局最优（不锁定）</option>`,
+    ...mustOptions.map((o) => {
+      const oid = Number(o.id);
+      const lbl = o.label || o.name || `#${oid}`;
+      const redNum = Number(o.red) || 0;
+      const redTxt = redNum >= 5 ? '满红' : (redNum > 0 ? `${redNum}红` : '白板');
+      const tagTxt = (o.isNewMeta || o.is_new_meta) ? ' · 新' : '';
+      return `<option value="${oid}"${mustHeroId === oid ? ' selected' : ''}>${esc(lbl)} (${redTxt}${tagTxt})</option>`;
+    }),
+  ].join('');
+  const mustRowHtml = `<div class="lc-must-row${canMust ? '' : ' is-idle'}">
+        <span class="lc-try-lbl">必带武将</span>
+        <select id="lc-must-select" class="lc-must-select" aria-label="必带武将"${canMust ? '' : ' disabled'}>${mustOptsHtml}</select>
+        ${mustHeroId ? '<button type="button" class="btn ghost small lc-must-clear" data-lc-cmd="clear_must" title="恢复全局最优方案">清除</button>' : ''}
+      </div>`;
+
   const tryOptions = Array.isArray(r.tryOptions) ? r.tryOptions : [];
   const hasTryBtns = Boolean(r.view === 'gap' && tryOptions.length);
   // Fixed-height slot prevents vertical layout jump when auto-broadcast transitions roster <-> gap
@@ -5100,12 +5118,12 @@ function lcRenderRemoteDeck(st) {
             <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.gapSimulated ? ' is-on' : ''}" data-lc-cmd="toggle_gap_sim"${!hasCard ? ' disabled' : ''} title="一键展示补强后的完整主五方案（快捷键 B，再按返回主五）"><span>补强主五</span><kbd>B</kbd></button>
             ${(r.allowCopy && !st.remoteOnly) ? `<button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn" data-lc-cmd="copy"${!hasCard ? ' disabled' : ''} title="复制配将方案（快捷键 C）"><span>复制方案</span><kbd>C</kbd></button>` : ''}
           </div>
+          ${mustRowHtml}
           ${tryRowHtml}
           <div class="lc-toggle-grid">
             ${(!st.remoteOnly || st.remoteRenderer) ? `<button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${normalizeCoachLayout(st.remoteRenderer ? st.layout : (r.layout || st.layout)) !== 'landscape' ? ' is-on' : ''}" data-lc-cmd="toggle_layout"${st.rendererBusy ? ' disabled' : ''} title="切换画布比例：16:9 / 4:3 / 9:16（快捷键 V）"><span>${st.rendererBusy ? '切换中…' : coachLayoutLabel(st.remoteRenderer ? st.layout : (r.layout || st.layout))}</span><kbd>V</kbd></button>` : ''}
             <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.pureMode ? ' is-on' : ''}" data-lc-cmd="toggle_pure" title="隐藏或显示画布排队栏（快捷键 H）"><span>${r.pureMode ? '显示队列' : '隐藏队列'}</span><kbd>H</kbd></button>
             <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.wander ? ' is-on' : ''}" data-lc-cmd="toggle_wander" title="切换常规 / 流浪军模式（快捷键 W）"><span>${r.wander ? '流浪军' : '常规'}</span><kbd>W</kbd></button>
-            <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.preview ? ' is-warn' : ''}" data-lc-cmd="toggle_preview" title="切换 12.30 新版本推演模式（非更新后真实数据；快捷键 N）"><span>${r.preview ? '12.30推演中' : '12.30推演'}</span><kbd>N</kbd></button>
             <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.maskName ? ' is-on' : ''}" data-lc-cmd="toggle_mask" title="切换显名 / 隐名保护（快捷键 M）"><span>${r.maskName ? '已隐名' : '显名'}</span><kbd>M</kbd></button>
             <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.cutoffActive ? ' is-warn' : ''}" data-lc-cmd="toggle_cutoff" title="切换截单提示（快捷键 J）"><span>${r.cutoffActive ? '已截单' : '截单'}</span><kbd>J</kbd></button>
             ${!st.remoteOnly ? `<button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.showGuide ? ' is-warn' : ''}" data-lc-cmd="toggle_guide" title="开关直播选区红框（快捷键 G）"><span>${r.showGuide ? '关闭红框' : '选区红框'}</span><kbd>G</kbd></button>` : ''}
@@ -5235,8 +5253,10 @@ function renderLiveCoach(d = S.data) {
   // (e.g. during autoMode phase transitions every few seconds); update lightweight badges/list in place.
   const activeEl = document.activeElement;
   const activeLcInput = Boolean(
-    activeEl && root.contains(activeEl) && activeEl.tagName === 'INPUT'
-    && ['lc-friend-search', 'lc-wait-search', 'lc-history-search'].includes(activeEl.id)
+    activeEl && root.contains(activeEl) && (
+      (activeEl.tagName === 'INPUT' && ['lc-friend-search', 'lc-wait-search', 'lc-history-search'].includes(activeEl.id))
+      || (activeEl.tagName === 'SELECT' && activeEl.id === 'lc-must-select')
+    )
   );
   if (activeLcInput || st.pointerDown) {
     st.deferredRender = true;
@@ -5653,6 +5673,14 @@ function renderLiveCoach(d = S.data) {
       }, 0);
     });
   }
+  $('lc-must-select')?.addEventListener('blur', () => {
+    setTimeout(() => {
+      if (S.page === 'live_coach' && st.deferredRender && !st.pointerDown && (!$('lc-note-modal') || $('lc-note-modal').hidden)) {
+        st.key = '';
+        renderLiveCoach(S.data);
+      }
+    }, 0);
+  });
   $('lc-friend-search')?.addEventListener('input', (e) => {
     st.friendFilter = e.target.value;
     syncSearchClearBtn(e.target);
@@ -5747,7 +5775,7 @@ if (!MINI) {
     const st = S.liveCoach;
     const blurLcSearch = () => {
       const a = document.activeElement;
-      if (a && ['lc-friend-search', 'lc-wait-search', 'lc-history-search'].includes(a.id)) a.blur();
+      if (a && ['lc-friend-search', 'lc-wait-search', 'lc-history-search', 'lc-must-select'].includes(a.id)) a.blur();
     };
     const rendererViewBtn = ev.target.closest('#lc-renderer-view');
     if (rendererViewBtn && !rendererViewBtn.disabled) {
@@ -5915,7 +5943,7 @@ if (!MINI) {
         top_3: { type: 'set_top', top: 3 },
         toggle_layout: { type: 'toggle_layout' },
         toggle_wander: { type: 'toggle_wander' },
-        toggle_preview: { type: 'toggle_preview' },
+        clear_must: { type: 'set_must', hero: null },
         toggle_mask: { type: 'toggle_mask' },
         toggle_pure: { type: 'toggle_pure' },
         toggle_auto: { type: 'toggle_auto' },
@@ -5938,6 +5966,7 @@ if (!MINI) {
   });
   document.addEventListener('pointerdown', (ev) => {
     if (S.page !== 'live_coach') return;
+    if (ev.target && ev.target.closest && ev.target.closest('select')) return;
     const root = $('live-coach-root');
     if (root && root.contains(ev.target)) S.liveCoach.pointerDown = true;
   }, true);
@@ -5953,12 +5982,13 @@ if (!MINI) {
   };
   document.addEventListener('pointerup', clearLcPointer, true);
   document.addEventListener('pointercancel', clearLcPointer, true);
+  window.addEventListener('blur', clearLcPointer);
 
   document.addEventListener('keydown', (ev) => {
     if (S.page !== 'live_coach' || (!S.liveCoach.winOpen && !S.liveCoach.remoteOnly)) return;
     if (ev.isComposing || ev.keyCode === 229) return;
     if (document.querySelector('.modal-mask:not([hidden])')) return;
-    if (['lc-friend-search', 'lc-wait-search', 'lc-history-search'].includes(ev.target?.id) && ev.key === 'Escape') {
+    if (['lc-friend-search', 'lc-wait-search', 'lc-history-search', 'lc-must-select'].includes(ev.target?.id) && ev.key === 'Escape') {
       ev.preventDefault();
       ev.stopPropagation();
       ev.target.blur();
@@ -6025,9 +6055,6 @@ if (!MINI) {
     } else if (noMod && k === 'w') {
       ev.preventDefault();
       lcSendCmd({ type: 'toggle_wander' });
-    } else if (noMod && k === 'n') {
-      ev.preventDefault();
-      lcSendCmd({ type: 'toggle_preview' });
     } else if (noMod && k === 'm') {
       ev.preventDefault();
       lcSendCmd({ type: 'toggle_mask' });
@@ -6087,6 +6114,19 @@ if (!MINI) {
 }
 
 document.addEventListener('change', async (event) => {
+  if (event.target.id === 'lc-must-select') {
+    const raw = String(event.target.value || '').trim();
+    const hero = /^\d+$/.test(raw) ? Number(raw) : null;
+    S.liveCoach.pointerDown = false;
+    event.target.blur();
+    lcSendCmd({ type: 'set_must', hero });
+    if (S.page === 'live_coach' && S.liveCoach.deferredRender) {
+      S.liveCoach.deferredRender = false;
+      S.liveCoach.key = '';
+      renderLiveCoach(S.data);
+    }
+    return;
+  }
   if (event.target.matches?.('[data-prole-select]')) {
     selectPersonalRole(Number(event.target.value));
     return;
