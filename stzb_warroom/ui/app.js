@@ -3979,11 +3979,22 @@ $('lc-renderer-form')?.addEventListener('submit', (e) => {
 });
 
 function lcOpenRendererViewWindow(st, titleOverride = '') {
-  if (!st.rendererViewUrl || !window.warroomWindow?.openTool) return;
+  if (!st.rendererViewUrl) {
+    toast('当前远程渲染未返回播放窗地址', true);
+    return;
+  }
   const w = st.rendererSize?.w || 0;
   const h = st.rendererSize?.h || 0;
   const title = titleOverride || `${st.data?.name || '工作台'} · 远程画布`;
-  window.warroomWindow.openTool(st.rendererViewUrl, title, 'lc:lan', true, st.layout, w, h);
+  if (window.warroomWindow?.openTool) {
+    try {
+      window.warroomWindow.openTool(st.rendererViewUrl, title, 'lc:lan', true, st.layout, w, h);
+    } catch (err) {
+      toast(`打开播放窗失败：${err?.message || err}`, true);
+    }
+  } else {
+    window.open(st.rendererViewUrl, '_blank', 'noopener');
+  }
 }
 
 async function lcStartRemoteRenderer(index, layoutOverride = null, { keepExisting = false } = {}) {
@@ -5584,7 +5595,6 @@ function renderLiveCoach(d = S.data) {
   $('lc-renderer-btn')?.addEventListener('click', () => lcStartRemoteRenderer(picked.index));
   $('lc-renderer-restart')?.addEventListener('click', () => lcStartRemoteRenderer(picked.index, st.layout, { keepExisting: true }));
   $('lc-renderer-restart-inline')?.addEventListener('click', () => lcStartRemoteRenderer(picked.index, st.layout, { keepExisting: true }));
-  $('lc-renderer-view')?.addEventListener('click', () => lcOpenRendererViewWindow(st));
   $('lc-renderer-stop')?.addEventListener('click', () => lcStopRemoteRenderer(picked.index));
   $('lc-win-screen')?.addEventListener('click', (e) => { e.currentTarget.blur(); window.warroomWindow?.toolControl?.('next_screen'); });
   $('lc-win-full')?.addEventListener('click', (e) => { e.currentTarget.blur(); window.warroomWindow?.toolControl?.('fullscreen'); });
@@ -5739,6 +5749,13 @@ if (!MINI) {
       const a = document.activeElement;
       if (a && ['lc-friend-search', 'lc-wait-search', 'lc-history-search'].includes(a.id)) a.blur();
     };
+    const rendererViewBtn = ev.target.closest('#lc-renderer-view');
+    if (rendererViewBtn && !rendererViewBtn.disabled) {
+      blurLcSearch();
+      rendererViewBtn.blur();
+      lcOpenRendererViewWindow(st);
+      return;
+    }
     const clearBtn = ev.target.closest('#lc-search-clear');
     if (clearBtn) {
       blurLcSearch();

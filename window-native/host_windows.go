@@ -496,6 +496,7 @@ func (a *AppHost) attachWebView(w *webWindow, bgDark bool) {
 					if w.kind == "tool" && w.toolKind == "lan_view" {
 						parsedNav, okNav := ValidateLanViewURL(target)
 						if !okNav || !SameOrigin(parsedNav.String(), w.allowedOrigin) {
+							a.diag.Error("tool-nav-cancel kind=lan_view ok=%v", okNav)
 							args.putCancel(true)
 						}
 						return S_OK
@@ -749,9 +750,14 @@ func (a *AppHost) handleMainWebMessage(raw string) {
 			PhysW  int    `json:"physW"`
 			PhysH  int    `json:"physH"`
 		}
-		if json.Unmarshal(msg.Payload, &p) == nil {
-			a.openToolInMain(p.URL, p.Title, p.Key, p.Reload, p.Layout, p.PhysW, p.PhysH)
+		if err := json.Unmarshal(msg.Payload, &p); err != nil {
+			a.diag.Error("tool-open-unmarshal: %v", err)
+			if a.mainWin != nil && a.mainWin.isAlive() {
+				a.mainWin.postEvent("tool-toast", "打开窗口参数异常，请重试")
+			}
+			return
 		}
+		a.openToolInMain(p.URL, p.Title, p.Key, p.Reload, p.Layout, p.PhysW, p.PhysH)
 	case "tool-control":
 		var action string
 		if json.Unmarshal(msg.Payload, &action) == nil {
@@ -1127,10 +1133,19 @@ func (a *AppHost) stopToolProc() {
 }
 
 func (a *AppHost) openToolInMain(rawURL, title, key string, reload bool, layout string, physW, physH int) {
-	u, _, ok := ValidateAnyToolURL(rawURL)
+	u, kind, ok := ValidateAnyToolURL(rawURL)
 	if !ok {
+		scheme, path, hasPort := "", "", false
+		if parsed, err := url.Parse(strings.TrimSpace(rawURL)); err == nil {
+			scheme, path, hasPort = parsed.Scheme, parsed.Path, parsed.Port() != ""
+		}
+		a.diag.Error("tool-open-reject scheme=%s path=%s port=%v phys=%dx%d", scheme, path, hasPort, physW, physH)
+		if a.mainWin != nil && a.mainWin.isAlive() {
+			a.mainWin.postEvent("tool-toast", "播放窗地址校验未通过，请检查外置渲染配置")
+		}
 		return
 	}
+	a.diag.Trace("tool-open-req kind=%s key=%s layout=%s phys=%dx%d", kind, key, layout, physW, physH)
 	title = TruncateRunes(strings.TrimSpace(title), 40)
 	if title == "" {
 		title = "工作台"
@@ -1298,7 +1313,8 @@ func (a *AppHost) openToolWindow(rawURL, title, key string, reload bool, layout 
 				w.postEvent("tool-cmd", map[string]any{"type": "set_fs", "fullscreen": true})
 			}
 		} else if errStatus != 14 && !w.navReady {
-			a.diag.Error("tool did-fail-load: status=%d", errStatus)
+			a.diag.Error("tool did-fail-load: kind=%s status=%d", w.toolKind, errStatus)
+			a.emitToolIPC(ToolIPCMessage{Type: "toast", Msg: fmt.Sprintf("播放窗加载失败（错误码 %d）", errStatus)})
 			procDestroyWindow.Call(w.hwnd)
 		}
 	}
