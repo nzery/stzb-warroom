@@ -25,9 +25,9 @@ const bannerOnly = args.includes('--banner-only');
 
 function sanitizeDiag(text) {
   return String(text || '')
-    .replace(/([#?&][ko]=)[^&\s"']+/g, '$1***')
+    .replace(/([#?&][a-z]=)[^&\s"']+/gi, '$1***')
     .replace(/sta_[A-Za-z0-9_-]{8,}/g, 'sta_***')
-    .replace(/lc[kos]_[A-Za-z0-9_-]{8,}/g, 'lc_***')
+    .replace(/\b[a-z]{2,4}_[A-Za-z0-9_-]{12,}/g, '***')
     .replace(/[\r\n]+/g, ' | ')
     .slice(0, 300);
 }
@@ -937,12 +937,26 @@ if (toolOnly) {
   app.on('second-instance', (event, argv) => {
     trace(`second-instance banner=${argv.includes('--banner-only') ? 1 : 0}`);
     const url = argv.find((arg) => PAGE.test(arg));
-    const moved = url && new URL(url).origin !== origin;
-    if (moved) {
-      origin = new URL(url).origin;
-      pageUrl = url;
-      if (banner) banner.loadURL(bannerUrl());
-      if (mini) mini.loadURL(miniUrl());
+    let moved = false;
+    if (url && new URL(url).origin !== origin) {
+      let authorized = false;
+      if (profile) {
+        try {
+          const meta = JSON.parse(fs.readFileSync(path.join(path.dirname(profile), 'window.json'), 'utf8'));
+          authorized = Boolean(meta && typeof meta.url === 'string' && meta.url === url);
+        } catch {
+          authorized = false;
+        }
+      }
+      if (authorized) {
+        moved = true;
+        origin = new URL(url).origin;
+        pageUrl = url;
+        if (banner) banner.loadURL(bannerUrl());
+        if (mini) mini.loadURL(miniUrl());
+      } else {
+        trace('second-instance-url-rejected');
+      }
     }
     if (argv.includes('--banner-only')) return createBanner();
     if (!window) return create();

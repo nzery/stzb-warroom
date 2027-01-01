@@ -136,6 +136,8 @@ type AppHost struct {
 	env      *iCoreWebView2Environment
 	envInit  bool
 	envReady bool
+	envSub   string
+	envGen   uint64
 	envQueue []func()
 	wv2Info  webView2RuntimeInfo
 
@@ -331,32 +333,56 @@ func (a *AppHost) cleanupFailedWindow(w *webWindow, exitCode int) {
 	}
 }
 
-func (a *AppHost) ensureEnv(readyFn func()) {
-	if a.envReady && a.env != nil {
+func (a *AppHost) ensureEnv(subdir string, readyFn func()) {
+	if subdir == "" {
+		subdir = "wv2"
+	}
+	if a.envReady && a.env != nil && a.envSub == subdir {
 		readyFn()
 		return
+	}
+	if a.envSub != "" && a.envSub != subdir {
+		a.envGen++
+		if a.env != nil {
+			a.env.release()
+			a.env = nil
+		}
+		a.envReady = false
+		a.envInit = false
+		a.envSub = ""
+		a.envQueue = nil
 	}
 	a.envQueue = append(a.envQueue, readyFn)
 	if a.envInit {
 		return
 	}
 	a.envInit = true
+	a.envSub = subdir
+	a.envGen++
+	gen := a.envGen
 	userDir := a.cfg.ActiveProfile()
 	if userDir == "" {
 		if base, err := os.UserCacheDir(); err == nil {
 			userDir = filepath.Join(base, "stzb-warroom", "window")
 		}
 	}
-	wv2Dir := filepath.Join(userDir, "wv2")
+	wv2Dir := filepath.Join(userDir, subdir)
 	addArgs := a.cfg.AdditionalBrowserArguments()
 	a.diag.Trace("wv2-env-create safe=%v args=%q dir=%s", a.cfg.SafeMode, addArgs, wv2Dir)
 	started := time.Now()
 	info, err := createWebView2Environment(wv2Dir, addArgs, a.diag, func(hr uintptr, env *iCoreWebView2Environment) {
 		a.postUI(func() {
+			if gen != a.envGen {
+				if env != nil {
+					env.release()
+				}
+				return
+			}
 			if !hrOK(hr) || env == nil {
 				a.diag.Error("wv2-env-failed hr=0x%08X elapsed=%dms", uint32(hr), time.Since(started).Milliseconds())
 				a.envInit = false
 				a.envReady = false
+				a.envSub = ""
 				a.envQueue = nil
 				// Destroy any unshown pending windows so future opens are never permanently locked out.
 				if a.mainWin != nil && !a.mainWin.navReady {
@@ -375,6 +401,7 @@ func (a *AppHost) ensureEnv(readyFn func()) {
 				env.release()
 				a.envInit = false
 				a.envReady = false
+				a.envSub = ""
 				a.envQueue = nil
 				return
 			}
@@ -392,6 +419,7 @@ func (a *AppHost) ensureEnv(readyFn func()) {
 	a.wv2Info = info
 	if err != nil {
 		a.envInit = false
+		a.envSub = ""
 		a.envQueue = nil
 		code := exitCodeLoadFail
 		if errors.Is(err, errWebView2Missing) {
@@ -416,7 +444,11 @@ func (a *AppHost) ensureEnv(readyFn func()) {
 }
 
 func (a *AppHost) attachWebView(w *webWindow, bgDark bool) {
-	a.ensureEnv(func() {
+	subdir := "wv2"
+	if w.kind == "tool" && w.toolKind == "lan_view" {
+		subdir = "wv2-lan"
+	}
+	a.ensureEnv(subdir, func() {
 		if !w.isAlive() || a.env == nil {
 			return
 		}
@@ -506,6 +538,25 @@ func (a *AppHost) attachWebView(w *webWindow, bgDark bool) {
 						if w.allowExternal {
 							openExternalURL(target)
 						}
+					}
+					return S_OK
+				})))
+
+				wv.addFrameNavigationStarting(w.trackHandler(newCOMHandler(iidNavStartingHandler, func(_sender, argsPtr uintptr) uintptr {
+					args := (*navStartingArgs)(unsafe.Pointer(argsPtr))
+					target := args.uri()
+					if target == "" || strings.HasPrefix(target, "about:") {
+						return S_OK
+					}
+					if w.kind == "tool" && w.toolKind == "lan_view" {
+						parsedNav, okNav := ValidateLanViewURL(target)
+						if !okNav || !SameOrigin(parsedNav.String(), w.allowedOrigin) {
+							args.putCancel(true)
+						}
+						return S_OK
+					}
+					if !SameOrigin(target, w.allowedOrigin) {
+						args.putCancel(true)
 					}
 					return S_OK
 				})))
@@ -983,6 +1034,9 @@ func (a *AppHost) ensureToolProc() {
 		childArgs = append(childArgs, "--diag-log="+a.cfg.DiagLog)
 	}
 	for _, ba := range a.cfg.BrowserArgs {
+		if ba == "--no-sandbox" || ba == "--disable-gpu-sandbox" {
+			continue
+		}
 		childArgs = append(childArgs, ba)
 	}
 
@@ -1636,6 +1690,10 @@ func (a *AppHost) handleSecondInstance(p secondInstancePayload) {
 		if u, err := url.Parse(p.PageURL); err == nil {
 			newOrigin := u.Scheme + "://" + u.Host
 			if newOrigin != a.cfg.Origin {
+				if !VerifySecondInstanceURL(a.cfg.ActiveProfile(), p.PageURL) {
+					a.diag.Error("second-instance-reject")
+					return
+				}
 				moved = true
 				a.cfg.Origin = newOrigin
 				a.cfg.PageURL = p.PageURL

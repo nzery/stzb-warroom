@@ -65,7 +65,7 @@ def find_pktmon():
     system_root = os.environ.get("SystemRoot") or r"C:\Windows"
     candidates = [
         os.path.join(system_root, "System32", "pktmon.exe"),
-        shutil.which("pktmon") or "",
+        os.path.join(system_root, "Sysnative", "pktmon.exe"),
     ]
     return next((path for path in candidates if path and os.path.isfile(path)), None)
 
@@ -1095,29 +1095,54 @@ class PktMonCapture:
             self._error_log = None
 
 
+def _safe_helper_error_log(config_path, raw_error_log):
+    """Restrict elevated error_log writes to a non-symlink .log sibling of the config file."""
+    if not raw_error_log or not isinstance(raw_error_log, str):
+        return None
+    try:
+        err_path = Path(raw_error_log)
+        if err_path.is_symlink() or err_path.suffix.lower() != ".log":
+            return None
+        cfg_parent = config_path.parent.resolve()
+        if err_path.parent.resolve() != cfg_parent:
+            return None
+        if err_path.exists() and err_path.is_symlink():
+            return None
+        return err_path
+    except OSError:
+        return None
+
+
 def run_helper(config_path):
     """Entry point for the elevated `pktmon-helper` subprocess."""
     path = Path(config_path)
+    if path.is_symlink() or not path.name.startswith("pktmon-") or path.suffix.lower() != ".json":
+        raise ValueError("invalid helper config path")
     error_log = None
     try:
         try:
             cfg = json.loads(path.read_text(encoding="utf-8"))
         finally:
             try:
-                path.unlink(missing_ok=True)
+                if not path.is_symlink():
+                    path.unlink(missing_ok=True)
             except OSError:
                 pass
-        error_log = cfg.get("error_log")
+        error_log = _safe_helper_error_log(path, cfg.get("error_log"))
         port = int(cfg["port"])
+        if not (1 <= port <= 65535):
+            raise ValueError("invalid helper port")
         token = str(cfg["token"])
         parent_pid = int(cfg.get("pid") or 0)
         game_port = int(cfg.get("game_port") or GAME_PORT)
+        if game_port != GAME_PORT:
+            raise ValueError("invalid game port")
 
         sock = socket.create_connection(("127.0.0.1", port), timeout=10)
     except Exception as exc:
-        if error_log:
+        if error_log is not None:
             try:
-                Path(error_log).write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
+                error_log.write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
             except OSError:
                 pass
         raise

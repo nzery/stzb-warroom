@@ -20,6 +20,11 @@ def state_dir():
 def lock(path):
     """One process per lock file (the capture's, the window's); the OS releases it if the process dies."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError:
+            pass
     handle = path.open("a+b")
     try:
         if os.name == "nt":

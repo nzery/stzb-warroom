@@ -398,12 +398,17 @@ def open_banner(url, profile, extra_args=(), on_log=None):
     return None
 
 
+def _system32_exe(name):
+    root = os.environ.get("SystemRoot") or r"C:\Windows"
+    return os.path.join(root, "System32", name)
+
+
 def _kill_process_tree(process):
     pid = getattr(process, "pid", None)
     if WINDOWS and isinstance(pid, int) and pid > 0:
         try:
             subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                [_system32_exe("taskkill.exe"), "/PID", str(pid), "/T", "/F"],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -425,7 +430,7 @@ def window_process_count():
         return 0
     try:
         result = subprocess.run(
-            ["tasklist", "/FI", "IMAGENAME eq stzb-window.exe", "/FO", "CSV", "/NH"],
+            [_system32_exe("tasklist.exe"), "/FI", "IMAGENAME eq stzb-window.exe", "/FO", "CSV", "/NH"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -445,7 +450,7 @@ def cleanup_stale_windows():
         return 0
     try:
         subprocess.run(
-            ["taskkill", "/IM", "stzb-window.exe", "/T", "/F"],
+            [_system32_exe("taskkill.exe"), "/IM", "stzb-window.exe", "/T", "/F"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),

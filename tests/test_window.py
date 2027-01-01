@@ -606,7 +606,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(page["cards"], [{"title": "曹操队"}])
         self.assertEqual(self.server.calls[-1][:3],
                          ("GET", "/v1/client/personal/players?name=%E5%BC%A0%E4%B8%89&page=2", GOOD))
-        for gone in ("teams", "../admin/tokens"):  # 我的队伍 and the others are no longer pages here
+        for gone in ("teams", "../other/path"):  # retired or invalid pages are rejected
             with self.assertRaisesRegex(ValueError, "没有这个页面"):
                 app.personal(0, gone)
         with self.assertRaisesRegex(ValueError, "还没登录"):
@@ -751,6 +751,8 @@ class AppTests(unittest.TestCase):
         original = self.server.json
         def recovered(path, token, *args, **kwargs):
             return original(path, GOOD if token == BAD else token, *args, **kwargs)
+        for tok in session.get("tokens") or ():
+            app.accounts.setdefault(tok, {"state": "ok", "features": {"notices": True}})
         with unittest.mock.patch.object(appmod.relay, "relays_of", side_effect=ask):
             app._start_exits(session)
             try:
@@ -766,6 +768,7 @@ class AppTests(unittest.TestCase):
 
     def test_phone_401_pauses_before_status_and_does_not_log_a_network_failure(self):
         app = self.app(saved=BAD)
+        app.accounts[BAD] = {"state": "ok", "features": {"notices": True}}
         session = app.session = {"tokens": [BAD], "exits": [], "stop": threading.Event()}
         touched = threading.Event()
         real = app.touch
@@ -790,6 +793,7 @@ class AppTests(unittest.TestCase):
 
     def test_delayed_phone_reply_cannot_start_an_exit_after_invalidation(self):
         app = self.app(saved=BAD)
+        app.accounts[BAD] = {"state": "ok", "features": {"notices": True}}
         session = app.session = {"tokens": [BAD], "exits": [], "stop": threading.Event()}
         done = threading.Event()
         def slow(*_args):
@@ -831,6 +835,7 @@ class AppTests(unittest.TestCase):
             return list(made)
 
         session = {"stop": threading.Event(), "tokens": [GOOD], "exits": []}
+        app.accounts[GOOD] = {"state": "ok", "features": {"notices": True}}
         with unittest.mock.patch.object(appmod.relay, "relays_of", return_value=["https://r.example"]), \
                 unittest.mock.patch.object(appmod.relay, "start", side_effect=start):
             app.session = session
@@ -859,6 +864,7 @@ class AppTests(unittest.TestCase):
 
         answers = [["https://a.example"], ["https://a.example"], ["https://b.example", "https://a.example"]]
         session = {"stop": threading.Event(), "tokens": [GOOD], "exits": []}
+        app.accounts[GOOD] = {"state": "ok", "features": {"notices": True}}
         with unittest.mock.patch.object(appmod.relay, "relays_of", side_effect=lambda *_: answers.pop(0) if answers
                                         else ["https://b.example", "https://a.example"]), \
                 unittest.mock.patch.object(appmod.relay, "start", side_effect=lambda origins, *_a, **_k: [
@@ -884,6 +890,8 @@ class AppTests(unittest.TestCase):
             finally:
                 asked.set()
 
+        for tok in session.get("tokens") or ():
+            app.accounts.setdefault(tok, {"state": "ok", "features": {"notices": True}})
         with unittest.mock.patch.object(appmod.relay, "relays_of", side_effect=ask):
             app.session = session
             app._start_exits(session)
@@ -920,6 +928,7 @@ class AppTests(unittest.TestCase):
             return []
 
         app = self.app(saved=GOOD)
+        app.accounts[GOOD] = {"state": "ok", "features": {"notices": True}}
         session = {"stop": threading.Event(), "tokens": [GOOD], "exits": []}
         asked = threading.Event()
 
@@ -929,6 +938,8 @@ class AppTests(unittest.TestCase):
             finally:
                 asked.set()
 
+        for tok in session.get("tokens") or ():
+            app.accounts.setdefault(tok, {"state": "ok", "features": {"notices": True}})
         with unittest.mock.patch.object(appmod.relay, "relays_of", side_effect=ask):
             app.session = session
             app._start_exits(session)
@@ -949,6 +960,7 @@ class AppTests(unittest.TestCase):
 
     def test_a_stopped_session_says_nothing_of_its_late_answer(self):
         app = self.app(saved=GOOD)
+        app.accounts[GOOD] = {"state": "ok", "features": {"notices": True}}
         session = {"stop": threading.Event(), "tokens": [GOOD], "exits": []}
 
         def stopped_meanwhile(*_):
@@ -1008,7 +1020,9 @@ class AppTests(unittest.TestCase):
         with unittest.mock.patch("webbrowser.open", return_value=False), \
                 unittest.mock.patch.object(winsys, "WINDOWS", False), self.assertRaisesRegex(ValueError, "默认浏览器"):
             webui.open_installer(site_says(None))
-        cases = ((b'{"url": "https://mirror.example/w.exe"}', "https://mirror.example/w.exe"),
+        cases = ((b'{"url": "https://2.na.dl.wireshark.org/win64/Wireshark-4.4.exe"}',
+                  "https://2.na.dl.wireshark.org/win64/Wireshark-4.4.exe"),
+                 (b'{"url": "https://mirror.example/w.exe"}', fallback),
                  (b'{"url": "file:///c:/evil.exe"}', fallback), (b"not json", fallback), (None, fallback))
         with unittest.mock.patch.object(winsys, "WINDOWS", False), unittest.mock.patch("webbrowser.open") as opened:
             with unittest.mock.patch.dict("os.environ", {"ST_SITE": "https://site.example/"}):
@@ -2246,7 +2260,9 @@ class PageServerTests(unittest.TestCase):
 
     def test_start_exits_skips_warning_while_pending_and_rate_limits_repeat_errors(self):
         stop = threading.Event()
-        session = {"stop": stop, "tokens": ["sta_" + "a" * 43], "exits": []}
+        tok = "sta_" + "a" * 43
+        self.app.accounts[tok] = {"state": "ok", "features": {"notices": True}}
+        session = {"stop": stop, "tokens": [tok], "exits": []}
         self.app.session = session
         calls = []
 
@@ -2621,7 +2637,7 @@ class PageServerTests(unittest.TestCase):
                 return {"name": "主播A", "friend_name": "主播A（备战区）", "live_window": "19:00 - 22:00", "slots": []}
             if path == "/v1/client/live-coach/window":
                 return {"name": "主播A", "live_window": f"{body['live_start']} - {body['live_end']}", "slots": []}
-            return {"ok": True, "url": "https://stzb.nzery.dev/live#o=lco_" + "x" * 36, "title": "工作台", "key": "lc:1", "layout": "portrait"}
+            return {"ok": True, "url": "https://stzb.nzery.dev/live#o=tok_" + "x" * 36, "title": "工作台", "key": "lc:1", "layout": "portrait"}
 
         self.app.server.json = fake_json
         with self.assertRaisesRegex(ValueError, "未开通"):
@@ -2636,7 +2652,7 @@ class PageServerTests(unittest.TestCase):
             ("/v1/client/live-coach/window", tokens[1], {"live_start": "18:00", "live_end": "21:00"}),
             ("/v1/client/live-coach/open", tokens[1], {}),
         ])
-        self.assertTrue(res["url"].startswith("https://stzb.nzery.dev/live#o=lco_"))
+        self.assertTrue(res["url"].startswith("https://stzb.nzery.dev/live#o=tok_"))
         self.assertEqual(res["key"], "lc:1")
         self.assertEqual(res["layout"], "portrait")
 
@@ -2654,8 +2670,8 @@ class PageServerTests(unittest.TestCase):
             if path == "/v1/client/live-coach/open":
                 return {
                     "ok": True,
-                    "url": "https://stzb.nzery.dev/live#o=lco_" + "a" * 36,
-                    "mobile_url": "https://stzb.nzery.dev/live?mobile=1&layout=portrait#o=lco_" + "a" * 36,
+                    "url": "https://stzb.nzery.dev/live#o=tok_" + "a" * 36,
+                    "mobile_url": "https://stzb.nzery.dev/live?mobile=1&layout=portrait#o=tok_" + "a" * 36,
                     "pair_url": "https://stzb.nzery.dev/live?mobile=1",
                     "pair_code": "482917",
                     "pair_expires_in": 120,
@@ -2712,7 +2728,7 @@ class PageServerTests(unittest.TestCase):
         # Without renderer configured, silently reports unavailable
         self.assertEqual(self.window.act("live_coach_bgm", {"op": "status"}), {"available": False})
         with self.app.lock:
-            self.app.settings["live_coach_renderer"] = "http://10.0.0.2:18899"
+            self.app.settings["live_coach_renderer"] = "http://10.0.0.2:18080"
         calls = []
 
         def fake_req(base_url, path, body=None, timeout=15):
@@ -2729,8 +2745,8 @@ class PageServerTests(unittest.TestCase):
         nxt = self.window.act("live_coach_bgm", {"op": "next"})
         self.assertEqual(nxt["title"], "测试曲B")
         self.assertEqual(calls, [
-            ("http://10.0.0.2:18899", "/api/bgm", None),
-            ("http://10.0.0.2:18899", "/api/bgm/next", {}),
+            ("http://10.0.0.2:18080", "/api/bgm", None),
+            ("http://10.0.0.2:18080", "/api/bgm/next", {}),
         ])
         with self.assertRaisesRegex(ValueError, "不支持的音乐操作"):
             self.window.act("live_coach_bgm", {"op": "delete"})
@@ -3108,18 +3124,20 @@ class NativeWebView2ShellTests(unittest.TestCase):
 
         # URL normalization & SSRF boundary checks
         self.assertEqual(normalize_lan_renderer_url(""), "")
-        self.assertEqual(normalize_lan_renderer_url("10.0.0.2:18899"), "http://10.0.0.2:18899")
-        self.assertEqual(normalize_lan_renderer_url("http://127.0.0.1:18899/"), "http://127.0.0.1:18899")
+        self.assertEqual(normalize_lan_renderer_url("10.0.0.2:18080"), "http://10.0.0.2:18080")
+        self.assertEqual(normalize_lan_renderer_url("http://127.0.0.1:18080/"), "http://127.0.0.1:18080")
+        with self.assertRaises(ValueError):
+            normalize_lan_renderer_url("http://127.0.0.1:18080", own_port=18080)
         for bad in (
-            "https://10.0.0.2:18899",
-            "http://example.com:18899",
-            "http://1.2.3.4:18899",
-            "http://169.254.169.254:18899",
-            "http://100.64.0.1:18899",
-            "http://0.0.0.0:18899",
+            "https://10.0.0.2:18080",
+            "http://example.com:18080",
+            "http://1.2.3.4:18080",
+            "http://169.254.169.254:18080",
+            "http://100.64.0.1:18080",
+            "http://0.0.0.0:18080",
             "http://10.0.0.2",
-            "http://10.0.0.2:18899/api",
-            "http://user:pw@10.0.0.2:18899",
+            "http://10.0.0.2:18080/api",
+            "http://user:pw@10.0.0.2:18080",
         ):
             with self.assertRaises(ValueError, msg=bad):
                 normalize_lan_renderer_url(bad)
@@ -3191,7 +3209,7 @@ class NativeWebView2ShellTests(unittest.TestCase):
                     return base
                 if path == "/v1/client/live-coach/open":
                     return {
-                        "url": "https://stzb.nzery.dev/live#o=lco_testtoken0123456789012345678901",
+                        "url": "https://stzb.nzery.dev/live#o=tok_testtoken0123456789012345678901",
                         "title": "直播配将",
                         "key": "lc:official",
                         "layout": "landscape",
@@ -3223,9 +3241,9 @@ class NativeWebView2ShellTests(unittest.TestCase):
             self.assertEqual(received[-1][0], "/api/start")
             self.assertEqual(received[-1][1]["layout"], "classic43")
             self.assertTrue(received[-1][1]["preview"])
-            self.assertIn("#o=lco_", received[-1][1]["open_url"])
+            self.assertIn("#o=tok_", received[-1][1]["open_url"])
 
-            # HTTP 307 redirect must be blocked (never forward lco_ token to redirected host).
+            # HTTP 307 redirect must be blocked (never forward session token to redirected host).
             reply_view["mode"] = "redirect"
             with self.assertRaisesRegex(ValueError, "重定向"):
                 app.live_coach_renderer_start(0, layout="landscape")
@@ -3247,3 +3265,99 @@ class NativeWebView2ShellTests(unittest.TestCase):
             # Clearing config removes setting cleanly.
             self.assertEqual(app.live_coach_renderer_set("")["url"], "")
             self.assertEqual(app.snapshot()["settings"].get("live_coach_renderer"), "")
+
+    def test_notices_disabled_fail_closed_blocks_phone_exits_and_diag(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            plain_vault(self)
+            vault.save(root / "tokens.bin", GOOD)
+            srv = FakeServer()
+            orig_json = srv.json
+
+            state = {"on": False}
+
+            def toggle_json(path, token, body=None, timeout=45):
+                if path.startswith("/v1/client/status"):
+                    base = orig_json(path, token, body=body, timeout=timeout)
+                    base["features"] = {"notices": state["on"]}
+                    return base
+                return orig_json(path, token, body=body, timeout=timeout)
+
+            class FakeExit:
+                def __init__(self, origin):
+                    self.origin, self.state, self.since, self.open_pipes, self.closed = origin, "online", 1.0, 0, False
+
+                def close(self):
+                    self.closed = True
+
+            srv.json = toggle_json
+            app = App(srv, root, opener=lambda *a, **k: Response(b"{}"))
+            app.check_accounts()
+            self.assertFalse(app.notices_enabled())
+            session = {"stop": threading.Event(), "tokens": [GOOD], "exits": []}
+            app.session = session
+            made = []
+            with unittest.mock.patch("stzb_warroom.app.relay.relays_of", return_value=["https://r.example"]) as relays_of, \
+                    unittest.mock.patch("stzb_warroom.app.relay.start", side_effect=lambda origins, *_a, **_k: [
+                        made.append(FakeExit(o)) or made[-1] for o in origins]):
+                app._start_exits(session)
+                time.sleep(0.05)
+                relays_of.assert_not_called()
+                self.assertNotIn("手机经本机", app.diagnostics())
+                # Round-trip: False -> True wakes exits immediately and connects.
+                state["on"] = True
+                app.check_accounts()
+                for _ in range(100):
+                    if session["exits"]:
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(len(session["exits"]), 1)
+                # Round-trip: True -> False stops and closes existing exits.
+                state["on"] = False
+                app.check_accounts()
+                for _ in range(100):
+                    if not session["exits"] and made[0].closed:
+                        break
+                    time.sleep(0.01)
+                self.assertEqual(session["exits"], [])
+                self.assertTrue(made[0].closed)
+                app._stop_exits(session)
+            session["stop"].set()
+            self.assertNotIn("手机经本机：", app.diagnostics())
+
+    def test_winpktmon_run_helper_validates_config_and_error_log(self):
+        import os
+        from stzb_warroom import winpktmon
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            bad_name = root / "other.json"
+            bad_name.write_text("{}", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                winpktmon.run_helper(str(bad_name))
+
+            outside_log = root.parent / f"outside-{os.getpid()}.log"
+            cfg = root / "pktmon-1.json"
+            cfg.write_text(json.dumps({
+                "port": 12345,
+                "token": "abc",
+                "game_port": 9999,
+                "error_log": str(outside_log),
+            }), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                winpktmon.run_helper(str(cfg))
+            self.assertFalse(outside_log.exists())
+
+            cfg2 = root / "pktmon-2.json"
+            cfg2.write_text(json.dumps({
+                "port": 12345,
+                "token": "abc",
+                "game_port": 9999,
+            }), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                winpktmon.run_helper(str(cfg2))
+
+            if hasattr(os, "symlink"):
+                link = root / "pktmon-link.json"
+                link.symlink_to(bad_name)
+                with self.assertRaises(ValueError):
+                    winpktmon.run_helper(str(link))

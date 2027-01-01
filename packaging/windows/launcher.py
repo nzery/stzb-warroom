@@ -60,9 +60,15 @@ class Downloaded:
         return FileFinder(where, (SourceFileLoader, [".py"])).find_spec(name, target)
 
 
+def _is_pktmon_helper(args=None):
+    """Never execute user-writable hot-update code inside the UAC-elevated pktmon-helper process."""
+    argv = sys.argv[1:] if args is None else list(args)
+    return "pktmon-helper" in argv
+
+
 def load():
     """stzb_warroom's main(): the downloaded code when there is one that imports, else the exe's."""
-    folder = downloaded()
+    folder = None if _is_pktmon_helper() else downloaded()
     if folder is not None:
         finder = Downloaded(folder)
         sys.meta_path.insert(0, finder)

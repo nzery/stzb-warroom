@@ -347,6 +347,14 @@ class LauncherTests(unittest.TestCase):
         (self.updates / "current.json").write_text(json.dumps({"version": "0.9.0", "runtime": "r1"}))
         self.assertIsNone(self.launcher.downloaded())
 
+    def test_pktmon_helper_skips_downloaded_code_and_loads_builtin(self):
+        self.downloaded()
+        self.forget()
+        with unittest.mock.patch.object(sys, "argv", ["stzb-warroom.exe", "pktmon-helper", "pktmon-1.json"]):
+            main = self.launcher.load()
+        self.assertEqual(main.__module__, "stzb_warroom.__main__")
+        self.assertEqual(Path(sys.modules["stzb_warroom"].__file__).parent, ROOT / "stzb_warroom")
+
     def test_code_that_does_not_import_falls_back_and_is_not_tried_again(self):
         self.downloaded(main="raise ImportError('a module this exe lacks')\n")
         self.forget()
@@ -644,6 +652,86 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse((app_dir / "1.40.11").exists())
         self.assertFalse((tr_dir / "current.json").exists())
         self.assertFalse((tr_dir / cur_sha[:16]).exists())
+
+
+class UpdateSecurityTests(unittest.TestCase):
+    def test_from_site_rejects_unsafe_filenames_and_schemes(self):
+        good_sha = "a" * 64
+        good_rel = {
+            "version": "1.0.0",
+            "full": {"file": "full-1.0.zip", "sha256": good_sha, "size": 100},
+            "app": {"file": "app-1.0.zip", "sha256": good_sha, "size": 50},
+        }
+        parsed = update._from_site("https://stzb.nzery.dev/download/latest.json", good_rel)
+        self.assertEqual(parsed["app"]["url"], "https://stzb.nzery.dev/download/app-1.0.zip")
+        for bad in ("", "data:text/plain,abc", "file:///etc/passwd", "a/b.zip", "..\\x.zip", "app 1.zip"):
+            bad_rel = {
+                "version": "1.0.0",
+                "full": {"file": bad, "sha256": good_sha, "size": 100},
+            }
+            with self.assertRaises(ValueError, msg=bad):
+                update._from_site("https://stzb.nzery.dev/download/latest.json", bad_rel)
+
+    def test_version_rejects_whitespace_and_garbage(self):
+        self.assertEqual(update.version("1.40.58"), (1, 40, 58))
+        for bad in ("1.2.3 ", " 1.2.3", "1.2.3\n", "1.2.a", "", None):
+            self.assertEqual(update.version(bad), (), msg=repr(bad))
+
+    def test_wireshark_url_rejects_untrusted_host(self):
+        class FakeResp:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self, n=-1):
+                return json.dumps({"url": "https://evil.example/ws.exe"}).encode()
+
+        with unittest.mock.patch("stzb_warroom.update.site", return_value="https://stzb.nzery.dev"):
+            self.assertEqual(update.wireshark_url(lambda req, timeout=15: FakeResp()),
+                             "https://stzb.nzery.dev/download/Wireshark-x64.exe")
+
+            class GoodResp(FakeResp):
+                def read(self, n=-1):
+                    return json.dumps({"url": "https://2.na.dl.wireshark.org/win64/Wireshark-4.4.exe"}).encode()
+
+            self.assertEqual(update.wireshark_url(lambda req, timeout=15: GoodResp()),
+                             "https://2.na.dl.wireshark.org/win64/Wireshark-4.4.exe")
+
+    def test_redirect_handler_blocks_downgrade_and_foreign_host(self):
+        import urllib.request
+        handler = update._SafeUpdateRedirect()
+        req = urllib.request.Request("https://stzb.nzery.dev/download/app.zip")
+        with unittest.mock.patch("stzb_warroom.update.site", return_value="https://stzb.nzery.dev"):
+            with self.assertRaises(ValueError):
+                handler.redirect_request(req, None, 302, "Found", {}, "http://stzb.nzery.dev/download/app.zip")
+            with self.assertRaises(ValueError):
+                handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/app.zip")
+            allowed = handler.redirect_request(req, None, 302, "Found", {}, "https://objects.githubusercontent.com/a/b.zip")
+            self.assertEqual(allowed.full_url, "https://objects.githubusercontent.com/a/b.zip")
+
+    def test_restricted_opener_preserves_caller_opener_and_headers(self):
+        import urllib.error
+        from stzb_warroom import api
+        with unittest.mock.patch.object(api, "_find_transport_binary", return_value=None):
+            srv = api.Server("https://api.nzery.dev")
+        orig_handlers = list(srv.opener.handlers)
+        safe_open = update._restricted_opener(srv.opener.open)
+        safe_dir = safe_open.__self__
+        self.assertIsNot(safe_dir, srv.opener)
+        # Original server opener handlers must never have their .parent mutated.
+        for h in orig_handlers:
+            self.assertIs(h.parent, srv.opener)
+        self.assertEqual(dict(safe_dir.addheaders), dict(srv.opener.addheaders))
+        for bad_url in ("file:///etc/passwd", "data:text/plain,abc", "http://stzb.nzery.dev/download/latest.json"):
+            with self.assertRaises(urllib.error.URLError, msg=bad_url):
+                safe_open(bad_url, timeout=1)
+
+    def test_launcher_is_pktmon_helper_check(self):
+        lmod = launcher()
+        with unittest.mock.patch.object(sys, "argv", ["stzb-warroom.exe", "pktmon-helper", "cfg.json"]):
+            self.assertTrue(lmod._is_pktmon_helper())
+        with unittest.mock.patch.object(sys, "argv", ["stzb-warroom.exe", "--background"]):
+            self.assertFalse(lmod._is_pktmon_helper())
 
 
 if __name__ == "__main__":

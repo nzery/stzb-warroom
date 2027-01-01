@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -31,11 +32,11 @@ const (
 )
 
 var (
-	rePageURL   = regexp.MustCompile(`^http://127\.0\.0\.1:\d+/`)
-	reQueryKey  = regexp.MustCompile(`([#?&][ko]=)[^&\s"']+`)
-	reToken     = regexp.MustCompile(`sta_[A-Za-z0-9_-]{8,}`)
-	reLiveToken = regexp.MustCompile(`lc[kos]_[A-Za-z0-9_-]{8,}`)
-	reUserPath  = regexp.MustCompile(`(?i)([A-Za-z]:[\\/]Users[\\/]|/home/)([^\\/]+)`)
+	rePageURL       = regexp.MustCompile(`^http://127\.0\.0\.1:\d+/`)
+	reQueryKey      = regexp.MustCompile(`([#?&][kos]=)[^&\s"']+`)
+	reToken         = regexp.MustCompile(`sta_[A-Za-z0-9_-]{8,}`)
+	rePrefixedToken = regexp.MustCompile(`\b[a-z]{2,4}_[A-Za-z0-9_-]{12,}`)
+	reUserPath      = regexp.MustCompile(`(?i)([A-Za-z]:[\\/]Users[\\/]|/home/)([^\\/]+)`)
 )
 
 // Config holds parsed CLI arguments compatible with electron/main.js and winsys.py.
@@ -70,9 +71,11 @@ func ParseArgs(args []string) Config {
 			cfg.DiagLog = strings.TrimPrefix(arg, "--diag-log=")
 		case strings.HasPrefix(arg, "--log-file=") || strings.HasPrefix(arg, "--enable-logging") || strings.HasPrefix(arg, "--log-level=") || strings.HasPrefix(arg, "--v="):
 			// Handled via our own diag log; skip Chromium-specific log flags that can conflict.
-		case arg == "--disable-gpu" || arg == "--disable-gpu-compositing" || arg == "--disable-gpu-sandbox" || arg == "--disable-http-cache" || arg == "--no-sandbox":
+		case arg == "--disable-gpu" || arg == "--disable-gpu-compositing" || arg == "--disable-http-cache":
 			cfg.SafeMode = true
 			cfg.BrowserArgs = append(cfg.BrowserArgs, arg)
+		case arg == "--no-sandbox" || arg == "--disable-gpu-sandbox":
+			// Never disable the Chromium renderer/GPU sandbox.
 		case arg == "--no-proxy-server":
 			cfg.BrowserArgs = append(cfg.BrowserArgs, arg)
 		case cfg.PageURL == "" && rePageURL.MatchString(arg):
@@ -92,6 +95,9 @@ func (c Config) AdditionalBrowserArguments() string {
 	seen := make(map[string]bool, len(c.BrowserArgs)+1)
 	out := make([]string, 0, len(c.BrowserArgs)+1)
 	for _, arg := range c.BrowserArgs {
+		if arg == "--no-sandbox" || arg == "--disable-gpu-sandbox" {
+			continue
+		}
 		if !seen[arg] {
 			seen[arg] = true
 			out = append(out, arg)
@@ -128,7 +134,7 @@ func TruncateRunes(s string, maxRunes int) string {
 func SanitizeDiag(text string) string {
 	s := reQueryKey.ReplaceAllString(text, "${1}***")
 	s = reToken.ReplaceAllString(s, "sta_***")
-	s = reLiveToken.ReplaceAllString(s, "lc_***")
+	s = rePrefixedToken.ReplaceAllString(s, "***")
 	s = reUserPath.ReplaceAllString(s, "${1}<user>")
 	s = strings.ReplaceAll(s, "\r\n", " | ")
 	s = strings.ReplaceAll(s, "\n", " | ")
@@ -337,11 +343,39 @@ func SameOrigin(rawURL, expectedOrigin string) bool {
 }
 
 func IsExternalHTTP(rawURL string) bool {
+	if rawURL == "" || len(rawURL) > 2048 {
+		return false
+	}
+	for _, r := range rawURL {
+		if r <= 0x20 || r == 0x7f {
+			return false
+		}
+	}
 	u, err := url.Parse(rawURL)
 	if err != nil || u.Host == "" {
 		return false
 	}
 	return u.Scheme == "http" || u.Scheme == "https"
+}
+
+// VerifySecondInstanceURL checks that a second-instance handoff URL matches the
+// window.json written by the local backend beside the window profile directory.
+func VerifySecondInstanceURL(profileDir, pageURL string) bool {
+	if profileDir == "" || pageURL == "" || !rePageURL.MatchString(pageURL) {
+		return false
+	}
+	markerPath := filepath.Join(filepath.Dir(filepath.Clean(profileDir)), "window.json")
+	raw, err := os.ReadFile(markerPath)
+	if err != nil || len(raw) > 16*1024 {
+		return false
+	}
+	var meta struct {
+		URL string `json:"url"`
+	}
+	if json.Unmarshal(raw, &meta) != nil || meta.URL == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(meta.URL), []byte(pageURL)) == 1
 }
 
 func SanitizeASCIIUA(ua string) string {

@@ -401,8 +401,8 @@ class GameCheckTests(unittest.TestCase):
 
 class RelaysTests(unittest.TestCase):
     def test_relays_of_all_the_tokens(self):
-        # The public domain's token names one relay; a private one's names another first: whichever
-        # comes first, the computer connects to both (it serves both tokens' phones).
+        # Tokens can list different relays; whichever comes first, the computer connects to both
+        # so it serves every local token's phone.
         pages = {"a": OSError("down"), "b": {"problem": "未审批", "relays": []},
                  "public": {"relays": ["https://backup.example"]},
                  "private": {"relays": ["https://relay.example", "http://plain.example", 5, "https://backup.example"]}}

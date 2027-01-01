@@ -13,9 +13,11 @@ import io
 import json
 import os
 import platform
+import re
 import shutil
 import sys
 import time
+import urllib.request
 import zipfile
 from http.client import HTTPException
 from pathlib import Path, PurePosixPath
@@ -46,17 +48,85 @@ def notes(text):
     return "\n".join(line for line in lines if not line.startswith("**Full Changelog**")).strip()[:NOTES_LIMIT]
 
 
+_VERSION_RE = re.compile(r"^\d+(?:\.\d+)*$")
+_SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
 def version(text):
-    try:
-        return tuple(int(part) for part in str(text).split("."))
-    except ValueError:
+    if not isinstance(text, str):
         return ()
+    if not _VERSION_RE.fullmatch(text):
+        return ()
+    return tuple(int(part) for part in text.split("."))
+
+
+def _allowed_update_host(host):
+    h = (host or "").lower().rstrip(".")
+    if not h:
+        return False
+    origin = (site() or "").rstrip("/")
+    site_host = (urlsplit(origin).hostname or "").lower().rstrip(".") if origin else ""
+    if site_host and h == site_host:
+        return True
+    return h in ("github.com", "api.github.com") or h.endswith(".githubusercontent.com")
+
+
+def _safe_update_url(url):
+    parsed = urlsplit(str(url or ""))
+    return parsed.scheme == "https" and _allowed_update_host(parsed.hostname)
+
+
+class _SafeUpdateRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urljoin(req.full_url, newurl)
+        if not _safe_update_url(resolved):
+            raise ValueError("unsafe update redirect")
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+def _restricted_opener(opener):
+    """Build a fresh HTTPS-only OpenerDirector so file:/data:/http: and unsafe redirects are
+    blocked without mutating any live handler's `.parent` on the caller's opener."""
+    owner = getattr(opener, "__self__", None)
+    if not isinstance(owner, urllib.request.OpenerDirector):
+        return opener
+    proxies = None
+    https_handler = None
+    for h in owner.handlers:
+        if isinstance(h, urllib.request.ProxyHandler) and proxies is None:
+            proxies = dict(h.proxies) if isinstance(getattr(h, "proxies", None), dict) else {}
+        elif isinstance(h, urllib.request.HTTPSHandler) and https_handler is None:
+            ctx = getattr(h, "_context", None)
+            if hasattr(h, "_proxy_url"):
+                https_handler = type(h)(context=ctx, proxy_url=getattr(h, "_proxy_url", None))
+            else:
+                https_handler = urllib.request.HTTPSHandler(context=ctx)
+    safe_dir = urllib.request.OpenerDirector()
+    safe_dir.add_handler(urllib.request.ProxyHandler(proxies if proxies is not None else {}))
+    safe_dir.add_handler(urllib.request.UnknownHandler())
+    safe_dir.add_handler(https_handler or urllib.request.HTTPSHandler())
+    safe_dir.add_handler(_SafeUpdateRedirect())
+    safe_dir.add_handler(urllib.request.HTTPErrorProcessor())
+    safe_dir.add_handler(urllib.request.HTTPDefaultErrorHandler())
+    safe_dir.addheaders = list(getattr(owner, "addheaders", ()))
+    return safe_dir.open
 
 
 def get(opener, url, timeout):
     """Open `url` saying which version asks (the website counts the clients by version)."""
     agent = f"stzb-warroom/{__version__} ({platform.system()} {platform.release()}; runtime {packaged().get('runtime') or '-'})"
-    return opener(Request(url, headers={"User-Agent": agent}), timeout=timeout)
+    return _restricted_opener(opener)(Request(url, headers={"User-Agent": agent}), timeout=timeout)
+
+
+def _allowed_wireshark_url(url, origin):
+    parsed = urlsplit(str(url or ""))
+    if parsed.scheme != "https":
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    site_host = (urlsplit(origin).hostname or "").lower().rstrip(".") if origin else ""
+    if site_host and host == site_host:
+        return True
+    return host == "wireshark.org" or host.endswith(".wireshark.org")
 
 
 def wireshark_url(opener):
@@ -67,7 +137,7 @@ def wireshark_url(opener):
     try:
         with get(opener, origin + "/download/wireshark.json", 8) as response:
             url = json.load(response)["url"]
-        if isinstance(url, str) and url.startswith("https://"):
+        if isinstance(url, str) and _allowed_wireshark_url(url, origin):
             return url
     except (OSError, ValueError, KeyError, TypeError, HTTPException):
         pass
@@ -200,7 +270,7 @@ def _from_github(opener, release, name):
 def _from_site(index, release):
     def file(entry):
         name = str(entry["file"])
-        if "/" in name or "\\" in name or name.startswith("."):
+        if not _SAFE_FILENAME_RE.fullmatch(name) or ".." in name:
             raise ValueError("bad file name")
         digest = _valid_sha256(entry.get("sha256"))
         if not digest:

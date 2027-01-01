@@ -16,6 +16,8 @@ func TestParseArgsAndBrowserArgs(t *testing.T) {
 		"--log-level=3",
 		"--disable-gpu",
 		"--disable-gpu-compositing",
+		"--no-sandbox",
+		"--disable-gpu-sandbox",
 		"http://127.0.0.1:54321/?k=secret123",
 		"--profile=C:\\Users\\alice\\AppData\\Local\\stzb-warroom\\window",
 		"--banner-only",
@@ -33,6 +35,11 @@ func TestParseArgsAndBrowserArgs(t *testing.T) {
 	for _, want := range []string{"--no-proxy-server", "--disable-gpu", "--disable-gpu-compositing"} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("browser args %q missing %q", args, want)
+		}
+	}
+	for _, forbidden := range []string{"--no-sandbox", "--disable-gpu-sandbox"} {
+		if strings.Contains(args, forbidden) {
+			t.Fatalf("browser args %q must not contain %q", args, forbidden)
 		}
 	}
 	if ExtractPageKey(cfg.PageURL) != "secret123" {
@@ -58,9 +65,9 @@ func TestParseArgsAndBrowserArgs(t *testing.T) {
 }
 
 func TestSanitizeDiagRedactsSecretsPathsAndValidUTF8(t *testing.T) {
-	raw := "open http://127.0.0.1:1234/?k=mysecretkey&o=other tok=sta_abcdefgh1234 live=lck_abcdefgh1234 win1=C:\\Users\\Bob\\AppData win2=C:/Users/Carol/Local\nline2"
+	raw := "open http://127.0.0.1:1234/?k=mysecretkey&o=other#s=sess99 tok=sta_abcdefgh1234 pref=tok_abcdefgh1234 win1=C:\\Users\\Bob\\AppData win2=C:/Users/Carol/Local\nline2"
 	got := SanitizeDiag(raw)
-	for _, forbidden := range []string{"mysecretkey", "other", "sta_abcdefgh1234", "lck_abcdefgh1234", "Bob", "Carol", "\n"} {
+	for _, forbidden := range []string{"mysecretkey", "other", "sess99", "sta_abcdefgh1234", "tok_abcdefgh1234", "Bob", "Carol", "\n"} {
 		if strings.Contains(got, forbidden) {
 			t.Fatalf("SanitizeDiag leaked %q in %q", forbidden, got)
 		}
@@ -95,30 +102,46 @@ func TestValidateToolURLAndSameOrigin(t *testing.T) {
 	if SameOrigin("https://example.com/", "http://127.0.0.1:9000") {
 		t.Fatalf("expected different origin")
 	}
-	if IsExternalHTTP("http:///no-host") || !IsExternalHTTP("https://example.com/a") {
-		t.Fatalf("IsExternalHTTP host check failed")
+	if IsExternalHTTP("http:///no-host") || !IsExternalHTTP("https://example.com/a") ||
+		IsExternalHTTP("https://example.com/a b") || IsExternalHTTP("https://example.com/\n") ||
+		IsExternalHTTP("https://example.com/"+strings.Repeat("a", 2100)) {
+		t.Fatalf("IsExternalHTTP validation failed")
+	}
+
+	// Second-instance handoff URL must match window.json beside the window profile.
+	stateDir := t.TempDir()
+	profileDir := filepath.Join(stateDir, "window")
+	validURL := "http://127.0.0.1:54321/?k=realkey"
+	if err := os.WriteFile(filepath.Join(stateDir, "window.json"), []byte(`{"url":"`+validURL+`","key":"realkey"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !VerifySecondInstanceURL(profileDir, validURL) {
+		t.Fatalf("expected matching window.json URL to pass")
+	}
+	if VerifySecondInstanceURL(profileDir, "http://127.0.0.1:9999/?k=evil") {
+		t.Fatalf("expected mismatched URL to be rejected")
 	}
 
 	// Private LAN /view stream player validation.
 	for _, valid := range []string{
-		"http://10.0.0.2:18899/view",
-		"http://192.168.0.2:18899/view",
+		"http://10.0.0.2:18080/view",
+		"http://192.168.0.2:18080/view",
 		"http://172.16.0.5:8080/view",
-		"http://127.0.0.1:18899/view",
+		"http://127.0.0.1:18080/view",
 	} {
 		if _, kind, ok := ValidateAnyToolURL(valid); !ok || kind != "lan_view" {
 			t.Fatalf("expected valid lan_view URL %q, got kind=%q ok=%v", valid, kind, ok)
 		}
 	}
 	for _, invalid := range []string{
-		"https://10.0.0.2:18899/view",
+		"https://10.0.0.2:18080/view",
 		"http://10.0.0.2/view",
-		"http://10.0.0.2:18899/other",
-		"http://10.0.0.2:18899/view?a=1",
-		"http://10.0.0.2:18899/view#x",
-		"http://user:pass@10.0.0.2:18899/view",
-		"http://example.com:18899/view",
-		"http://1.2.3.4:18899/view",
+		"http://10.0.0.2:18080/other",
+		"http://10.0.0.2:18080/view?a=1",
+		"http://10.0.0.2:18080/view#x",
+		"http://user:pass@10.0.0.2:18080/view",
+		"http://example.com:18080/view",
+		"http://1.2.3.4:18080/view",
 	} {
 		if _, _, ok := ValidateAnyToolURL(invalid); ok {
 			t.Fatalf("expected invalid LAN URL %q to be rejected", invalid)
@@ -265,10 +288,10 @@ func TestBridgeJSContainsExpectedAPIsAndGuards(t *testing.T) {
 			t.Fatalf("BridgeJS(main) missing %q", needle)
 		}
 	}
-	jsLan := BridgeJS("http://127.0.0.1:18899", "lan_view")
+	jsLan := BridgeJS("http://127.0.0.1:18080", "lan_view")
 	for _, needle := range []string{
 		`bridgeRole = "lan_view"`,
-		"http://127.0.0.1:18899",
+		"http://127.0.0.1:18080",
 		"bridgeRole === 'main'",
 		"isOfficialTool = (bridgeRole === 'official')",
 		"tool-drag",

@@ -102,8 +102,7 @@ const ACCOUNT_STATES = {
   problem: ['需要处理', 'err'],
   invalid: ['Token 无效', 'err'], offline: ['暂时无法检查', 'warn'], checking: ['检查中', ''],
 };
-// What the server says an invited account waits for comes first (a public domain's account is
-// approved by its first login, nobody approves it).
+// What the server says an invited account waits for comes first.
 const accountState = (a) => (a.state === 'pending' && a.pending
   ? [a.pending.label || '等待核验', 'warn'] : ACCOUNT_STATES[a.state] || ACCOUNT_STATES.checking);
 const isNeedLogin = (a) => a.state === 'no_role' || (a.state === 'pending' && a.pending?.label === '还没登录游戏');
@@ -504,8 +503,9 @@ function render() {
   if (S.page === 'diagnostics') renderChecks(d);
   if (S.page !== 'about') return;
   $('about-version').textContent = d.app_version;
-  $('site-link').classList.toggle('hidden', !d.site);
-  if (d.site) $('site-link').href = d.site;
+  const safeSite = typeof d.site === 'string' && /^https:\/\//.test(d.site) ? d.site : '';
+  $('site-link').classList.toggle('hidden', !safeSite);
+  if (safeSite) $('site-link').href = safeSite;
   const visibleUpdate = d.update && !d.update.silent ? d.update : null;
   $('update-state').textContent = visibleUpdate ? UPDATE_STATE[visibleUpdate.state]?.(visibleUpdate.version) || ''
     : d.load_failed ? '上次更新未能启动，当前仍在使用原版本。' : S.updateMessage || '';
@@ -1531,7 +1531,7 @@ function scTeamCard(team, featured, wander) {
   const metaHtml = `<span class="sc-tier">${esc(team.red)}红 · ${esc(team.tier_label)}</span>`
     + (team.fights_text ? `<span class="sc-fights">${esc(team.fights_text)}</span>` : '');
   const metricHtml = showWin
-    ? `<div class="sc-score"><div class="sc-score-cap">胜率</div><div class="sc-score-val is-hot"><span class="sc-num-int">${team.rates.win}</span><span class="sc-num-dec">%</span></div></div>`
+    ? `<div class="sc-score"><div class="sc-score-cap">胜率</div><div class="sc-score-val is-hot"><span class="sc-num-int">${esc(team.rates.win)}</span><span class="sc-num-dec">%</span></div></div>`
     : `<div class="sc-score"><div class="sc-score-cap">交换比</div><div class="sc-score-val ${ratioCls}">${scSplitNum(team.ratio)}</div></div>`;
   const countersHtml = (team.counters && team.counters.length)
     ? `<div class="sc-foot"><span class="sc-foot-cap">克制</span>${team.counters.slice(0, 3).map((c) => `<span class="sc-foot-chip">${esc(c)}</span>`).join('')}</div>`
@@ -1559,12 +1559,13 @@ function scUnlockBar(unlock, noteText, totalTeams) {
   if (unlock.unlocked >= top) return '';
   if (unlock.mode === 'alliance') {
     const reports = Math.max(0, Number(unlock.reports || 0));
-    const maxRep = Math.max(1, Number(unlock.max_reports || 2000));
+    const maxRep = Math.max(1, Number(unlock.max_reports || unlock.next_threshold || 1));
     const pct = Math.min(100, Math.round((reports / maxRep) * 1000) / 10);
     const nextNeed = Number(unlock.next_threshold || maxRep);
     const rem = Math.max(0, nextNeed - reports);
+    const unlockedN = Math.max(0, Number(unlock.unlocked || 0));
     const sub = rem > 0
-      ? `再同步 <b>${rem}</b> 场自动解锁第 ${unlock.unlocked + 1} 队（达标自动展开，无需手动刷新）`
+      ? `再同步 <b>${rem}</b> 场自动解锁第 ${unlockedN + 1} 队（达标自动展开，无需手动刷新）`
       : '战报已达标，正在自动解锁…';
     return `<div class="sc-unlock-bar"><div class="sc-unlock-top"><div class="sc-unlock-left"><span class="sc-unlock-dot" aria-hidden="true"></span><strong>同盟战报解锁进度</strong><span class="sc-unlock-nums">${reports} / ${maxRep} 场</span></div>`
       + `<div class="sc-unlock-sub">${sub}</div></div>`
@@ -1587,7 +1588,7 @@ function scKpiBar(summary, wander) {
     : '';
   return `<div class="sc-kpi-bar">`
     + `<div class="sc-kpis">`
-    + `<div class="sc-kpi"><span>主${summary.team_count}总交换比</span><b class="${avgCls}">${Number(summary.sum_ratio || 0).toFixed(2)}</b></div>`
+    + `<div class="sc-kpi"><span>主${Number(summary.team_count || 0)}总交换比</span><b class="${avgCls}">${Number(summary.sum_ratio || 0).toFixed(2)}</b></div>`
     + `<div class="sc-kpi"><span>队均交换比</span><b class="${avgCls}">${Number(summary.avg_ratio || 0).toFixed(2)}</b></div>`
     + `<div class="sc-kpi"><span>队均胜率</span><b class="${wander ? 'is-hot' : ''}">${Number(summary.avg_win || 0).toFixed(1)}%</b></div>`
     + `<div class="sc-kpi"><span>上阵红度</span><b class="is-gold">${Number(summary.total_red || 0)}红</b></div>`
@@ -1778,7 +1779,8 @@ function renderMustHeroItems(options, selectedId, filterText) {
     const active = selectedId && Number(o.id) === Number(selectedId);
     const meta = [o.country, o.unit].filter(Boolean).join('');
     const redTxt = o.red > 0 ? `${o.red}红` : '白板';
-    const av = o.img ? `<img class="must-av" src="${esc(o.img)}" alt="" loading="lazy">` : '';
+    const safeImg = safeHttpsUrl(o.img);
+    const av = safeImg ? `<img class="must-av" src="${esc(safeImg)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '';
     return `<button type="button" class="must-item${active ? ' active' : ''}" data-must-pick="${esc(o.id)}" title="${esc(o.label || o.name)}">${av}<span class="must-meta"><b>${esc(o.label || o.name)}</b><small>${esc(meta ? `${meta} · ${redTxt}` : redTxt)}</small></span></button>`;
   }).join('');
 }
@@ -1862,9 +1864,9 @@ function renderPersonal(page) {
       // a `wide` card takes a whole row (the player's own, above their armies).
       + (rosterTable(d) || (d.cards.length ? `<div class="vcards${d.layout === 'grid' ? ' grid' : ''}">${d.cards.map(viewCard).join('')}</div>`
         : `<div class="card empty">${esc(d.empty || '没有内容')}</div>`))
-      + (d.page && d.page.pages > 1 ? `<div class="pager"><button class="btn ghost small" data-ppage="${d.page.page - 1}"${d.page.page <= 1 ? ' disabled' : ''}>上一页</button>
-        <span>第 ${d.page.page} / ${d.page.pages} 页，共 ${d.page.total} 条</span>
-        <button class="btn ghost small" data-ppage="${d.page.page + 1}"${d.page.page >= d.page.pages ? ' disabled' : ''}>下一页</button></div>` : ''));
+      + (d.page && Number(d.page.pages) > 1 ? `<div class="pager"><button class="btn ghost small" data-ppage="${Number(d.page.page) - 1}"${Number(d.page.page) <= 1 ? ' disabled' : ''}>上一页</button>
+        <span>第 ${Number(d.page.page)} / ${Number(d.page.pages)} 页，共 ${Number(d.page.total)} 条</span>
+        <button class="btn ghost small" data-ppage="${Number(d.page.page) + 1}"${Number(d.page.page) >= Number(d.page.pages) ? ' disabled' : ''}>下一页</button></div>` : ''));
   }
   const input = box.querySelector?.('[data-psearch] input');
   const focused = input && input === document.activeElement;
@@ -2552,7 +2554,9 @@ const AVATAR_FX = { pulse: 'av-pulse 2.4s ease-in-out infinite', float: 'av-floa
   rainbow: 'av-rainbow 6s linear infinite', shine: 'av-shine 3.2s ease-in-out infinite' };
 function lookAvatar(look, shown, looks) {
   const index = looks.push(look) - 1;
-  const cls = ['av', 'custom', `shape-${look.shape || 'square'}`, ...(look.fx || []).map((n) => `fx-${n}`),
+  const safeTok = (v) => String(v || '').replace(/[^a-z0-9_-]/gi, '');
+  const cls = ['av', 'custom', `shape-${safeTok(look.shape) || 'square'}`,
+    ...(look.fx || []).map((n) => `fx-${safeTok(n)}`),
     ...(look.badge && look.badge_pos === 'top' ? ['badge-top'] : [])];
   const badge = look.badge ? ` data-badge="${esc(look.badge)}"` : '';
   return `<span class="${cls.join(' ')}${look.badge ? ' badged' : ''}" data-look="${index}"${badge}${look.tag ? ` title="${esc(look.tag)}"` : ''}>${esc(look.text || shown || '?')}</span>`;
@@ -2656,7 +2660,7 @@ function renderChat(d) {
     if (m.recalled) { parts.push(`<div class="chat-tip">${m.mine ? '你' : esc(m.name)}撤回了一条消息</div>`); continue; }
     // One's own within the server's minutes (said in hello), any for an admin; a late one the server refuses.
     const recall = m.id && (c.admin || (m.mine && c.recall && Date.now() / 1000 - m.time < c.recall))
-      ? `<button class="link recall" data-chat-recall="${m.id}" data-mine="${m.mine ? 1 : ''}">撤回</button>` : '';
+      ? `<button class="link recall" data-chat-recall="${esc(m.id)}" data-mine="${m.mine ? 1 : ''}">撤回</button>` : '';
     const at = !m.mine && c.name && m.text.includes(`@${c.name}`);  // someone @s me
     parts.push(`<div class="msg${m.mine ? ' mine' : ''}${m.official ? ' official' : ''}${at ? ' at' : ''}">${avatar(m, looks)}<div class="col"><span class="who">${esc(m.name)}${m.official ? '<b class="tag-official">官方</b>' : m.staff ? '<b class="tag-staff">管理员</b>' : ''}${!m.official && m.avatar?.tag ? `<b class="tag-av" data-look="${looks.length - 1}">${esc(m.avatar.tag)}</b>` : ''}</span>${chatBody(m)}${recall}</div></div>`);
   }
@@ -2697,7 +2701,7 @@ async function chatAnimated(file) {
 }
 const CHAT_IMAGE_SIDE = 1920;
 const CHAT_IMAGES_AT_ONCE = 9;
-const CHAT_SEND_GAP = 1100;  // ms between two messages: the server takes one a second
+const CHAT_SEND_GAP = 1100;  // minimum gap (ms) between consecutive chat messages
 const CHAT_EMOJI = ('😀 😃 😄 😁 😆 😅 😂 🤣 😊 😇 🙂 😉 😌 😍 🥰 😘 😋 😛 😜 🤪 😎 🤩 🥳 😏 😒 😞 😔 😟 '
   + '😕 🙁 😣 😖 😫 😩 🥺 😢 😭 😤 😠 😡 🤬 🤯 😳 🥵 🥶 😱 😨 😰 😥 😓 🤗 🤔 🤭 🤫 😶 😐 😑 😬 🙄 '
   + '😯 😮 😲 🥱 😴 🤤 😪 😵 🤐 🥴 🤢 🤮 🤧 😷 🤒 🤕 🤑 🤠 😈 👿 💩 👻 💀 🤡 🙈 🙉 🙊 👍 👎 👌 ✌️ 🤞 '
@@ -3651,6 +3655,7 @@ function lcBuildMergedRemote(st) {
       name: item.sender || `配将卡 ${item.id}`,
       douyin: item.douyin_note || '',
       note_source: item.note_source || '',
+      auto_noted: Boolean(item.auto_noted),
       hero_count: Number(item.hero_count) || 0,
       five_red_count: Number(item.five_red_count) || 0,
       time: lcFmtClock(item.first_opened_at || item.opened_at),
@@ -3666,6 +3671,7 @@ function lcBuildMergedRemote(st) {
       name: item.sender || `主公 #${String(idx + 1).padStart(2, '0')}`,
       douyin: item.douyin_note || '',
       note_source: item.note_source || '',
+      auto_noted: Boolean(item.auto_noted),
       card_opened: Boolean(item.card_opened),
       chat_candidates: Array.isArray(item.chat_candidates) ? item.chat_candidates : [],
       recent_chats: Array.isArray(item.recent_chats) ? item.recent_chats : [],
@@ -3684,6 +3690,7 @@ function lcBuildMergedRemote(st) {
       name: item.sender || `配将卡 ${item.id}`,
       douyin: item.douyin_note || '',
       note_source: item.note_source || '',
+      auto_noted: Boolean(item.auto_noted),
       hero_count: Number(item.hero_count) || 0,
       five_red_count: Number(item.five_red_count) || 0,
       status: item.status || 'done',
@@ -4166,8 +4173,8 @@ function lcDirectQueuePayload(cmd, st) {
   if (t === 'reset_session') return withHist({ action: 'reset_session', clear_queues: true, clear_history: false });
   if (t === 'goal_delta') {
     const curGoal = Number(st.remote?.session?.daily_goal || st.data?.daily_goal) || 100;
-    const minG = st.data?.official ? 10 : 20;
-    const maxG = st.data?.official ? 300 : 100;
+    const minG = Number(st.data?.min_goal) || (st.data?.official ? 10 : 20);
+    const maxG = Number(st.data?.max_goal) || (st.data?.official ? 300 : 100);
     const nextGoal = Math.max(minG, Math.min(maxG, curGoal + (Number(cmd.delta) || 0)));
     return { action: 'set_goal', goal: nextGoal };
   }
@@ -4189,10 +4196,10 @@ function lcSendCmd(cmd) {
     if (!Number.isInteger(st.index)) return;
     const qBody = lcDirectQueuePayload(cmd, st);
     if (qBody) {
-      // Queue mutations go directly to authoritative server CoachStore (works even if phone canvas is offline!)
+      // Queue mutations go directly to the server queue endpoint (works even if canvas is offline).
       act('live_coach_queue', { index: st.index, body: qBody })
         .then((res) => {
-          // NOTE: store.list_cards() itself contains a legacy `cards` Array; never treat an Array as the envelope!
+          // NOTE: server card payloads may contain a legacy `cards` Array; never treat an Array as the envelope!
           const cards = res && res.cards && typeof res.cards === 'object' && !Array.isArray(res.cards)
             ? res.cards
             : (res && Array.isArray(res.waiting_queue) ? res : null);
@@ -4754,7 +4761,7 @@ function lcRenderWaitRows(waitList, st) {
             ${item.active ? '<span class="tag">当前</span>' : ''}
           </div>
           ${item.douyin
-            ? `<span class="lc-douyin-wrap"><span class="lc-douyin-hi" title="${esc(item.douyin)}">${esc(item.douyin)}</span>${(item.note_source === 'auto_rule' || item.note_source === 'auto_ai') ? '<span class="tag lc-auto-note-tag" title="由私聊自动识别备注，可点改备注调整">自动</span>' : ''}</span>`
+            ? `<span class="lc-douyin-wrap"><span class="lc-douyin-hi" title="${esc(item.douyin)}">${esc(item.douyin)}</span>${item.auto_noted ? '<span class="tag lc-auto-note-tag" title="已自动备注，可点改备注调整">自动</span>' : ''}</span>`
             : '<span class="tag warn">未备注</span>'}
         </div>
         <div class="lc-qitem-foot">
@@ -4791,7 +4798,7 @@ function lcRenderHistoryRows(histList, st) {
             ${item.status === 'skipped' ? '<span class="tag">已跳过</span>' : ''}
           </div>
           ${item.douyin
-            ? `<span class="lc-douyin-wrap"><span class="lc-douyin-hi" title="${esc(item.douyin)}">${esc(item.douyin)}</span>${(item.note_source === 'auto_rule' || item.note_source === 'auto_ai') ? '<span class="tag lc-auto-note-tag" title="由私聊自动识别备注，可点改备注调整">自动</span>' : ''}</span>`
+            ? `<span class="lc-douyin-wrap"><span class="lc-douyin-hi" title="${esc(item.douyin)}">${esc(item.douyin)}</span>${item.auto_noted ? '<span class="tag lc-auto-note-tag" title="已自动备注，可点改备注调整">自动</span>' : ''}</span>`
             : '<span class="tag warn">未备注</span>'}
         </div>
         <div class="lc-qitem-foot">
@@ -4866,7 +4873,7 @@ function lcRenderFriendRows(friendList, st) {
             <span class="lc-qname" title="${esc(item.name)}">${esc(item.name)}</span>
           </div>
           ${item.douyin
-            ? `<span class="lc-douyin-wrap"><span class="lc-douyin-hi" title="${esc(item.douyin)}">${esc(item.douyin)}</span>${(item.note_source === 'auto_rule' || item.note_source === 'auto_ai') ? '<span class="tag lc-auto-note-tag" title="由私聊自动识别备注，可点改备注调整">自动</span>' : ''}</span>`
+            ? `<span class="lc-douyin-wrap"><span class="lc-douyin-hi" title="${esc(item.douyin)}">${esc(item.douyin)}</span>${item.auto_noted ? '<span class="tag lc-auto-note-tag" title="已自动备注，可点改备注调整">自动</span>' : ''}</span>`
             : '<span class="tag warn">未备注</span>'}
         </div>
         ${!item.douyin && ((Array.isArray(item.chat_candidates) && item.chat_candidates.length) || (Array.isArray(item.recent_chats) && item.recent_chats.length))
@@ -5117,7 +5124,7 @@ function lcRenderRemoteDeck(st) {
     ? `<div class="lc-bgm-bar">
         <div class="lc-bgm-info" title="${esc(bgm.title || '暂无背景音乐')}">
           <span class="lc-bgm-icon" aria-hidden="true">♪</span>
-          <span class="lc-bgm-name">${esc(bgm.count ? (bgm.title || '未命名曲目') : '歌单为空（在 18899 页面上传 MP3）')}</span>
+          <span class="lc-bgm-name">${esc(bgm.count ? (bgm.title || '未命名曲目') : '歌单为空（请在外置渲染服务页面上传音频）')}</span>
         </div>
         <div class="lc-bgm-ops">
           <button type="button" class="btn ghost small" data-lc-bgm="prev"${st.bgmBusy || !bgm.count ? ' disabled' : ''} title="上一首">⏮</button>

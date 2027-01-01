@@ -3,8 +3,8 @@
 Every server message is a frame of ``length(4) message_id(4) ...(4) encoding(1) body``;
 a client request is ``length(4) ...(8) session(32) message_id(4) seq(4) ...(3) key(1)
 encoding(1) body``. Bodies are JSON, maybe zlib-compressed, maybe XOR-ed. The client only
-decodes a body to tell the game from another program on the same port, and to find the
-battle reports in a report list (see collector.py); the server decodes everything else.
+decodes a body to tell the game from another program on the same port and to extract items
+according to server-supplied rules; the server decodes everything else.
 """
 
 import json
@@ -39,7 +39,7 @@ def _json(data):
             return json.loads(text)
         except ValueError:
             pass
-        if text[:1] in "[{":  # some bodies use bare integer keys ({12182:[...]})
+        if text[:1] in "[{":  # some bodies use bare integer keys
             try:
                 return json.loads(_BARE_INT_KEY.sub(r'\1"\2":', text))
             except ValueError:
@@ -88,9 +88,8 @@ def body(frame, client):
 
 
 def is_game(frame, client):
-    """True: decodes as the game's JSON; False: an encoded body that does not; None: no body.
-    A number counts: a phone resuming its session sends requests whose body is one
-    (2026-10-15, e.g. 9787814), and nothing else after a first frame without a body."""
+    """True: decodes as valid JSON; False: an encoded body that does not; None: no body.
+    A numeric scalar also counts when a connection resumes with a minimal payload."""
     encoding, value = body(frame, client)
     if encoding not in (2, 3, 5) or not frame[CLIENT_HEADER if client else 13:].strip(b"\0"):
         return None

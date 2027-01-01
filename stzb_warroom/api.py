@@ -30,8 +30,7 @@ INVITE = re.compile(r"stj_[A-Za-z0-9_-]{22}")
 # A code or token inside what was copied ("邀请码：stj_…", a chat line, full-width punctuation around it).
 INVITE_IN = re.compile(r"(?<![A-Za-z0-9_-])stj_[A-Za-z0-9_-]{22}(?![A-Za-z0-9_-])")
 TOKEN_IN = re.compile(r"(?<![A-Za-z0-9_-])sta_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])")
-# Every request and relay socket names the client's version (0.0.0 run from source): the server
-# tells an old major version to upgrade, and its access log tells this client from other callers.
+# Every request and relay socket includes the client's version (0.0.0 when run from source).
 CLIENT_HEADERS = (("User-Agent", f"stzb-warroom/{__version__}"), ("X-Client-Version", __version__))
 
 # Let's Encrypt's roots (ISRG Root X1 and X2), which sign the server's certificate. Python checks a certificate with
@@ -227,7 +226,10 @@ def default_server():
 
 def site():
     """The website the window links to (ST_SITE, else the package's); None when there is none."""
-    return os.environ.get("ST_SITE") or packaged().get("site")
+    raw = os.environ.get("ST_SITE") or packaged().get("site")
+    if isinstance(raw, str) and raw.startswith("https://"):
+        return raw
+    return None
 
 
 def invite_code(text):
@@ -684,10 +686,10 @@ class Server:
             raise ConnectionError("incomplete HTTP response") from exc
 
     def join(self, code, tokens=(), timeout=30):
-        """Trade an invitation code for a new token -> {"token", "scope", "text"}; code None joins
-        the public domain with its current code, which the server looks up (one-click account).
+        """Trade an invitation code for a new token -> {"token", "scope", "text"}; code None requests
+        a one-click default account from the server.
         ValueError with the server's own message when it is refused or unreachable.
-        `tokens`: the ones already added, so the server can tell a code pasted twice."""
+        `tokens`: the ones already added, so the server can detect duplicate joins."""
         data = json.dumps({"code": code} if code else {"public": True}).encode()
         headers = {"Content-Type": "application/json"}
         if tokens:
@@ -884,15 +886,10 @@ class _QuickHTTP(_Quick, http.client.HTTPConnection):
 class Connection:
     """Requests over one connection kept open between them (`Server.connection`), for one thread.
 
-    Each request of `Server` opens its own connection: a TCP and a TLS handshake, two round trips more,
-    before the request goes, and a handshake packet lost on the way waits a second or more to be sent
-    again. The upload sends a batch every second or so while a game is played, each after the one
-    before is answered: on a slow line in the evening (2026-11-13: a player's frames took 1–5 s to
-    arrive and what he clicked showed 10 s late) the handshakes were most of the wait.
-    A connection left idle is not trusted (the server closes it, a router may drop it silently, the
-    computer may have changed network): it is opened again, so a request never waits out its timeout
-    on a dead one. One that the server closed while it was in use is retried once on a new one: the
-    server takes the same rows again without harm (it acknowledges by sequence number).
+    Reusing a keep-alive connection avoids paying a fresh TCP + TLS handshake on every upload batch.
+    A connection left idle is reopened so a request does not wait out its timeout on a half-closed
+    socket; a connection closed while in use is retried once on a new socket (uploads are idempotent
+    by sequence number).
     """
 
     IDLE = 20  # seconds; the server keeps an idle connection for longer than this

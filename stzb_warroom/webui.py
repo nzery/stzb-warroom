@@ -59,9 +59,7 @@ WINDOW_EXIT_NO_WEBVIEW2 = 10  # native WebView2 shell exit code when WebView2 Ru
 SAFE_WINDOW_ARGS = (
     "--disable-gpu",
     "--disable-gpu-compositing",
-    "--disable-gpu-sandbox",
     "--disable-http-cache",
-    "--no-sandbox",
     "--enable-logging=stderr",
     "--v=0",
 )
@@ -143,7 +141,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400, {"error": "bad cursor"})
             return self.send(200, self.server.app.snapshot(*numbers))
         if url.path == "/api/events":
-            return self.events(parse_qs(url.query).get("page", [""])[0] or secrets.token_hex(8))
+            raw_page = parse_qs(url.query).get("page", [""])[0]
+            page = raw_page[:32] if raw_page else secrets.token_hex(8)
+            return self.events(page)
         if url.path == "/api/banners":
             try:
                 after = int(parse_qs(url.query).get("after", ["-1"])[0])
@@ -246,6 +246,8 @@ class Window(ThreadingHTTPServer):
         self.app = app
         self.key = secrets.token_urlsafe(24)
         port = self.server_address[1]
+        if hasattr(app, "own_port"):
+            app.own_port = port
         self.hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
         self.origins = {f"http://{host}" for host in self.hosts}
         self.url = f"http://127.0.0.1:{port}/?k={self.key}"
@@ -315,7 +317,8 @@ class Window(ThreadingHTTPServer):
 
     def page_open(self, page):
         with self.count_lock:
-            self.open_pages.add(page)
+            if len(self.open_pages) < 64 or page in self.open_pages:
+                self.open_pages.add(page)
             self.seen_page, self.alone_since, self.opened_at = True, None, None
 
     @staticmethod

@@ -607,8 +607,8 @@ async function checkLiveTool(browser) {
         if (body.action === 'live_coach_open') {
           if (body.mode === 'mobile') {
             return { json: { ok: true, result: {
-              url: 'https://example.test/live#o=lco_demo',
-              mobile_url: 'https://example.test/live?mobile=1&layout=portrait#o=lco_demo',
+              url: 'https://example.test/live#o=tok_demo',
+              mobile_url: 'https://example.test/live?mobile=1&layout=portrait#o=tok_demo',
               pair_url: 'https://stzb.nzery.dev/live?mobile=1',
               pair_code: '482917',
               pair_expires_in: 120,
@@ -617,7 +617,7 @@ async function checkLiveTool(browser) {
               key: `lc:${body.index + 1}`,
             } } };
           }
-          return { json: { ok: true, result: { url: 'https://example.test/live#o=lco_demo', title: '示例画布', key: `lc:${body.index + 1}` } } };
+          return { json: { ok: true, result: { url: 'https://example.test/live#o=tok_demo', title: '示例画布', key: `lc:${body.index + 1}` } } };
         }
         if (body.action === 'live_coach_remote_poll') {
           remotePolls.push(body);
@@ -1309,7 +1309,7 @@ async function checkLiveTool(browser) {
               ok: true,
               result: {
                 ok: true,
-                view_url: 'http://10.0.0.2:18899/view',
+                view_url: 'http://10.0.0.2:18080/view',
                 layout: lay,
                 width: dims[0],
                 height: dims[1],
@@ -1338,7 +1338,7 @@ async function checkLiveTool(browser) {
       await page.locator('#lc-renderer-modal[hidden]').waitFor({ state: 'attached' });
       await page.click('#lc-renderer-cfg');
       await page.locator('#lc-renderer-modal:not([hidden])').waitFor();
-      await page.fill('#lc-renderer-input', 'http://10.0.0.2:18899');
+      await page.fill('#lc-renderer-input', 'http://10.0.0.2:18080');
       await page.click('#lc-renderer-submit');
       await page.locator('#lc-renderer-btn').waitFor();
       await page.click('[data-lc-layout="landscape"]');
@@ -1348,7 +1348,7 @@ async function checkLiveTool(browser) {
       assert.equal(lanStarts.length, 1);
       assert.equal(lanStarts[0].preview, undefined, 'Cold start must not send retired preview flag');
       const lastOpened = await page.evaluate(() => (window.__openedTools || []).at(-1));
-      assert.equal(lastOpened.url, 'http://10.0.0.2:18899/view');
+      assert.equal(lastOpened.url, 'http://10.0.0.2:18080/view');
       assert.equal(lastOpened.key, 'lc:lan');
       assert.equal(lastOpened.physW, 1920);
       assert.equal(lastOpened.physH, 1080);

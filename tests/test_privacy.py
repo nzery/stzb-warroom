@@ -78,6 +78,14 @@ class OutputTests(unittest.TestCase):
         with HTTPError("local", 426, DETAIL, {}, io.BytesIO(b'{"error":"upgrade required"}')) as exc:
             self.assertIn("检查更新", privacy.server_error(exc))
         self.assertEqual(privacy.redact("sta_…1234"), "sta_…1234")
+        # Header and URL/fragment credentials must also be redacted.
+        leaked = ("AUTHORIZATION: Bearer secret_hdr_val Proxy-Authorization: Basic dXNlcjpwYXNz "
+                  "Cookie: stzb_key=cookie_secret_123 /live#k=frag_key_1&o=frag_o_2&s=frag_s_3 "
+                  "https://example.test/x?TOKEN=qtok_999")
+        cleaned = privacy.redact(leaked)
+        for secret in ("secret_hdr_val", "dXNlcjpwYXNz", "cookie_secret_123",
+                       "frag_key_1", "frag_o_2", "frag_s_3", "qtok_999"):
+            self.assertNotIn(secret, cleaned)
 
     def test_incomplete_replies_offer_a_retry_for_join_and_update(self):
         with patch.object(api, "_find_transport_binary", return_value=None):

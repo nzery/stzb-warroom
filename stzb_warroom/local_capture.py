@@ -22,8 +22,7 @@ class LocalCapture:
         # the player, including when an optional local request times out or is retried.
         header = "Bearer " + (tokens if isinstance(tokens, str) else ",".join(tokens))
         scope = hashlib.sha256(header.encode()).hexdigest()
-        # Until the server delegates a stream, offer only its position. The server sends what it
-        # does not take (a login) through the original upload path.
+        # Send only stream position until a grant is present.
         local = {"stream_id": stream, "start_seq": batch["start_seq"]}
         frames = [row for row in batch["frames"] if "reports" not in row] if grant else []
         if frames:

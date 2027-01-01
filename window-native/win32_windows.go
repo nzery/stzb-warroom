@@ -14,14 +14,32 @@ import (
 )
 
 var (
-	modUser32   = syscall.NewLazyDLL("user32.dll")
 	modKernel32 = syscall.NewLazyDLL("kernel32.dll")
+	modUser32   = syscall.NewLazyDLL("user32.dll")
 	modGdi32    = syscall.NewLazyDLL("gdi32.dll")
 	modOle32    = syscall.NewLazyDLL("ole32.dll")
 	modShell32  = syscall.NewLazyDLL("shell32.dll")
 	modAdvapi32 = syscall.NewLazyDLL("advapi32.dll")
 	modShcore   = syscall.NewLazyDLL("shcore.dll")
 	modDwmapi   = syscall.NewLazyDLL("dwmapi.dll")
+
+	procSetDefaultDllDirectories = modKernel32.NewProc("SetDefaultDllDirectories")
+	procLoadLibraryExW           = modKernel32.NewProc("LoadLibraryExW")
+)
+
+const (
+	loadLibrarySearchDLLLoadDir = 0x00000100
+	loadLibrarySearchSystem32   = 0x00000800
+)
+
+func init() {
+	// Restrict implicit DLL searches (shcore, dwmapi, gdiplus, etc.) to System32 to block DLL hijacking.
+	if procSetDefaultDllDirectories.Find() == nil {
+		procSetDefaultDllDirectories.Call(loadLibrarySearchSystem32)
+	}
+}
+
+var (
 
 	procRegisterClassExW              = modUser32.NewProc("RegisterClassExW")
 	procCreateWindowExW               = modUser32.NewProc("CreateWindowExW")

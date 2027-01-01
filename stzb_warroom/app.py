@@ -70,7 +70,7 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
         raise ValueError("外置渲染服务返回异常重定向")
 
 
-def normalize_lan_renderer_url(raw):
+def normalize_lan_renderer_url(raw, own_port=None):
     """Validate an optional RFC1918/loopback IPv4 HTTP renderer base URL (empty string clears it)."""
     text = str(raw or "").strip()
     if not text:
@@ -79,7 +79,7 @@ def normalize_lan_renderer_url(raw):
         text = "http://" + text
     parsed = urlsplit(text)
     if parsed.scheme != "http" or parsed.username or parsed.password or parsed.query or parsed.fragment:
-        raise ValueError("请输入局域网地址，例如 http://192.168.x.x:18899")
+        raise ValueError("请输入局域网地址，例如 http://192.168.x.x:8080")
     if parsed.path not in ("", "/"):
         raise ValueError("请只填写局域网服务根地址（无需路径）")
     try:
@@ -94,6 +94,8 @@ def normalize_lan_renderer_url(raw):
         raise ValueError("仅支持局域网 IPv4 地址") from None
     if not isinstance(ip, ipaddress.IPv4Address) or not any(ip in net for net in _LAN_RENDERER_NETS):
         raise ValueError("仅支持私有局域网 IPv4 地址")
+    if own_port and ip.is_loopback and port == int(own_port):
+        raise ValueError("不能指向本程序自身的本地端口")
     return f"http://{ip}:{port}"
 UPDATE_NOTES = "/v1/client/update-notes"
 DIAGNOSTICS_MAX = 60000  # characters the server takes
@@ -198,8 +200,8 @@ class App:
         # notice after a restart (2026-10-16 user) until it passed the old number.
         self.seq = int(time.time() * 1000)
         self.hints = {}  # token -> {"id", "text", "time"}
-        # How far the game's clock is ahead of this computer's, from the game's time sync
-        # (upload.SYNC_SERVER_TIME), and when it last came; 0 and None before one.
+        # How far the game's clock is ahead of this computer's, from server-configured time sync,
+        # and when it last came; 0 and None before one.
         self.clock_offset, self.clock_synced = 0.0, None
         self.progress = {}  # token -> observed and reported milestones, this launch only
         self.recommend_progress = {}  # str(role_id) -> {"reports": int, "unlocked": int, "seq": int}
@@ -228,6 +230,7 @@ class App:
         self.relaunch = False  # start again once quit (to run the code an update downloaded)
         self.window_open = lambda: False  # replaced by webui.Window.is_open when running with a window
         self.window_diag = lambda: []  # replaced by webui.Window.diag_lines when running with a window
+        self.own_port = None  # replaced by webui.Window.__init__ with the local UI port
         self.auto_restart_deadline = None  # monotonic deadline while a window is open
         self.auto_restart_at = None  # wall-clock unix timestamp shown to the page for countdown
         self.auto_restart_version = None  # version currently counting down
@@ -732,8 +735,7 @@ class App:
             pass
 
     def join_public(self):
-        """One click: a new account of the public domain, the server picking its current code
-        (2026-11-10: players who could not paste the code)."""
+        """One click: request a default account directly from the server."""
         return self.add_token(None, public=True)
 
     def add_token(self, text, public=False):
@@ -1008,17 +1010,19 @@ class App:
                 value = dict(self.accounts.get(token) or {}, state="offline", error=connection_message(exc))
             with self.lock:
                 if token in self.tokens:
-                    # A new device of this account asks whether it is the player's (server/rejoin.py):
+                    # A new device of this account asks whether it is the player's:
                     # a desktop banner the first time, the question itself on the accounts page.
                     if value.get("confirm") and not known.get("confirm") and self._status_notices_enabled(value):
                         self._add_banner({"title": value["confirm"].get("title") or "有新设备要接手你的账号",
                                           "body": "打开本程序的“账号”页回答是不是你本人。"})
                     if value.get("state") == "ok" and known.get("state") != "ok":
                         newly_ok = True
+                    was_notices_on = self._status_notices_enabled(known)
+                    now_notices_on = self._status_notices_enabled(value)
                     known_features = known.get("features")
                     was_explicitly_off = isinstance(known_features, dict) and known_features.get("notices") is False
                     if (was_explicitly_off
-                            and self._status_notices_enabled(value)
+                            and now_notices_on
                             and value.get("state") not in ("offline", "invalid")):
                         restored_tokens.append(token)
                     was_rejected = token in self._phone_rejected
@@ -1026,7 +1030,7 @@ class App:
                         self._phone_rejected.add(token)
                     elif value["state"] != "offline":
                         self._phone_rejected.discard(token)
-                    phone_changed |= was_rejected != (token in self._phone_rejected)
+                    phone_changed |= (was_rejected != (token in self._phone_rejected)) or (was_notices_on != now_notices_on)
                     if value.get("state") == "ok":
                         if pending and value.pop("progress_ok", False) and token in self.progress:
                             self.progress[token][1] |= pending
@@ -1595,13 +1599,13 @@ class App:
         raw = self.settings.get("live_coach_renderer")
         if isinstance(raw, str) and raw.strip():
             try:
-                return normalize_lan_renderer_url(raw)
+                return normalize_lan_renderer_url(raw, own_port=self.own_port)
             except ValueError:
                 pass
         env_raw = os.environ.get("ST_REMOTE_RENDERER")
         if env_raw and env_raw.strip():
             try:
-                return normalize_lan_renderer_url(env_raw)
+                return normalize_lan_renderer_url(env_raw, own_port=self.own_port)
             except ValueError:
                 pass
         return ""
@@ -1609,7 +1613,7 @@ class App:
     def live_coach_renderer_set(self, url):
         """Save or clear optional private-LAN external renderer base URL."""
         self._live_coach_token(None)
-        clean = normalize_lan_renderer_url(url)
+        clean = normalize_lan_renderer_url(url, own_port=self.own_port)
         with self.lock:
             if clean:
                 self.settings["live_coach_renderer"] = clean
@@ -1798,9 +1802,8 @@ class App:
                            "pipes": e.open_pipes} for e in exits]}
 
     def _start_exits(self, session):
-        """The exits of this capture session: the relays come from the server (any of the tokens'),
-        asked again every RELAYS_EVERY until there are some, then every RELAYS_REFRESH for a relay
-        a token may use since (approved, moved to another domain): an exit is added for it."""
+        """The exits of this capture session: relays are fetched only for accounts whose server
+        status explicitly enables real-time notices/phone features."""
         mine = session["exits_run"] = object()  # an older run (the exit turned off and on) ends
         wake = session["exits_wake"] = threading.Event()
 
@@ -1809,7 +1812,8 @@ class App:
 
         def eligible():
             return [t for t in session["tokens"] if t not in self._phone_rejected
-                    and (self.accounts.get(t) or {}).get("state") != "invalid"]
+                    and (self.accounts.get(t) or {}).get("state") != "invalid"
+                    and self._status_notices_enabled(self.accounts.get(t))]
 
         def run():
             last_problem, last_problem_at = None, -3600.0
@@ -2631,9 +2635,11 @@ class App:
                  f"统计：已上传战报 {snapshot['stats']['uploaded']} 份，"
                  f"待上传 {'-' if snapshot['stats']['pending'] is None else snapshot['stats']['pending']}，"
                  f"连接 {snapshot['stats']['connections']}",
-                 "手机经本机：" + ("开" if snapshot["phone"]["enabled"] else "关")
-                 + ("；尚未开通" if snapshot["phone"].get("enroll") else "")
-                 + "".join(f"；{e['state']}（{e['pipes']} 条）" for e in snapshot["phone"]["exits"])]
+                 *([
+                     "手机经本机：" + ("开" if snapshot["phone"]["enabled"] else "关")
+                     + ("；尚未开通" if snapshot["phone"].get("enroll") else "")
+                     + "".join(f"；{e['state']}（{e['pipes']} 条）" for e in snapshot["phone"]["exits"])
+                 ] if snapshot.get("notices_enabled") else [])]
         for number, account in enumerate(snapshot["tokens"], 1):
             role = (account.get("role") or {}).get("label") or "-"
             bark = account.get("bark") or {}

@@ -1,6 +1,6 @@
 """Let the phone play through this computer.
 
-The phone's Shadowrocket sends its game connections to the relays the server names (and the
+The phone's client sends its game connections to the relays the server names (and the
 server as a backup); this computer keeps a connection open to each, and for each game
 connection it is asked to make, it connects to the game itself and copies the bytes both ways.
 The game then sees this computer's address, and the capture here reports the connection like
@@ -51,9 +51,7 @@ MAX_HANDLERS = 2 * MAX_PIPES  # orders being handled at once; more are dropped (
 # this one by it when it reconnects (another computer gets 409 until this one is gone).
 INSTANCE = uuid.uuid4().hex
 BUSY_WAIT = 60  # seconds between two tries while another computer serves the phone
-# ST_RELAY_STANDBY=1: this computer only stands in for the player's own one. The relay gives it the
-# phone's game connections while no other computer serves the token, and the other again once it is
-# back (a server kept running for when the home computer is off).
+# ST_RELAY_STANDBY=1: standby mode; yields active phone sessions when another device reconnects.
 STANDBY = os.environ.get("ST_RELAY_STANDBY") == "1"
 
 
@@ -102,10 +100,7 @@ def resolve(host, port, own=()):
     return sorted(dict.fromkeys(found), key=lambda item: item[0] != socket.AF_INET)
 
 
-# How the first bytes of the TLS handshake (the ClientHello, which names the relay in clear) are cut:
-# into TLS records of these sizes, each in its own TCP packet, the rest in one. A filter that reads
-# the name from a single packet (some networks' filters on 443 do: they reset the
-# connection) does not find it (2026-10-15).
+# Split the initial TLS ClientHello across smaller records for better compatibility on lossy links.
 HELLO_PIECES = (16, 24, 32, 48, 64, 64, 64)
 PIECE_GAP = 0.002  # seconds between two pieces, so that they leave as separate packets
 
@@ -413,7 +408,7 @@ def head(data):
 
 
 class GameCheck:
-    """Whether the bytes the phone sends are the game's requests (S10 of docs/phone-relay.md)."""
+    """Verify that forwarded phone traffic carries valid game frames."""
 
     def __init__(self):
         self.direction, self.seq = Direction(True), 0
@@ -684,7 +679,7 @@ def start(origins, tokens, log=None):
 
 def relays_of(server, tokens, scoped=None, errors=None, state=None):
     """The relays any of the tokens may use, as the server names them (GET /v1/client/phone?only=relays,
-    asked for each token: the public domain's and a private one's differ), in the order given;
+    asked per token since different accounts may use different relay routes), in the order given;
     [] when every token was answered and none has any (not approved yet, or waiting to enroll).
     ConnectionError when there are none but a token got no answer: nothing is known about that one,
     it may well be approved. A server without ?only=relays gets the whole page asked.

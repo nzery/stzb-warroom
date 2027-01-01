@@ -126,6 +126,38 @@ class PublicTests(unittest.TestCase):
                  if mentions(text.lower(), word)}
         self.assertEqual(found, set())
 
+    def test_no_internal_terms_in_files(self):
+        # Built-in guardrails preventing server-internal terms, legacy domain wording,
+        # admin paths, and private ports from re-entering the open-source tree.
+        forbidden = (
+            "public " + "domain",
+            "private " + "domain",
+            "公共" + "域",
+            "私有" + "域",
+            "数据" + "域",
+            "/admin/" + "tokens",
+            "collector" + ".py",
+            "server/" + "rejoin.py",
+            "Coach" + "Store",
+            "188" + "99",
+            "auto_" + "ai",
+            "auto_" + "rule",
+            "Shadow" + "rocket",
+            "lc[kos]" + "_",
+            "lc" + "o_",
+            "lc" + "k_",
+            "lc" + "s_",
+        )
+        found = set()
+        for where, text in self.files():
+            if where == "tests/test_public.py":
+                continue
+            low = text.lower()
+            for term in forbidden:
+                if term.lower() in low:
+                    found.add((where, term))
+        self.assertEqual(found, set())
+
     def test_the_check_finds_them(self):
         other, address = "other" + ".nzery.dev", "8.8.8." + "8"  # in pieces, not to be found here
         self.assertEqual(problems(f"{other} {address} https://api.nzery.dev/ 1.2.3.4 10.0.0.1"),

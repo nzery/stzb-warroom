@@ -54,8 +54,16 @@ def packet(payload, seq, from_client=False, syn=False, port=50000, flags=None):
     return b"\0" * 12 + b"\x08\x00" + ip + tcp
 
 
-def report(battle_id, hp=9000):
-    return {"battle_id": battle_id, "attack_name": "甲", "defend_name": "乙", "attack_hp": hp}
+SAMPLE_EXTRACT = {
+    "lists": {"257": "personal", "258": "alliance"},
+    "time_sync": 513,
+    "id_key": "item_id",
+    "keys": ["side_a", "side_b"],
+}
+
+
+def report(item_id, hp=9000):
+    return {"item_id": item_id, "side_a": "甲", "side_b": "乙", "hp": hp}
 
 
 class SplitterTests(unittest.TestCase):
@@ -93,9 +101,14 @@ class FakeServer:
         return answer(body) if callable(answer) else answer
 
 
-def accept(role=None, drop=None):
-    return lambda body: {"stream_id": body["stream_id"], "cursor": body["start_seq"] + len(body["frames"]) - 1,
-                         "role": role, "drop": drop or {"client": [], "server": []}}
+def accept(role=None, drop=None, extract=None):
+    def _reply(body):
+        out = {"stream_id": body["stream_id"], "cursor": body["start_seq"] + len(body["frames"]) - 1,
+               "role": role, "drop": drop or {"client": [], "server": []}}
+        if extract is not None:
+            out["extract"] = extract
+        return out
+    return _reply
 
 
 def refuse(code, retry=None):
@@ -236,8 +249,9 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(len(uploader.server.requests), 1)
 
     def test_frames_go_with_every_token_and_reports_are_sent_once_per_role(self):
+        self.queue.set_extract(SAMPLE_EXTRACT)
         uploader = self.uploader(accept(role=7), accept(role=7))
-        reports = server_frame(0x0A, [0, [report(5), report(6)]])
+        reports = server_frame(0x101, [0, [report(5), report(6)]])
         self.feed(uploader, (server_frame(9, [0, {"login": 1}], pad=8), False), (reports, False))
         self.assertTrue(uploader.upload_once())
         path, tokens, sent = uploader.server.requests[0]
@@ -246,7 +260,7 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(base64.b64decode(sent["frames"][0]["frame"]) + b"\0" * 8,
                          server_frame(9, [0, {"login": 1}], pad=8))
         # Before the server named the role, the reports were sent as they came.
-        self.assertEqual([r["battle_id"] for r in sent["frames"][1]["reports"]], [5, 6])
+        self.assertEqual([r["item_id"] for r in sent["frames"][1]["reports"]], [5, 6])
         # the window counts battle reports (2026-11-13 user), kept across launches
         self.assertEqual(uploader.uploaded, 2)
         self.assertIsNotNone(uploader.uploaded_at)
@@ -255,13 +269,27 @@ class UploadTests(unittest.TestCase):
         self.assertFalse(uploader.upload_once())
         self.assertEqual(set(uploader.roles.values()), {7})
         # The role is known now: a list is sent once, then only a changed report or the alliance list.
-        changed = server_frame(0x5C, [0, [report(5, hp=1), report(6)]])
+        changed = server_frame(0x102, [0, [report(5, hp=1), report(6)]])
         self.feed(uploader, (reports, False), (reports, False), (changed, False),
                   skip=len(server_frame(9, [0, {"login": 1}], pad=8)) + len(reports))
         _stream, start, rows = self.queue.batch()
         self.assertEqual(start, 3)
-        self.assertEqual([(row["channel"], [r["battle_id"] for r in row["reports"]]) for row in rows],
+        self.assertEqual([(row["channel"], [r["item_id"] for r in row["reports"]]) for row in rows],
                          [("personal", [5, 6]), ("alliance", [5, 6])])
+
+    def test_extract_config_comes_from_server_and_persists(self):
+        # Without server extract config, frames go through raw (no hardcoded game IDs/keys).
+        uploader = self.uploader(accept(role=7, extract=SAMPLE_EXTRACT))
+        raw_list = server_frame(0x101, [0, [report(9)]])
+        self.feed(uploader, (raw_list, False))
+        self.assertTrue(uploader.upload_once())
+        self.assertIn("frame", uploader.server.requests[0][2]["frames"][0])
+        # After server pushes extract config, it is persisted and applied even by a fresh Uploader.
+        uploader2 = self.uploader(accept(role=7))
+        self.feed(uploader2, (raw_list, False))
+        rows = self.queue.batch()[2]
+        self.assertEqual(rows[0]["channel"], "personal")
+        self.assertEqual([r["item_id"] for r in rows[0]["reports"]], [9])
 
     def test_frames_are_queued_exactly_as_captured(self):
         # The server removes credentials; the client sends what the game sent.
@@ -664,12 +692,12 @@ class UploadTests(unittest.TestCase):
     def test_the_queue_is_kept_only_for_its_server_and_tokens(self):
         self.queue.bind("https://a.test", ["t1"])
         self.queue.add("s", 1, {"frame": "x"})
-        self.queue.add_reports(7, "s", 2, 1.0, "personal", [report(5)])
+        self.queue.add_reports(7, "s", 2, 1.0, "personal", [report(5)], id_key="item_id")
         self.assertEqual(self.queue.bind("https://a.test", ["t1", "t2"]), 0)  # a token added
         self.assertEqual(self.queue.pending(), 1)  # battle reports waiting, not rows
         self.assertEqual(self.queue.bind("https://a.test", ["t2"]), 2)  # t1 taken out
         self.assertIsNone(self.queue.batch())
-        self.assertEqual(self.queue.add_reports(7, "s2", 1, 1.0, "personal", [report(5)]), 1)  # sent again
+        self.assertEqual(self.queue.add_reports(7, "s2", 1, 1.0, "personal", [report(5)], id_key="item_id"), 1)  # sent again
         self.assertEqual(self.queue.bind("https://b.test", ["t2"]), 1)  # another server
         self.assertEqual(self.queue.pending(), 0)
 
@@ -682,52 +710,58 @@ class UploadTests(unittest.TestCase):
 
     def test_the_games_time_sync_sets_the_clock_even_when_dropped(self):
         # 2026-11-11 players: countdowns not right on a computer whose clock is off.
-        uploader = self.uploader(accept(drop={"client": [], "server": [0x2B6]}))
+        self.queue.set_extract(SAMPLE_EXTRACT)
+        uploader = self.uploader(accept(drop={"client": [], "server": [0x201]}))
         offsets = []
         uploader.on_clock = offsets.append
-        uploader.on_packet(1000.25, 1, packet(server_frame(0x2B6, [1794406887751]), 100))
-        uploader.on_packet(1001.0, 1, packet(server_frame(0x2B6, ["x"]), 100 + len(server_frame(0x2B6, [1794406887751]))))
+        uploader.on_packet(1000.25, 1, packet(server_frame(0x201, [1794406887751]), 100))
+        uploader.on_packet(1001.0, 1, packet(server_frame(0x201, ["x"]), 100 + len(server_frame(0x201, [1794406887751]))))
         self.assertEqual(len(offsets), 1)
         self.assertAlmostEqual(offsets[0], 1794406887.751 - 1000.25, places=3)
 
     def test_report_lists_the_server_wants_whole_go_as_frames_too(self):
-        uploader = self.uploader(lambda body: dict(accept()(body), whole=[0x0A]))
+        self.queue.set_extract(SAMPLE_EXTRACT)
+        uploader = self.uploader(lambda body: dict(accept()(body), whole=[0x101]))
         self.feed(uploader, (server_frame(9, [1]), False))
         uploader.upload_once()
-        first = server_frame(0x0A, [report(5)])
+        first = server_frame(0x101, [report(5)])
         self.feed(uploader, (first, False), skip=len(server_frame(9, [1])))
         rows = self.queue.batch()[2]
         self.assertEqual([("frame" in row, "reports" in row) for row in rows], [(True, False), (False, True)])
         self.assertEqual(base64.b64decode(rows[0]["frame"]), first)
 
     def test_battle_reports_are_found_anywhere_in_a_list(self):
-        self.assertEqual([r["battle_id"] for r in battle_reports([0, {"x": [report(5)]}, {"battle_id": 1}])], [5])
+        self.assertEqual(
+            [r["item_id"] for r in battle_reports([0, {"x": [report(5)]}, {"item_id": 1}], id_key="item_id", required_keys=("side_a", "side_b"))],
+            [5],
+        )
+        self.assertEqual(battle_reports([report(5)]), [])
 
     def test_full_queue_does_not_remember_reports_that_were_not_saved(self):
         self.queue.add("other", 1, {"frame": "occupied"})
         with unittest.mock.patch("stzb_warroom.upload.MAX_QUEUED", 1):
-            self.assertEqual(self.queue.add_reports(7, "stream", 1, 1.0, "personal", [report(5)]), 0)
+            self.assertEqual(self.queue.add_reports(7, "stream", 1, 1.0, "personal", [report(5)], id_key="item_id"), 0)
         self.queue.drop("other")
-        self.assertEqual(self.queue.add_reports(7, "stream", 1, 1.0, "personal", [report(5)]), 1)
+        self.assertEqual(self.queue.add_reports(7, "stream", 1, 1.0, "personal", [report(5)], id_key="item_id"), 1)
         self.assertEqual(self.queue.batch()[2][0]["reports"], [report(5)])
-        self.assertEqual(self.queue.add_reports(7, "stream", 2, 2.0, "personal", [report(5)]), 0)
+        self.assertEqual(self.queue.add_reports(7, "stream", 2, 2.0, "personal", [report(5)], id_key="item_id"), 0)
 
     def test_report_groups_are_queued_together_or_retried_together(self):
-        self.queue.add_reports(7, "stream", 1, 1.0, "alliance", [report(5)])
+        self.queue.add_reports(7, "stream", 1, 1.0, "alliance", [report(5)], id_key="item_id")
         self.queue.acknowledge("stream", 1)
         with unittest.mock.patch("stzb_warroom.upload.MAX_QUEUED", 1):
             self.assertEqual(self.queue.add_reports(7, "stream", 2, 2.0, "personal",
-                                                     [report(5, hp=1), report(6)]), 0)
+                                                     [report(5, hp=1), report(6)], id_key="item_id"), 0)
         self.assertEqual(self.queue.add_reports(7, "stream", 2, 2.0, "personal",
-                                                 [report(5, hp=1), report(6)]), 2)
+                                                 [report(5, hp=1), report(6)], id_key="item_id"), 2)
         self.assertEqual([r["channel"] for r in self.queue.batch()[2]], ["alliance", "personal"])
 
     def test_failed_report_insert_rolls_back_deduplication(self):
         self.queue.add("stream", 1, {"frame": "occupied"})
         with self.assertRaises(sqlite3.IntegrityError):
-            self.queue.add_reports(7, "stream", 1, 1.0, "personal", [report(5)])
+            self.queue.add_reports(7, "stream", 1, 1.0, "personal", [report(5)], id_key="item_id")
         self.queue.acknowledge("stream", 1)
-        self.assertEqual(self.queue.add_reports(7, "stream", 2, 2.0, "personal", [report(5)]), 1)
+        self.assertEqual(self.queue.add_reports(7, "stream", 2, 2.0, "personal", [report(5)], id_key="item_id"), 1)
 
     def test_full_queue_logs_without_holding_database_lock(self):
         def log(*args, **kwargs):
@@ -739,7 +773,7 @@ class UploadTests(unittest.TestCase):
                 unittest.mock.patch("builtins.print", side_effect=log) as printed:
             self.assertFalse(self.queue.add("stream", 1, {}))
             self.queue.full_logged = 0
-            self.assertEqual(self.queue.add_reports(7, "stream", 1, 1.0, "personal", [report(5)]), 0)
+            self.assertEqual(self.queue.add_reports(7, "stream", 1, 1.0, "personal", [report(5)], id_key="item_id"), 0)
             self.assertEqual(printed.call_count, 2)
 
 
@@ -2067,7 +2101,7 @@ class LocalTransportTests(unittest.TestCase):
         self.assertEqual(blob[pos], 1)
         jlen = struct.unpack(">I", blob[pos + 1:pos + 5])[0]
         pos += 5
-        self.assertEqual(json.loads(blob[pos:pos + jlen].decode("utf-8"))["reports"][0]["battle_id"], 42)
+        self.assertEqual(json.loads(blob[pos:pos + jlen].decode("utf-8"))["reports"][0]["item_id"], 42)
         self.assertEqual(pos + jlen, len(blob))
 
         with tempfile.TemporaryDirectory() as tmp:

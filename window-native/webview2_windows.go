@@ -332,6 +332,11 @@ func (w *iCoreWebView2) addNavigationStarting(h *comHandler) {
 	w.vtbl.AddNavigationStarting.call(uintptr(unsafe.Pointer(w)), uintptr(unsafe.Pointer(h)), uintptr(unsafe.Pointer(&tok)))
 }
 
+func (w *iCoreWebView2) addFrameNavigationStarting(h *comHandler) {
+	var tok int64
+	w.vtbl.AddFrameNavigationStarting.call(uintptr(unsafe.Pointer(w)), uintptr(unsafe.Pointer(h)), uintptr(unsafe.Pointer(&tok)))
+}
+
 func (w *iCoreWebView2) addNavigationCompleted(h *comHandler) {
 	var tok int64
 	w.vtbl.AddNavigationCompleted.call(uintptr(unsafe.Pointer(w)), uintptr(unsafe.Pointer(h)), uintptr(unsafe.Pointer(&tok)))
@@ -817,9 +822,29 @@ func loadCachedDLL(dllPath string) (*syscall.DLL, error) {
 	if d, ok := wv2DLLCache[dllPath]; ok {
 		return d, nil
 	}
-	d, err := syscall.LoadDLL(dllPath)
-	if err != nil {
-		return nil, err
+	var d *syscall.DLL
+	if procLoadLibraryExW.Find() == nil {
+		h, _, err := procLoadLibraryExW.Call(
+			uintptr(unsafe.Pointer(utf16Ptr(dllPath))),
+			0,
+			loadLibrarySearchDLLLoadDir|loadLibrarySearchSystem32,
+		)
+		if h != 0 {
+			d = &syscall.DLL{Name: dllPath, Handle: syscall.Handle(h)}
+		} else {
+			// Fall back to standard LoadDLL on legacy Windows without KB2533623 flags.
+			var err2 error
+			d, err2 = syscall.LoadDLL(dllPath)
+			if err2 != nil {
+				return nil, err
+			}
+		}
+	} else {
+		var err error
+		d, err = syscall.LoadDLL(dllPath)
+		if err != nil {
+			return nil, err
+		}
 	}
 	wv2DLLCache[dllPath] = d
 	return d, nil
@@ -920,14 +945,13 @@ func detectWebView2Runtime() webView2RuntimeInfo {
 		}
 	}
 
+	if detected.Found {
+		return detected
+	}
+
 	if exe, err := os.Executable(); err == nil {
 		loaderPath := filepath.Join(filepath.Dir(exe), "WebView2Loader.dll")
 		if st, err := os.Stat(loaderPath); err == nil && !st.IsDir() {
-			if detected.Found {
-				detected.Source = "loader-dll"
-				detected.DLLPath = loaderPath
-				return detected
-			}
 			return webView2RuntimeInfo{
 				Found:   true,
 				Source:  "loader-dll",
@@ -938,9 +962,7 @@ func detectWebView2Runtime() webView2RuntimeInfo {
 		}
 	}
 
-	if !detected.Found {
-		detected.Source = "missing"
-	}
+	detected.Source = "missing"
 	return detected
 }
 

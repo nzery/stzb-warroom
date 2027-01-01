@@ -613,7 +613,7 @@ class Chat:
                 self.report_presence(viewing=True, read_id=self._presence_read, force=True)
         elif kind == "online" and type(data.get("online")) is int:
             self._set(online=data["online"])
-        # `mine`: this account's own, sent from another computer or the console (server 2026-10-31)
+        # `mine`: this account's own, sent from another device
         elif kind == "msg" and (message := message_of(data, data.get("mine") is True)) is not None:
             if message.get("recalled"):
                 if message["id"]:

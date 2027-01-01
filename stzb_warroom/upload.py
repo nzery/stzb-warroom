@@ -31,12 +31,6 @@ from .privacy import network_error, redact
 PATH = "/v2/capture/frames"
 BIN_CONTENT_TYPE = "application/x-stzb-bin"
 BIN_MAGIC = b"STB3"
-# Report lists: the personal one and the alliance one.
-BATTLE_LISTS = {0x0A: "personal", 0x5C: "alliance"}
-# The game's own time sync: about once a minute the game asks and its server answers [its time in
-# milliseconds]. Countdowns to the game's times (an army's landing) go by it, not by the computer's
-# clock, which may be off (2026-11-11 players: countdowns not right).
-SYNC_SERVER_TIME = 0x2B6
 MAX_ROWS = 100  # per request, as the server takes them
 MAX_BODY = 3 * 1024 * 1024
 MAX_QUEUED = 50000
@@ -45,12 +39,8 @@ PLAYING_WITHIN = 300  # a packet this recent when the network changed: a game wa
 LOST_AFTER = 60  # seconds after the change with nothing captured before the window says so
 LOST_FOR = 600  # and until when: by then the game was more likely closed
 WAIT_FIRST, WAIT_MAX = 15, 300  # a held-back stream is tried again after this, doubling up to the max
-# A batch is answered in milliseconds once it has arrived. In the evening the line to the server
-# loses packets and one connection now and then stalls outright while new ones go through
-# (2026-11-14 20:40-21:30: about 20 players' uploads waited 35-70 s each, notifications 30-80 s
-# late): with nothing moving for this long (seconds) the batch is sent again at once on a new
-# connection. The limit grows with failures in a row so that a slow but working line still gets
-# a large batch through.
+# A batch normally finishes quickly; on a lossy link one connection can stall while a fresh
+# connection succeeds. Re-send on a new connection after STALL_AFTER (growing with consecutive failures).
 STALL_AFTER = (4, 4, 6, 8, 10)
 # A successful reply may announce a planned service update. Scope the
 # longer wait to the next attempt only, and never persist it across runs.
@@ -75,17 +65,40 @@ BATCH_ROWS = 30  # flush early once this many ordinary rows are waiting
 BATCH_BYTES = 64 * 1024  # or once this many JSON bytes are waiting
 
 
-def battle_reports(value):
-    """Every dict under a report list that looks like a battle report."""
+def _parse_extract_config(raw):
+    """Parse server-supplied report extraction & time-sync configuration."""
+    if not isinstance(raw, dict):
+        return None
+    lists = {}
+    raw_lists = raw.get("lists")
+    if isinstance(raw_lists, dict):
+        for k, v in raw_lists.items():
+            try:
+                mid = int(k)
+            except (TypeError, ValueError):
+                continue
+            if mid > 0 and isinstance(v, str) and v:
+                lists[mid] = v
+    raw_sync = raw.get("time_sync")
+    time_sync = int(raw_sync) if isinstance(raw_sync, int) and not isinstance(raw_sync, bool) and raw_sync > 0 else None
+    id_key = str(raw.get("id_key") or "").strip()
+    keys = tuple(str(k).strip() for k in (raw.get("keys") or ()) if isinstance(k, str) and k.strip())
+    return {"lists": lists, "time_sync": time_sync, "id_key": id_key, "keys": keys}
+
+
+def battle_reports(value, id_key="", required_keys=()):
+    """Every dict under a report list matching the server-configured report keys."""
+    if not id_key:
+        return []
     found, stack = [], [value]
     while stack:
         item = stack.pop()
         if isinstance(item, dict):
             try:
-                battle_id = int(item.get("battle_id"))
+                item_id = int(item.get(id_key))
             except (TypeError, ValueError):
-                battle_id = 0
-            if battle_id and "attack_name" in item and "defend_name" in item:
+                item_id = 0
+            if item_id and all(k in item for k in required_keys):
                 found.append(item)
             else:
                 stack.extend(item.values())
@@ -167,7 +180,7 @@ class Queue:
             print("upload queue full: new frames are dropped until the server is reachable",
                   file=sys.stderr, flush=True)
 
-    def add_reports(self, role, stream_id, seq, captured_at, channel, reports):
+    def add_reports(self, role, stream_id, seq, captured_at, channel, reports, id_key=""):
         """Queue reports and their deduplication records in one transaction; return rows added.
 
         A full queue must not mark unsaved reports as already sent.
@@ -175,17 +188,20 @@ class Queue:
         groups = {}
         with self.lock, self.db:
             for report in reports:
-                battle_id = int(report["battle_id"])
+                raw_id = report.get(id_key) if id_key else None
+                if raw_id is None:
+                    continue
+                item_id = int(raw_id)
                 text = json.dumps(report, ensure_ascii=False, sort_keys=True)
                 row = self.db.execute("SELECT channel,digest FROM reports WHERE role=? AND battle_id=?",
-                                      (role, battle_id)).fetchone() if role else None
+                                      (role, item_id)).fetchone() if role else None
                 merged = "alliance" if row and "alliance" in (row[0], channel) else channel
                 digest = hashlib.sha256((merged + text).encode()).hexdigest()
                 if row and row[1] == digest:
                     continue
                 if role:
                     self.db.execute("INSERT OR REPLACE INTO reports VALUES (?,?,?,?,?)",
-                                    (role, battle_id, merged, digest, stream_id))
+                                    (role, item_id, merged, digest, stream_id))
                 groups.setdefault(merged, []).append(report)
             full = not self._room(len(groups))
             if full:
@@ -247,6 +263,33 @@ class Queue:
         """(battle reports uploaded from this computer, when the last of them went), kept across launches."""
         with self.lock:
             return self._totals()
+
+    def get_extract(self):
+        with self.lock:
+            row = self.db.execute("SELECT value FROM meta WHERE key='extract'").fetchone()
+        if not row:
+            return {"lists": {}, "time_sync": None, "id_key": "", "keys": ()}
+        try:
+            parsed = _parse_extract_config(json.loads(row[0]))
+            return parsed or {"lists": {}, "time_sync": None, "id_key": "", "keys": ()}
+        except (ValueError, TypeError):
+            return {"lists": {}, "time_sync": None, "id_key": "", "keys": ()}
+
+    def set_extract(self, raw):
+        parsed = _parse_extract_config(raw)
+        if parsed is None:
+            return None
+        stored = {
+            "lists": {str(k): v for k, v in parsed["lists"].items()},
+            "time_sync": parsed["time_sync"],
+            "id_key": parsed["id_key"],
+            "keys": list(parsed["keys"]),
+        }
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO meta VALUES('extract', ?)",
+                            (json.dumps(stored, ensure_ascii=False, separators=(",", ":")),))
+            self.db.commit()
+        return parsed
 
     def close(self):
         with self.lock:
@@ -340,6 +383,7 @@ class Uploader:
         self.drop = {"client": set(), "server": set()}  # message ids the server does not want
         self.whole = set()  # report lists the server also wants as they came, besides their reports
         self.flush = {"client": set(), "server": set()}  # message ids that flush any coalesced batch at once
+        self.extract = queue.get_extract() if hasattr(queue, "get_extract") else {"lists": {}, "time_sync": None, "id_key": "", "keys": ()}
         self.batch_ms = 0  # milliseconds to coalesce ordinary frames (0: send immediately)
         self.bin_upload = False  # enabled once the server advertises compact binary uploads
         self._grace_until = 0.0
@@ -407,9 +451,10 @@ class Uploader:
         self.heard_at = time.monotonic()
         self.heard = True
         for ends, at, client, frame in self.splitter.feed(captured_at, linktype, packet):
-            if not client and message_id(frame, client) == SYNC_SERVER_TIME:
+            mid = message_id(frame, client)
+            if not client and self.extract.get("time_sync") and mid == self.extract["time_sync"]:
                 self.game_clock(at, frame)
-            if message_id(frame, client) in self.drop["client" if client else "server"]:
+            if mid in self.drop["client" if client else "server"]:
                 continue
             self.add_frame(ends, at, client, frame)
         now = time.monotonic()
@@ -432,16 +477,19 @@ class Uploader:
             self.on_clock(game - at)
 
     def add_frame(self, ends, at, client, frame):
-        channel = None if client else BATTLE_LISTS.get(message_id(frame, client))
-        if channel is None or message_id(frame, client) in self.whole:
+        mid = message_id(frame, client)
+        extract = self.extract
+        channel = None if client else extract["lists"].get(mid)
+        if channel is None or mid in self.whole:
             self.add(ends, frame_row(at, client, frame))
         if channel is None:
             return
-        reports = battle_reports(body(frame, client)[1])
+        id_key = extract.get("id_key") or ""
+        reports = battle_reports(body(frame, client)[1], id_key=id_key, required_keys=extract.get("keys") or ())
         if not reports:
             return
         link = self.stream(ends)
-        added = self.queue.add_reports(self.roles.get(link[0]), link[0], link[1] + 1, at, channel, reports)
+        added = self.queue.add_reports(self.roles.get(link[0]), link[0], link[1] + 1, at, channel, reports, id_key=id_key)
         if added:
             self._queued(link[0], range(link[1] + 1, link[1] + added + 1), held=False)
             link[1] += added
@@ -774,6 +822,12 @@ class Uploader:
             self.batch_ms = max(0, min(MAX_BATCH_MS, result["batch_ms"]))
         if isinstance(result.get("bin_upload"), bool):
             self.bin_upload = result["bin_upload"]
+        if isinstance(result.get("extract"), dict):
+            parsed_ext = _parse_extract_config(result["extract"])
+            if parsed_ext is not None and parsed_ext != self.extract:
+                if hasattr(self.queue, "set_extract"):
+                    self.queue.set_extract(result["extract"])
+                self.extract = parsed_ext
         self.whole = set(result.get("whole") or ())
         self._batch_acked(stream_id, cursor)
         if result.get("rejected_tokens"):

@@ -49,9 +49,22 @@ def _normalize(text):
     return text
 
 
-def _credentials(text):
+_AUTH_HEADER = re.compile(r"(?i)((?:Proxy-)?Authorization\s*:\s*(?:Bearer|Basic)\s+)[^\s\"',;]+")
+_QUERY_SECRET = re.compile(r"(?i)([?&](?:k|token)=|stzb_key=)[^\s&;\"'<>]+")
+_HASH_FRAGMENT = re.compile(r"#[^\s\"'<>]+")
+_HASH_PARAM = re.compile(r"(?i)([#&](?:o|k|s)=)[^&\s;\"'<>]+")
+
+
+def _credentials(text, *, include_hash=True):
+    low = text.lower()
     if "sta_" in text or "stj_" in text:
-        return re.sub(r"(st[aj]_)[A-Za-z0-9_-]{16,}", r"\1***", text)
+        text = re.sub(r"(st[aj]_)[A-Za-z0-9_-]{16,}", r"\1***", text)
+    if "authorization" in low:
+        text = _AUTH_HEADER.sub(r"\1***", text)
+    if "k=" in low or "token=" in low or "stzb_key=" in low:
+        text = _QUERY_SECRET.sub(r"\1***", text)
+    if include_hash and "#" in text:
+        text = _HASH_FRAGMENT.sub(lambda m: _HASH_PARAM.sub(r"\1***", m[0]), text)
     return text
 
 
@@ -80,7 +93,7 @@ def _service_host(match):
 def _display_text(text):
     """Keep public website links in regular page content, including cached chat."""
     original = _normalize(text)
-    candidate = _credentials(original)
+    candidate = _credentials(original, include_hash=False)
     if "." not in candidate and candidate.count(":") < 2:
         return candidate if candidate != original else text
     if ".nzery.dev" in candidate.lower():
