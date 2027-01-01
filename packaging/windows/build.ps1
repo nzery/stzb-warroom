@@ -79,7 +79,7 @@ if ($WindowEngine -eq "webview2") {
         $env:GOOS = "windows"
         $env:GOARCH = "amd64"
         $env:CGO_ENABLED = "0"
-        go build -trimpath -ldflags="-s -w -H=windowsgui" -o "$root\$window\stzb-window.exe" .
+        go build -buildvcs=false -trimpath -ldflags="-s -w -H=windowsgui -buildid=" -o "$root\$window\stzb-window.exe" .
         if ($LASTEXITCODE) { throw "go build window-native failed" }
     } finally {
         Pop-Location

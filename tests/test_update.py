@@ -431,10 +431,12 @@ class RuntimeTests(unittest.TestCase):
         r3 = build_wv2("wv3", base, exe_bytes=b"MZ-v2-changed", ui_text="1.40.57")
         self.assertEqual(r1, r2)  # Python/UI-only release must preserve runtime for app.zip incremental updates
         self.assertNotEqual(r1, r3)  # Native shell exe change invalidates runtime
-        # Guard build.ps1 so webview2 never stamps $Version into window.json or stzb-window.exe PE version.
+        # Guard build.ps1 so webview2 never stamps $Version, VCS metadata, or Go buildid into stzb-window.exe.
         build_ps1 = (ROOT / "packaging" / "windows" / "build.ps1").read_text(encoding="utf-8")
         self.assertIn('$winMeta = @{ engine = "webview2" }', build_ps1)
         self.assertIn('$winPeVersion = if ($WindowEngine -eq "webview2") { "1.0.0" } else { $Version }', build_ps1)
+        self.assertIn('-buildvcs=false', build_ps1)
+        self.assertIn('-buildid=', build_ps1)
 
     def test_code_zip_includes_hot_updatable_electron_scripts(self):
         archive_path = self.root / "app.zip"
