@@ -262,6 +262,7 @@ const S = {
     pairLoading: false, pairTimer: null,
     queueTab: 'friends', showPendingFriends: false, friendFilter: '', waitFilter: '', historyFilter: '',
     onlyNoNote: false, composing: false, deferredRender: false, pointerDown: false,
+    moreOpen: false, bgm: null, bgmBusy: false,
     notifiedKeys: new Set(),
     layout: normalizeCoachLayout(store.get('coachLayout', 'landscape')),
     pendingModalCmd: '', noteTarget: null,
@@ -2844,7 +2845,14 @@ $('chat-emoji').addEventListener('click', (event) => {
   const item = event.target.closest('[data-emoji]');
   if (item) chatInsert(item.dataset.emoji);
 });
-document.addEventListener('click', () => { $('chat-emoji').hidden = true; });
+document.addEventListener('click', (ev) => {
+  $('chat-emoji').hidden = true;
+  if (S.page === 'live_coach' && S.liveCoach.moreOpen && !(ev && ev.target && ev.target.closest && ev.target.closest('.lc-more-wrap'))) {
+    S.liveCoach.moreOpen = false;
+    S.liveCoach.key = '';
+    renderLiveCoach(S.data);
+  }
+});
 document.addEventListener('keydown', (event) => {
   if (event.isComposing || event.keyCode === 229) return;
   if (event.key === 'Escape') {
@@ -3920,6 +3928,9 @@ function lcExitRemoteOnly() {
   st.pairCode = '';
   st.pairUrl = '';
   st.pairExpiresAt = 0;
+  st.moreOpen = false;
+  st.bgm = null;
+  st.bgmBusy = false;
   st.notifiedKeys.clear();
   lcStopRemotePoll();
   lcClosePairModal();
@@ -4005,6 +4016,34 @@ function lcOpenRendererViewWindow(st, titleOverride = '') {
   }
 }
 
+async function lcFetchBgm(op = 'status') {
+  const st = S.liveCoach;
+  if (!st.remoteRenderer) return;
+  const isCtrl = op !== 'status';
+  if (isCtrl && st.bgmBusy) return;
+  if (isCtrl) {
+    st.bgmBusy = true;
+    st.key = '';
+    if (S.page === 'live_coach') renderLiveCoach(S.data);
+  }
+  try {
+    const res = await act('live_coach_bgm', { op }, { quiet: !isCtrl });
+    if (st.remoteRenderer && res && typeof res === 'object') {
+      st.bgm = res.available ? {
+        available: true,
+        playing: Boolean(res.playing),
+        paused: Boolean(res.paused),
+        title: String(res.title || ''),
+        count: Number(res.count) || 0,
+      } : null;
+    }
+  } catch { /* act handles toast on explicit action */ } finally {
+    if (isCtrl) st.bgmBusy = false;
+    st.key = '';
+    if (S.page === 'live_coach') renderLiveCoach(S.data);
+  }
+}
+
 async function lcStartRemoteRenderer(index, layoutOverride = null, { keepExisting = false } = {}) {
   const st = S.liveCoach;
   if (st.rendererBusy || st.opening) return;
@@ -4057,6 +4096,7 @@ async function lcStartRemoteRenderer(index, layoutOverride = null, { keepExistin
     toast(st.rendererViewUrl
       ? `远程渲染已启动（${sizeText}），已自动连接画布`
       : `远程渲染已启动（${sizeText}），无播放窗模式`);
+    lcFetchBgm('status');
   } catch { /* act shows toast */ } finally {
     if (startGen === st.rendererGen) st.rendererBusy = false;
     st.key = '';
@@ -5065,15 +5105,27 @@ function lcRenderRemoteDeck(st) {
 
   const tryOptions = Array.isArray(r.tryOptions) ? r.tryOptions : [];
   const hasTryBtns = Boolean(r.view === 'gap' && tryOptions.length);
-  // Fixed-height slot prevents vertical layout jump when auto-broadcast transitions roster <-> gap
-  const tryRowHtml = `<div class="lc-try-row${hasTryBtns ? '' : ' is-idle'}">
+  const tryRowHtml = hasTryBtns
+    ? `<div class="lc-try-row">
         <span class="lc-try-lbl">模拟补强</span>
-        <div class="lc-try-btns">${
-          hasTryBtns
-            ? `<button type="button" class="btn ghost small${!r.tryTarget ? ' is-on' : ''}" data-lc-try="">补强概览</button>${tryOptions.map((o) => `<button type="button" class="btn ghost small${r.tryTarget === o.value ? ' is-on' : ''}" data-lc-try="${esc(o.value)}">${esc(o.label)}</button>`).join('')}`
-            : '<span class="lc-try-placeholder">切至「补强」视图后可模拟补齐武将 / 战法</span>'
-        }</div>
-      </div>`;
+        <div class="lc-try-btns"><button type="button" class="btn ghost small${!r.tryTarget ? ' is-on' : ''}" data-lc-try="">补强概览</button>${tryOptions.map((o) => `<button type="button" class="btn ghost small${r.tryTarget === o.value ? ' is-on' : ''}" data-lc-try="${esc(o.value)}">${esc(o.label)}</button>`).join('')}</div>
+      </div>`
+    : '';
+
+  const bgm = st.remoteRenderer ? st.bgm : null;
+  const bgmBarHtml = bgm && bgm.available
+    ? `<div class="lc-bgm-bar">
+        <div class="lc-bgm-info" title="${esc(bgm.title || '暂无背景音乐')}">
+          <span class="lc-bgm-icon" aria-hidden="true">♪</span>
+          <span class="lc-bgm-name">${esc(bgm.count ? (bgm.title || '未命名曲目') : '歌单为空（在 18899 页面上传 MP3）')}</span>
+        </div>
+        <div class="lc-bgm-ops">
+          <button type="button" class="btn ghost small" data-lc-bgm="prev"${st.bgmBusy || !bgm.count ? ' disabled' : ''} title="上一首">⏮</button>
+          <button type="button" class="btn ghost small${bgm.playing ? ' is-on' : ''}" data-lc-bgm="toggle"${st.bgmBusy || !bgm.count ? ' disabled' : ''} title="${bgm.playing ? '暂停音乐' : '播放音乐'}">${bgm.playing ? '⏸' : '▶'}</button>
+          <button type="button" class="btn ghost small" data-lc-bgm="next"${st.bgmBusy || !bgm.count ? ' disabled' : ''} title="下一首">⏭</button>
+        </div>
+      </div>`
+    : '';
 
   return `
     <div class="lc-workspace">
@@ -5086,10 +5138,6 @@ function lcRenderRemoteDeck(st) {
               <div class="lc-goal-track"><div class="lc-goal-fill" data-pct="${pct}"></div></div>
               <strong class="lc-goal-val">${done} / ${goal}</strong>
             </div>
-            <div class="lc-goal-step">
-              <button type="button" class="btn ghost lc-kbd-btn" data-lc-cmd="goal_minus" title="今日目标 -10（快捷键 -）">-10<kbd>-</kbd></button>
-              <button type="button" class="btn ghost lc-kbd-btn" data-lc-cmd="goal_plus" title="今日目标 +10（快捷键 +）">+10<kbd>+</kbd></button>
-            </div>
           </div>
         </div>
 
@@ -5097,63 +5145,30 @@ function lcRenderRemoteDeck(st) {
           <button type="button" class="btn primary lc-kbd-btn" data-lc-cmd="next"${(!hasCard && !waitList.length) || r.advancing ? ' disabled' : ''}>
             <i>${icon(hasCard ? 'check' : 'play')}</i><span>${hasCard ? (r.viewingHistory ? '返回队列下一位' : '完成并下一位') : (waitList.length ? '下一位上屏' : '等待观众发请求')}</span><kbd>Enter</kbd>
           </button>
-          <button type="button" class="btn ghost lc-kbd-btn${autoOn ? ' is-auto-on' : ''}" data-lc-cmd="toggle_auto" title="按账号强弱自动轮播：推演 → 主五展示 → 主五截屏 → 补强展示 → 主界面引导 → 下一位（快捷键 A）">
+          <button type="button" class="btn ghost lc-kbd-btn${autoOn ? ' is-auto-on' : ''}" data-lc-cmd="toggle_auto" title="自动轮播（快捷键 A）">
             <i>${icon(autoOn ? 'pause' : 'play')}</i><span id="lc-auto-btn-lbl">${autoOn ? `${esc(autoPhaseLabel)} · 停止` : '开启自动轮播'}</span><kbd>A</kbd>
-          </button>
-          <button type="button" class="btn ghost lc-kbd-btn${r.confirmedDone ? ' is-armed' : ''}" data-lc-cmd="confirm"${!hasCard ? ' disabled' : ''}>
-            <span>${r.confirmedDone ? '已确认截完' : '确认已截完'}</span><kbd>K</kbd>
-          </button>
-          <button type="button" class="btn ghost lc-kbd-btn${(r.confirmedDone || r.hasPendingNew) ? ' is-has-new' : ''}" data-lc-cmd="refresh"${r.loading ? ' disabled' : ''}>
-            <i>${icon('refresh')}</i><span>${r.confirmedDone ? '刷新进下一位' : (r.hasPendingNew ? '有新待配 · 刷新' : '刷新队列')}</span><kbd>R</kbd>
           </button>
         </div>
 
         <div class="lc-param-stack">
           <div class="lc-mode-row">
-            <div class="lc-seg" role="group" aria-label="视图（空格切换主五与补强）" title="按 Space 在主五与补强之间切换（推演中按 Space 跳过动画）">
-              <button type="button" class="${r.view !== 'gap' ? 'active' : ''}" data-lc-cmd="view_roster">主五</button>
+            <div class="lc-seg" role="group" aria-label="视图（Space 切换主五/补强，B 切换补强主五）">
+              <button type="button" class="${r.view !== 'gap' && !r.gapSimulated ? 'active' : ''}" data-lc-cmd="view_roster">主五</button>
               <button type="button" class="${r.view === 'gap' && !r.gapSimulated ? 'active' : ''}" data-lc-cmd="view_gap">补强</button>
-              <kbd class="lc-seg-kbd">Space</kbd>
+              <button type="button" class="${r.gapSimulated ? 'active' : ''}" data-lc-cmd="toggle_gap_sim"${!hasCard ? ' disabled' : ''} title="补强后主五（快捷键 B）">补强主五</button>
             </div>
-            <div class="lc-seg" role="group" aria-label="出队数（按 5 / 4 / 3 切换）" title="按数字键 5 / 4 / 3 切换出队数">
+            <div class="lc-seg lc-seg-top" role="group" aria-label="出队数（按 5 / 4 / 3 切换）">
               <button type="button" class="${r.top === 5 ? 'active' : ''}" data-lc-cmd="top_5">5队</button>
               <button type="button" class="${r.top === 4 ? 'active' : ''}" data-lc-cmd="top_4">4队</button>
               <button type="button" class="${r.top === 3 ? 'active' : ''}" data-lc-cmd="top_3">3队</button>
-              <kbd class="lc-seg-kbd">5/4/3</kbd>
             </div>
           </div>
-          <div class="lc-quick-row${(r.allowCopy && !st.remoteOnly) ? '' : ' is-single'}">
-            <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.gapSimulated ? ' is-on' : ''}" data-lc-cmd="toggle_gap_sim"${!hasCard ? ' disabled' : ''} title="一键展示补强后的完整主五方案（快捷键 B，再按返回主五）"><span>补强主五</span><kbd>B</kbd></button>
-            ${(r.allowCopy && !st.remoteOnly) ? `<button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn" data-lc-cmd="copy"${!hasCard ? ' disabled' : ''} title="复制配将方案（快捷键 C）"><span>复制方案</span><kbd>C</kbd></button>` : ''}
-          </div>
-          ${mustRowHtml}
-          ${tryRowHtml}
-          <div class="lc-toggle-grid">
-            ${(!st.remoteOnly || st.remoteRenderer) ? `<button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${normalizeCoachLayout(st.remoteRenderer ? st.layout : (r.layout || st.layout)) !== 'landscape' ? ' is-on' : ''}" data-lc-cmd="toggle_layout"${st.rendererBusy ? ' disabled' : ''} title="切换画布比例：16:9 / 4:3 / 9:16（快捷键 V）"><span>${st.rendererBusy ? '切换中…' : coachLayoutLabel(st.remoteRenderer ? st.layout : (r.layout || st.layout))}</span><kbd>V</kbd></button>` : ''}
+          <div class="lc-ctrl-row">
+            ${mustRowHtml}
             <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.pureMode ? ' is-on' : ''}" data-lc-cmd="toggle_pure" title="隐藏或显示画布排队栏（快捷键 H）"><span>${r.pureMode ? '显示队列' : '隐藏队列'}</span><kbd>H</kbd></button>
-            <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.wander ? ' is-on' : ''}" data-lc-cmd="toggle_wander" title="切换常规 / 流浪军模式（快捷键 W）"><span>${r.wander ? '流浪军' : '常规'}</span><kbd>W</kbd></button>
-            <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.maskName ? ' is-on' : ''}" data-lc-cmd="toggle_mask" title="切换显名 / 隐名保护（快捷键 M）"><span>${r.maskName ? '已隐名' : '显名'}</span><kbd>M</kbd></button>
-            <button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.cutoffActive ? ' is-warn' : ''}" data-lc-cmd="toggle_cutoff" title="切换截单提示（快捷键 J）"><span>${r.cutoffActive ? '已截单' : '截单'}</span><kbd>J</kbd></button>
-            ${!st.remoteOnly ? `<button type="button" class="btn ghost lc-toggle-btn lc-kbd-btn${r.showGuide ? ' is-warn' : ''}" data-lc-cmd="toggle_guide" title="开关直播选区红框（快捷键 G）"><span>${r.showGuide ? '关闭红框' : '选区红框'}</span><kbd>G</kbd></button>` : ''}
           </div>
-          ${(() => {
-            const dock = lcCurrentDock(st);
-            const pChips = (dock.presets || []).slice(0, 4).map((p) => {
-              const isCur = p.title === dock.title && p.notice === dock.notice && p.theme === dock.theme;
-              return `<button type="button" class="lc-dock-qchip${isCur ? ' active' : ''}" data-lc-dock-preset="${esc(p.id)}" title="一键切换底栏预设：${esc(p.title)}">${esc(p.name)}</button>`;
-            }).join('');
-            return `
-              <div class="lc-dock-strip">
-                <div class="lc-dock-strip-info">
-                  <span class="lc-dock-strip-lbl">4:3 底栏</span>
-                  <strong class="lc-dock-strip-val" title="${esc(dock.title)}">${esc(dock.title)}</strong>
-                  ${pChips ? `<div class="lc-dock-qchips">${pChips}</div>` : ''}
-                </div>
-                <button type="button" class="btn ghost small" data-lc-dock-open="1" title="在客户端安全编辑 4:3 底部主题、标签、公告与预设，不进入直播画面">编辑底栏</button>
-              </div>
-            `;
-          })()}
-          <div class="lc-hotkey-hint">焦点停在本页即可键盘遥控 · <kbd>Q</kbd> 切换右侧列表 · <kbd>/</kbd> 快速搜人 · <kbd>Esc</kbd> 退出搜索</div>
+          ${tryRowHtml}
+          ${bgmBarHtml}
         </div>
       </div>
 
@@ -5293,7 +5308,7 @@ function renderLiveCoach(d = S.data) {
     list.map((x) => `${x.index}:${x.label}`),
     picked.index, st.loading, st.error, st.saving, st.opening, st.rendererBusy, rendererUrl,
     st.winOpen, st.winFull, st.winKey, st.remoteOnly, st.remoteRenderer, st.rendererViewUrl, st.rendererSize, st.remoteOnline, st.layout, st.displays, st.queueTab, st.showPendingFriends,
-    st.onlyNoNote, st.friendFilter, st.waitFilter, st.historyFilter,
+    st.onlyNoNote, st.friendFilter, st.waitFilter, st.historyFilter, st.moreOpen, st.bgmBusy, st.bgm,
     info ? [info.official, info.name, info.friend_name, info.live_window, info.phase, info.in_window, info.can_edit, info.cooldown_remaining, info.slots, info.dock] : null,
     remoteKeyObj,
   ]);
@@ -5374,22 +5389,10 @@ function renderLiveCoach(d = S.data) {
     `;
 
   const statsStrip = canvasActive ? '' : `
-    <div class="ov-stats">
-      <div class="ov-stat">
-        <span>${icon('user')}直播间展示名</span>
-        <b>${esc(info ? info.name : '—')}</b>
-        <small>显示在直播画布左上角与纯净印章</small>
-      </div>
-      <div class="ov-stat">
-        <span>${icon('chat')}观众加好友名</span>
-        <b>${esc(info ? info.friend_name : '—')}</b>
-        <small>画布排队指南动态展示 · 观众验证信息需填抖音名</small>
-      </div>
-      <div class="ov-stat${info && info.configured && !info.in_window ? ' warn' : ''}">
-        <span>${icon('clock')}直播时段</span>
-        <b>${esc(info ? info.live_window : '—')}</b>
-        <small>${esc(info && info.configured ? `自动宽限 ${info.effective_window}` : '全天不限时开放')}</small>
-      </div>
+    <div class="lc-meta-line">
+      <span>展示名 <b>${esc(info ? info.name : '—')}</b></span>
+      <span>加好友 <b>${esc(info ? info.friend_name : '—')}</b></span>
+      <span class="${info && info.configured && !info.in_window ? 'is-warn' : ''}">时段 <b>${esc(info ? info.live_window : '—')}</b></span>
     </div>
   `;
 
@@ -5416,54 +5419,35 @@ function renderLiveCoach(d = S.data) {
         </div>
       `);
 
-  const tipsSection = canvasActive ? '' : `
-    <div class="card">
-      <div class="card-head">
-        <h3><i>${icon('info')}</i>推流与快捷操作</h3>
-      </div>
-      <div class="lc-tips">
-        <div>
-          <p class="lc-section-label">主屏快捷键（停在本页即可直接触发）</p>
-          <div class="lc-keys">
-            <span><kbd>Enter</kbd> 完成并下一位</span>
-            <span><kbd>Space</kbd> 切换主五/补强（推演中跳过）</span>
-            <span><kbd>B</kbd> 补强后主五</span>
-            <span><kbd>A</kbd> 自动轮播</span>
-            <span><kbd>K</kbd> 确认已截完</span>
-            <span><kbd>R</kbd> 刷新 / 切下一位</span>
-            <span><kbd>5</kbd><kbd>4</kbd><kbd>3</kbd> 切换出队数</span>
-            <span><kbd>V</kbd> 切换画布比例</span>
-            <span><kbd>H</kbd> 隐藏排队栏</span>
-            <span><kbd>W</kbd> 常规 / 流浪军</span>
-            <span><kbd>M</kbd> 显名 / 隐名</span>
-            <span><kbd>J</kbd> 截单提示</span>
-            <span><kbd>G</kbd> 选区红框</span>
-            <span><kbd>-</kbd><kbd>+</kbd> 目标 -10 / +10</span>
-            <span><kbd>Q</kbd> 切换队列标签</span>
-            <span><kbd>L</kbd> 直达历史记录</span>
-            <span><kbd>P</kbd> 含未同意好友</span>
-            <span><kbd>/</kbd> 搜排队观众</span>
-            <span><kbd>F11</kbd> 画布全屏</span>
-            <span><kbd>F</kbd> 前置画布</span>
-            <span><kbd>S</kbd> 移至下块屏</span>
-          </div>
-        </div>
-        <div>
-          <p class="lc-section-label">两种推流方式（任选其一，无需框选）</p>
-          <ol class="lc-steps">
-            <li><strong>窗口采集（单屏 / 4:3 / 9:16 推荐）</strong>：打开画布后窗口自动匹配 16:9 横屏、4:3 宽屏或 9:16 竖屏比例，在直播伴侣 / OBS 直接选该窗口即可免框选且零黑边。</li>
-            <li><strong>整屏采集（双屏 16:9 / 4K 推荐）</strong>：把画布拖到副屏后点「画布全屏」或按 F11，16:9 自动铺满整屏，4:3 / 9:16 自动顶满屏幕高度居中（采集 4:3 / 9:16 时建议仍用窗口采集）。</li>
-            <li>开播后焦点留在主屏本页和游戏即可，切人、调队数、切画布比例、看队列全部在本页完成。</li>
-          </ol>
-        </div>
-      </div>
-    </div>
-  `;
+  const tipsSection = '';
 
   const prevWaitScroll = root.querySelector('#lc-wait-list')?.scrollTop || 0;
   const prevFriendScroll = root.querySelector('#lc-friend-list')?.scrollTop || 0;
   const fc = st.remote && typeof st.remote.friendCount === 'number' ? st.remote.friendCount : null;
   const fcCls = fc !== null ? (fc >= 98 ? ' full' : fc >= 90 ? ' warn' : '') : '';
+  const sessDisabled = !st.remote || st.remote.unauthorized || st.remote.standby;
+  const winMenuItems = st.remoteRenderer
+    ? `
+      ${st.rendererViewUrl ? (st.winOpen && st.winKey === 'lc:lan' ? `
+        ${st.displays > 1 ? '<button type="button" class="lc-more-item" id="lc-win-screen"><span>移至下块屏</span><kbd>S</kbd></button>' : ''}
+        <button type="button" class="lc-more-item" id="lc-win-full"><span>${st.winFull ? '退出全屏' : '窗口全屏'}</span><kbd>F11</kbd></button>
+        <button type="button" class="lc-more-item" id="lc-win-focus"><span>前置窗口</span><kbd>F</kbd></button>
+        <button type="button" class="lc-more-item" id="lc-win-close"><span>关闭播放窗</span></button>
+      ` : '<button type="button" class="lc-more-item" id="lc-renderer-view"><span>打开播放窗</span></button>') : ''}
+      <button type="button" class="lc-more-item" id="lc-renderer-restart"${st.rendererBusy ? ' disabled' : ''}><span>${st.rendererBusy ? '同步中…' : '重载远程渲染'}</span></button>
+    `
+    : (st.remoteOnly
+      ? '<button type="button" class="lc-more-item" id="lc-pair-btn"><span>查看手机配对码</span></button>'
+      : `
+        ${st.displays > 1 ? '<button type="button" class="lc-more-item" id="lc-win-screen"><span>移至下块屏</span><kbd>S</kbd></button>' : ''}
+        <button type="button" class="lc-more-item" id="lc-win-full"><span>${st.winFull ? '退出全屏' : '画布全屏'}</span><kbd>F11</kbd></button>
+        <button type="button" class="lc-more-item" id="lc-win-focus"><span>前置画布</span><kbd>F</kbd></button>
+      `);
+  const stopBtnHtml = st.remoteRenderer
+    ? `<button type="button" class="btn ghost lc-danger-ghost" id="lc-renderer-stop"${st.rendererBusy ? ' disabled' : ''}>停止远程</button>`
+    : (st.remoteOnly
+      ? '<button type="button" class="btn ghost" id="lc-remote-exit">退出遥控</button>'
+      : '<button type="button" class="btn ghost" id="lc-win-close">关闭画布</button>');
 
   const topBlock = canvasActive
     ? `
@@ -5475,27 +5459,21 @@ function renderLiveCoach(d = S.data) {
           ${list.length > 1 ? acctControl : ''}
         </div>
         <div class="lc-live-ops">
-          <button type="button" class="btn ghost" data-lc-cmd="reset_session"${!st.remote || st.remote.unauthorized || st.remote.standby ? ' disabled' : ''} title="本场进度归零并清空当前排队（历史保留，弹窗确认）">新场次</button>
-          <button type="button" class="btn ghost lc-danger-ghost" data-lc-cmd="clear_all"${!st.remote || st.remote.unauthorized || st.remote.standby ? ' disabled' : ''} title="清空全部待配与历史记录（弹窗二次确认）">清空</button>
-          <span class="lc-ops-sep" aria-hidden="true"></span>
-          ${st.remoteRenderer ? `
-            ${st.rendererViewUrl ? (st.winOpen && st.winKey === 'lc:lan' ? `
-              ${st.displays > 1 ? '<button type="button" class="btn ghost lc-kbd-btn" id="lc-win-screen" title="将远程画布窗口移至下一块屏幕（快捷键 S）"><span>移至下块屏</span><kbd>S</kbd></button>' : ''}
-              <button type="button" class="btn ghost lc-kbd-btn" id="lc-win-full" title="切换窗口全屏（快捷键 F11）"><span>${st.winFull ? '退出全屏' : '窗口全屏'}</span><kbd>F11</kbd></button>
-              <button type="button" class="btn ghost lc-kbd-btn" id="lc-win-focus" title="将远程画布窗口置顶前置（快捷键 F）"><span>前置窗口</span><kbd>F</kbd></button>
-              <button type="button" class="btn ghost" id="lc-win-close" title="仅关闭本地播放窗，不停止远程渲染">关播放窗</button>
-            ` : `<button type="button" class="btn ghost" id="lc-renderer-view" title="按目标分辨率重新打开无边框播放窗">打开播放窗</button>`) : ''}
-            <button type="button" class="btn ghost" id="lc-renderer-restart"${st.rendererBusy ? ' disabled' : ''} title="重启远程渲染并重新同步免配对登录">${st.rendererBusy ? '同步中…' : '重载远程'}</button>
-            <button type="button" class="btn ghost lc-danger-ghost" id="lc-renderer-stop"${st.rendererBusy ? ' disabled' : ''} title="停止局域网远程渲染释放显卡资源并退出遥控">停止远程渲染</button>
-          ` : (st.remoteOnly ? `
-            <button type="button" class="btn ghost" id="lc-pair-btn">手机配对码</button>
-            <button type="button" class="btn ghost" id="lc-remote-exit">退出遥控</button>
-          ` : `
-            ${st.displays > 1 ? '<button type="button" class="btn ghost lc-kbd-btn" id="lc-win-screen" title="将画布移至下一块屏幕（快捷键 S）"><span>移至下块屏</span><kbd>S</kbd></button>' : ''}
-            <button type="button" class="btn ghost lc-kbd-btn" id="lc-win-full" title="切换画布全屏（快捷键 F11）"><span>${st.winFull ? '退出全屏' : '画布全屏'}</span><kbd>F11</kbd></button>
-            <button type="button" class="btn ghost lc-kbd-btn" id="lc-win-focus" title="将画布窗口置顶前置（快捷键 F）"><span>前置画布</span><kbd>F</kbd></button>
-            <button type="button" class="btn ghost" id="lc-win-close">关闭画布</button>
-          `)}
+          <div class="lc-more-wrap">
+            <button type="button" class="btn ghost${st.moreOpen ? ' is-on' : ''}" id="lc-more-btn" aria-expanded="${st.moreOpen ? 'true' : 'false'}">更多 ▾</button>
+            <div class="lc-more-menu" id="lc-more-menu"${st.moreOpen ? '' : ' hidden'}>
+              <button type="button" class="lc-more-item" data-lc-cmd="refresh"${sessDisabled || st.remote?.loading ? ' disabled' : ''}><span>刷新队列</span><kbd>R</kbd></button>
+              <button type="button" class="lc-more-item" data-lc-cmd="goal_plus"${sessDisabled ? ' disabled' : ''}><span>今日目标 +10</span><kbd>+</kbd></button>
+              <button type="button" class="lc-more-item" data-lc-cmd="goal_minus"${sessDisabled ? ' disabled' : ''}><span>今日目标 -10</span><kbd>-</kbd></button>
+              <button type="button" class="lc-more-item${st.remote?.cutoffActive ? ' is-warn' : ''}" data-lc-cmd="toggle_cutoff"${sessDisabled ? ' disabled' : ''}><span>${st.remote?.cutoffActive ? '取消截单提示' : '开启截单提示'}</span><kbd>J</kbd></button>
+              <div class="lc-more-sep"></div>
+              ${winMenuItems}
+              <div class="lc-more-sep"></div>
+              <button type="button" class="lc-more-item" data-lc-cmd="reset_session"${sessDisabled ? ' disabled' : ''}><span>开启新场次</span></button>
+              <button type="button" class="lc-more-item is-danger" data-lc-cmd="clear_all"${sessDisabled ? ' disabled' : ''}><span>清空全部记录</span></button>
+            </div>
+          </div>
+          ${stopBtnHtml}
         </div>
       </div>
     `
@@ -5514,16 +5492,14 @@ function renderLiveCoach(d = S.data) {
         </div>
         ${statsStrip}
         <div class="lc-acct-bar">
-          <span>当前直播账号</span>
-          ${acctControl}
+          ${list.length > 1 ? `<span>账号</span>${acctControl}` : ''}
           <div class="lc-seg" id="lc-layout-pick" role="group" aria-label="画布方向">
             <button type="button" class="${st.layout === 'landscape' ? 'active' : ''}" data-lc-layout="landscape">横屏 16:9</button>
             <button type="button" class="${st.layout === 'classic43' ? 'active' : ''}" data-lc-layout="classic43">宽屏 4:3</button>
             <button type="button" class="${st.layout === 'portrait' ? 'active' : ''}" data-lc-layout="portrait">竖屏 9:16</button>
           </div>
-          <button type="button" class="btn ghost small" data-lc-dock-open="1" title="提前配置或随时修改 4:3 直播底栏主题、标签、流程与快捷预设">编辑 4:3 底栏</button>
-          <button type="button" class="btn ghost small${rendererUrl ? ' is-on' : ''}" id="lc-renderer-cfg" title="${rendererUrl ? `已配置外置局域网渲染：${esc(rendererUrl)}` : '可选：配置同一局域网内的独立渲染主机'}">${rendererUrl ? '外置渲染 · 已配' : '外置渲染'}</button>
-          <span class="lc-acct-meta">${list.length > 1 ? `本机共有 ${list.length} 个账号已开通，切换后立即同步` : '开窗自动匹配所选比例 · 支持免框选窗口采集与 F11 全屏'}</span>
+          <button type="button" class="btn ghost small" data-lc-dock-open="1">4:3 底栏</button>
+          <button type="button" class="btn ghost small${rendererUrl ? ' is-on' : ''}" id="lc-renderer-cfg">${rendererUrl ? '外置渲染 · 已配' : '外置渲染'}</button>
         </div>
       </div>
     `;
@@ -5616,18 +5592,24 @@ function renderLiveCoach(d = S.data) {
     lcStartRemotePoll();
     lcOpenPairModal(picked.index, { forceRefresh: true });
   });
-  $('lc-pair-btn')?.addEventListener('click', () => lcOpenPairModal(picked.index, { forceRefresh: false }));
+  $('lc-more-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    st.moreOpen = !st.moreOpen;
+    st.key = '';
+    renderLiveCoach(S.data);
+  });
+  $('lc-pair-btn')?.addEventListener('click', () => { st.moreOpen = false; lcOpenPairModal(picked.index, { forceRefresh: false }); });
   $('lc-pair-open-inline')?.addEventListener('click', () => lcOpenPairModal(picked.index, { forceRefresh: false }));
   $('lc-remote-exit')?.addEventListener('click', lcExitRemoteOnly);
   $('lc-renderer-cfg')?.addEventListener('click', lcOpenRendererModal);
   $('lc-renderer-btn')?.addEventListener('click', () => lcStartRemoteRenderer(picked.index));
-  $('lc-renderer-restart')?.addEventListener('click', () => lcStartRemoteRenderer(picked.index, st.layout, { keepExisting: true }));
+  $('lc-renderer-restart')?.addEventListener('click', () => { st.moreOpen = false; lcStartRemoteRenderer(picked.index, st.layout, { keepExisting: true }); });
   $('lc-renderer-restart-inline')?.addEventListener('click', () => lcStartRemoteRenderer(picked.index, st.layout, { keepExisting: true }));
   $('lc-renderer-stop')?.addEventListener('click', () => lcStopRemoteRenderer(picked.index));
-  $('lc-win-screen')?.addEventListener('click', (e) => { e.currentTarget.blur(); window.warroomWindow?.toolControl?.('next_screen'); });
-  $('lc-win-full')?.addEventListener('click', (e) => { e.currentTarget.blur(); window.warroomWindow?.toolControl?.('fullscreen'); });
-  $('lc-win-focus')?.addEventListener('click', (e) => { e.currentTarget.blur(); window.warroomWindow?.toolControl?.('focus'); });
-  $('lc-win-close')?.addEventListener('click', (e) => { e.currentTarget.blur(); window.warroomWindow?.toolControl?.('close'); });
+  $('lc-win-screen')?.addEventListener('click', (e) => { e.currentTarget.blur(); st.moreOpen = false; window.warroomWindow?.toolControl?.('next_screen'); st.key = ''; renderLiveCoach(S.data); });
+  $('lc-win-full')?.addEventListener('click', (e) => { e.currentTarget.blur(); st.moreOpen = false; window.warroomWindow?.toolControl?.('fullscreen'); st.key = ''; renderLiveCoach(S.data); });
+  $('lc-win-focus')?.addEventListener('click', (e) => { e.currentTarget.blur(); st.moreOpen = false; window.warroomWindow?.toolControl?.('focus'); st.key = ''; renderLiveCoach(S.data); });
+  $('lc-win-close')?.addEventListener('click', (e) => { e.currentTarget.blur(); st.moreOpen = false; window.warroomWindow?.toolControl?.('close'); });
   $('lc-toggle-pending')?.addEventListener('click', (e) => {
     e.currentTarget.blur();
     st.showPendingFriends = !st.showPendingFriends;
@@ -5785,11 +5767,21 @@ if (!MINI) {
       const a = document.activeElement;
       if (a && ['lc-friend-search', 'lc-wait-search', 'lc-history-search', 'lc-must-select'].includes(a.id)) a.blur();
     };
+    const bgmBtn = ev.target.closest('[data-lc-bgm]');
+    if (bgmBtn && !bgmBtn.disabled) {
+      blurLcSearch();
+      bgmBtn.blur();
+      lcFetchBgm(bgmBtn.dataset.lcBgm || 'status');
+      return;
+    }
     const rendererViewBtn = ev.target.closest('#lc-renderer-view');
     if (rendererViewBtn && !rendererViewBtn.disabled) {
       blurLcSearch();
       rendererViewBtn.blur();
+      st.moreOpen = false;
       lcOpenRendererViewWindow(st);
+      st.key = '';
+      renderLiveCoach(S.data);
       return;
     }
     const clearBtn = ev.target.closest('#lc-search-clear');
@@ -5934,6 +5926,11 @@ if (!MINI) {
       const cmd = cmdBtn.dataset.lcCmd;
       const id = cmdBtn.dataset.lcId || '';
       const charId = cmdBtn.dataset.lcChar || '';
+      if (st.moreOpen) {
+        st.moreOpen = false;
+        st.key = '';
+        renderLiveCoach(S.data);
+      }
       if (cmd === 'reset_session' || cmd === 'clear_all') {
         lcOpenConfirmModal(cmd);
         return;

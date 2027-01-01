@@ -1143,11 +1143,40 @@ body:not(.mini) #notice-list .notice .body.view .vtable { margin: 3px 0 0; borde
 .lc-flow-actions .btn.is-armed { background: var(--warning); color: var(--amber); border-color: color-mix(in srgb, var(--amber) 48%, var(--line)); }
 .lc-flow-actions .btn.is-has-new { background: var(--soft); color: var(--accent); border-color: var(--accent-line); }
 
-/* Section 3 & 4: Uniform 34px mode rows + 3x2 toggle grid (zero orphan buttons) */
+/* Section 3 & 4: Compact mode + must/hide + optional BGM switcher */
 .lc-param-stack { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); flex: 1; min-height: 0; }
-.lc-mode-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.28fr); gap: 8px; align-items: stretch; }
-.lc-quick-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.lc-quick-row.is-single { grid-template-columns: minmax(0, 1fr); }
+.lc-mode-row { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 8px; align-items: stretch; }
+.lc-ctrl-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: stretch; }
+.lc-ctrl-row .lc-must-row { min-width: 0; }
+.lc-ctrl-row .lc-toggle-btn { height: 40px; padding: 0 12px; }
+.lc-meta-line { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; padding: 8px 14px; border-radius: var(--radius-sm);
+  background: var(--panel2); border: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+.lc-meta-line b { color: var(--text); font-weight: 650; margin-left: 4px; }
+.lc-meta-line .is-warn b { color: var(--amber); }
+.lc-bgm-bar { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 7px 10px; border-radius: var(--radius-sm); background: var(--panel2); border: 1px solid var(--line); }
+.lc-bgm-info { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+.lc-bgm-icon { color: var(--accent); font-weight: 700; flex-shrink: 0; }
+.lc-bgm-name { font-size: 12.5px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lc-bgm-ops { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.lc-bgm-ops .btn { height: 28px; min-width: 30px; padding: 0 7px; font-size: 12px; }
+.lc-bgm-ops .btn.is-on { background: var(--soft); color: var(--accent); border-color: var(--accent-line); }
+.lc-more-wrap { position: relative; }
+.lc-more-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; min-width: 176px;
+  padding: 5px; border-radius: var(--radius-sm); background: var(--panel); border: 1px solid var(--line2);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .28); display: flex; flex-direction: column; gap: 2px; }
+.lc-more-menu[hidden] { display: none; }
+.lc-more-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%;
+  border: 0; background: transparent; color: var(--text); padding: 7px 9px; border-radius: 6px;
+  font-size: 12.5px; font-weight: 500; cursor: pointer; text-align: left; }
+.lc-more-item:hover:not(:disabled) { background: var(--panel2); }
+.lc-more-item:disabled { opacity: .45; cursor: not-allowed; }
+.lc-more-item.is-warn { color: var(--amber); }
+.lc-more-item.is-danger { color: var(--red); }
+.lc-more-item.is-danger:hover:not(:disabled) { background: var(--negative); }
+.lc-more-item kbd { padding: 0 4px; border-radius: 4px; font: 600 10.5px/16px Consolas, ui-monospace, monospace;
+  background: var(--panel2); color: var(--muted); border: 1px solid var(--line2); }
+.lc-more-sep { height: 1px; background: var(--line); margin: 3px 4px; }
 .lc-seg { display: inline-flex; align-items: center; height: 34px; padding: 2px; border-radius: var(--radius-sm); background: var(--panel2); border: 1px solid var(--line2); gap: 2px; min-width: 0; }
 .lc-mode-row .lc-seg { display: flex; width: 100%; }
 .lc-seg button { border: 0; background: transparent; color: var(--muted); height: 28px; padding: 0 8px; border-radius: 6px; font-size: 12px;

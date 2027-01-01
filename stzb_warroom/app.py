@@ -1702,6 +1702,37 @@ class App:
             raise ValueError(str(res.get("error") or "停止外置渲染失败"))
         return {"ok": True}
 
+    def live_coach_bgm(self, op="status"):
+        """Query or switch tracks on the configured private-LAN renderer's optional BGM player."""
+        self._live_coach_token(None)
+        with self.lock:
+            base_url = self._live_coach_renderer_url()
+        if not base_url:
+            return {"available": False}
+        action = str(op or "status").strip().lower()
+        if action not in ("status", "next", "prev", "toggle"):
+            raise ValueError("不支持的音乐操作")
+        path = "/api/bgm" if action == "status" else f"/api/bgm/{action}"
+        body = None if action == "status" else {}
+        try:
+            res = self._lan_renderer_request(base_url, path, body=body, timeout=4)
+        except ValueError:
+            if action == "status":
+                return {"available": False}
+            raise
+        if res.get("ok") is False:
+            if action == "status":
+                return {"available": False}
+            raise ValueError(str(res.get("error") or "切换音乐失败"))
+        count = int(res.get("count") or 0) if isinstance(res.get("count"), int) else 0
+        return {
+            "available": True,
+            "playing": bool(res.get("playing")),
+            "paused": bool(res.get("paused")),
+            "title": str(res.get("current_title") or res.get("current") or "").strip(),
+            "count": count,
+        }
+
     def live_coach_window(self, index, live_start, live_end):
         """Save self-service daily time window for an enabled account."""
         token = self._live_coach_token(index)

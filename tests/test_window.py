@@ -2704,6 +2704,37 @@ class PageServerTests(unittest.TestCase):
             ("/v1/client/live-coach/queue", tokens[1], {"action": "set_note", "id": "c1", "note": "抖音A"}, 15),
         ])
 
+    def test_live_coach_bgm_proxy_and_validation(self):
+        tok = "sta_" + "b" * 43
+        with self.app.lock:
+            self.app.tokens = [tok]
+            self.app.accounts[tok] = {"state": "ok", "live_coach": True}
+        # Without renderer configured, silently reports unavailable
+        self.assertEqual(self.window.act("live_coach_bgm", {"op": "status"}), {"available": False})
+        with self.app.lock:
+            self.app.settings["live_coach_renderer"] = "http://10.0.0.2:18899"
+        calls = []
+
+        def fake_req(base_url, path, body=None, timeout=15):
+            calls.append((base_url, path, body))
+            if path == "/api/bgm":
+                return {"ok": True, "playing": True, "paused": False, "current_title": "测试曲A", "count": 2}
+            if path == "/api/bgm/next":
+                return {"ok": True, "playing": True, "paused": False, "current_title": "测试曲B", "count": 2}
+            return {"ok": False, "error": "bad"}
+
+        self.app._lan_renderer_request = fake_req
+        st = self.window.act("live_coach_bgm", {"op": "status"})
+        self.assertEqual(st, {"available": True, "playing": True, "paused": False, "title": "测试曲A", "count": 2})
+        nxt = self.window.act("live_coach_bgm", {"op": "next"})
+        self.assertEqual(nxt["title"], "测试曲B")
+        self.assertEqual(calls, [
+            ("http://10.0.0.2:18899", "/api/bgm", None),
+            ("http://10.0.0.2:18899", "/api/bgm/next", {}),
+        ])
+        with self.assertRaisesRegex(ValueError, "不支持的音乐操作"):
+            self.window.act("live_coach_bgm", {"op": "delete"})
+
     def test_logs_persist_rotate_and_reload_redacted(self):
         secret_tok = "sta_" + "z" * 43
         state_dir = self.app.state_dir

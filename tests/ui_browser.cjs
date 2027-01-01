@@ -659,11 +659,57 @@ async function checkLiveTool(browser) {
       assert.equal(await page.isDisabled('#lc-save-btn'), true);
       assert.match(await page.locator('#lc-msg').innerText(), /冲突/);
 
-      // Switch to 2nd enabled account, pick 4:3 wide layout & open canvas
+      // Switch to 2nd enabled account, pick 4:3 wide layout & edit 4:3 Bottom Dock before opening canvas
       await page.selectOption('#lc-account-select', '1');
       await page.locator('#page-live_coach h2', { hasText: '示例副号' }).waitFor();
       await page.click('[data-lc-layout="classic43"]');
       assert.equal(await page.locator('[data-lc-layout="classic43"]').evaluate((n) => n.classList.contains('active')), true);
+
+      // 4:3 Bottom Dock editor modal on pre-live setup page
+      const beforeDockOps = queueOps.length;
+      await page.click('[data-lc-dock-open="1"]');
+      await page.locator('#lc-dock-modal:not([hidden])').waitFor();
+      await page.click('[data-dock-tpl="game"]');
+      assert.equal(await page.inputValue('#lc-dock-title'), '游戏实战中 · 配将照常排');
+      await page.fill('#lc-dock-title', '今晚实测新主五');
+      await page.fill('#lc-dock-tags', '真实战报, 按红度定制');
+      await page.fill('#lc-dock-notice', '正在看实战，加好友照常排');
+      await page.click('[data-dock-theme="crimson"]');
+      await page.click('#lc-dock-save-preset');
+      await page.locator('.lc-dock-preset-apply', { hasText: '今晚实测新主五' }).waitFor();
+      await page.click('#lc-dock-submit');
+      await page.locator('#lc-dock-modal[hidden]').waitFor({ state: 'attached' });
+      assert.ok(queueOps.length >= beforeDockOps + 2, 'Dock preset save & form submit must call live_coach_queue');
+      const lastDockOp = queueOps[queueOps.length - 1];
+      assert.equal(lastDockOp.action, 'set_dock');
+      assert.equal(lastDockOp.dock.title, '今晚实测新主五');
+      assert.equal(lastDockOp.dock.theme, 'crimson');
+      assert.deepEqual(lastDockOp.dock.tags, ['真实战报', '按红度定制']);
+      assert.equal(lastDockOp.dock.presets.length, 1);
+      // Deleting a preset must NOT push unsaved form draft fields live; reset restores defaults; failure keeps modal open
+      await page.click('[data-lc-dock-open="1"]');
+      await page.locator('#lc-dock-modal:not([hidden])').waitFor();
+      await page.fill('#lc-dock-title', '半成品草稿不应上屏');
+      const beforeDelOps = queueOps.length;
+      await page.click('.lc-dock-preset-del');
+      await page.locator('.lc-dock-empty-p').waitFor();
+      const delOp = queueOps[queueOps.length - 1];
+      assert.equal(queueOps.length, beforeDelOps + 1);
+      assert.equal(delOp.action, 'set_dock');
+      assert.equal('title' in delOp.dock, false, 'Deleting a preset must only send { presets }, never unsaved form draft');
+      assert.deepEqual(delOp.dock.presets, []);
+      await page.click('#lc-dock-reset');
+      await page.waitForFunction(() => document.getElementById('lc-dock-title')?.value === '率土大数据配主五');
+      assert.equal(queueOps[queueOps.length - 1].dock.reset, true);
+      queueReplyFn = () => ({ status: 500, json: { ok: false, error: '保存模拟失败' } });
+      await page.fill('#lc-dock-title', '失败测试标题');
+      await page.click('#lc-dock-save-preset');
+      await page.locator('#lc-dock-err', { hasText: '保存模拟失败' }).waitFor();
+      assert.equal(await page.locator('.lc-dock-preset-apply').count(), 0, 'Failed preset save must not corrupt draft presets');
+      queueReplyFn = null;
+      await page.keyboard.press('Escape');
+      await page.locator('#lc-dock-modal[hidden]').waitFor({ state: 'attached' });
+
       await page.click('#lc-open-btn');
       await page.waitForFunction(() => (window.__openedTools || []).length === 1);
       const opened = await page.evaluate(() => window.__openedTools || []);
@@ -719,27 +765,28 @@ async function checkLiveTool(browser) {
             mainClientH: main.clientHeight,
             deck,
             rail,
+            hasMoreBtn: Boolean(topOps?.querySelector('#lc-more-btn')),
             hasTopReset: Boolean(topOps?.querySelector('[data-lc-cmd="reset_session"]')),
             hasTopClear: Boolean(topOps?.querySelector('[data-lc-cmd="clear_all"]')),
+            hasRemovedControls: Boolean(document.querySelector('[data-lc-cmd="toggle_wander"],[data-lc-cmd="toggle_mask"],[data-lc-cmd="toggle_layout"],[data-lc-cmd="toggle_guide"],.lc-dock-strip')),
           };
         });
         assert.ok(boxes.mainScrollH <= boxes.mainClientH + 2, `Main pane should not scroll vertically: ${boxes.mainScrollH} > ${boxes.mainClientH}`);
         assert.ok(boxes.rail.left >= boxes.deck.right - 2, 'Queue rail should sit to the right of the remote deck');
         assert.ok(boxes.rail.height >= 420, `Queue rail should fill full viewport height, got ${boxes.rail.height}`);
-        assert.equal(boxes.hasTopReset, true, '新场次 should sit in top bar next to 关闭画布');
-        assert.equal(boxes.hasTopClear, true, '清空 should sit in top bar next to 关闭画布');
+        assert.equal(boxes.hasMoreBtn, true, 'Compact 更多 menu should sit in top bar');
+        assert.equal(boxes.hasTopReset, true, '新场次 should sit in top bar 更多 menu');
+        assert.equal(boxes.hasTopClear, true, '清空 should sit in top bar 更多 menu');
+        assert.equal(boxes.hasRemovedControls, false, 'Removed low-frequency toggles and dock strip must not clutter live deck');
       }
       if (width === 1036) {
         await shot(`live-coach-remote-${theme}`);
         // Verify zero vertical layout shift between busy and empty-queue states
         const busyGeom = await page.evaluate(() => ({
           nextTop: document.querySelector('[data-lc-cmd="next"]')?.getBoundingClientRect().top || 0,
-          layoutTop: document.querySelector('[data-lc-cmd="toggle_layout"]')?.getBoundingClientRect().top || 0,
+          ctrlTop: document.querySelector('.lc-ctrl-row')?.getBoundingClientRect().top || 0,
           railTop: document.querySelector('.lc-qlist')?.getBoundingClientRect().top || 0,
-          modeH: document.querySelector('.lc-mode-row .lc-seg')?.getBoundingClientRect().height || 0,
-          quickH: document.querySelector('.lc-quick-row .btn')?.getBoundingClientRect().height || 0,
         }));
-        assert.ok(Math.abs(busyGeom.modeH - busyGeom.quickH) <= 1.5, `Mode seg (${busyGeom.modeH}) and quick btn (${busyGeom.quickH}) heights must align`);
         await page.evaluate(() => {
           window.__emitToolState({
             ...window.__lastSnap,
@@ -750,11 +797,11 @@ async function checkLiveTool(browser) {
         await shot(`live-coach-empty-${theme}`);
         const idleGeom = await page.evaluate(() => ({
           nextTop: document.querySelector('[data-lc-cmd="next"]')?.getBoundingClientRect().top || 0,
-          layoutTop: document.querySelector('[data-lc-cmd="toggle_layout"]')?.getBoundingClientRect().top || 0,
+          ctrlTop: document.querySelector('.lc-ctrl-row')?.getBoundingClientRect().top || 0,
           railTop: document.querySelector('.lc-qlist')?.getBoundingClientRect().top || 0,
         }));
         assert.ok(Math.abs(idleGeom.nextTop - busyGeom.nextTop) <= 2, `Core action row jumped between empty (${idleGeom.nextTop}) and busy (${busyGeom.nextTop})`);
-        assert.ok(Math.abs(idleGeom.layoutTop - busyGeom.layoutTop) <= 2, `Toggle grid jumped between empty (${idleGeom.layoutTop}) and busy (${busyGeom.layoutTop})`);
+        assert.ok(Math.abs(idleGeom.ctrlTop - busyGeom.ctrlTop) <= 2, `Ctrl row jumped between empty (${idleGeom.ctrlTop}) and busy (${busyGeom.ctrlTop})`);
         assert.ok(Math.abs(idleGeom.railTop - busyGeom.railTop) <= 2, `Queue list top jumped between empty (${idleGeom.railTop}) and busy (${busyGeom.railTop})`);
         await page.evaluate(() => window.__emitToolState(window.__lastSnap));
         await page.locator('.lc-now-name', { hasText: '荆州太守' }).waitFor();
@@ -772,73 +819,19 @@ async function checkLiveTool(browser) {
       await page.evaluate(() => window.__emitToolToast('已复制配将方案'));
       await page.locator('#toasts .toast', { hasText: '已复制配将方案' }).waitFor();
 
-      // Default right-hand tab is "待发请求" and shows friend queue + search immediately
-      // Verify 4:3 layout toggle button + V hotkey 3-way round-trip sync (4:3 -> 9:16 -> 16:9 -> 4:3)
-      await page.locator('[data-lc-cmd="toggle_layout"]', { hasText: '宽屏 4:3' }).waitFor();
+      // V hotkey still relays toggle_layout and persists layout state
       const beforeLayoutCmds = await page.evaluate(() => window.__toolCmds.length);
       await page.keyboard.press('v');
       await page.waitForFunction((n) => window.__toolCmds.length > n, beforeLayoutCmds);
       assert.equal(await page.evaluate(() => window.__toolCmds[window.__toolCmds.length - 1].type), 'toggle_layout');
-      for (const [nextL, wantLbl] of [['portrait', '竖屏 9:16'], ['landscape', '横屏 16:9'], ['classic43', '宽屏 4:3']]) {
+      for (const nextL of ['portrait', 'landscape', 'classic43']) {
         await page.evaluate((l) => window.__emitToolState({ ...window.__lastSnap, layout: l }), nextL);
-        await page.locator('[data-lc-cmd="toggle_layout"]', { hasText: wantLbl }).waitFor();
         await page.waitForTimeout(30);
         assert.equal(savedUi.coachLayout, nextL);
       }
 
-      // 4:3 Bottom Dock editor modal: save preset, apply template, submit -> live_coach_queue(set_dock) + local sync_dock
-      const beforeDockOps = queueOps.length;
-      const beforeDockCmds = await page.evaluate(() => window.__toolCmds.length);
-      await page.click('[data-lc-dock-open="1"]');
-      await page.locator('#lc-dock-modal:not([hidden])').waitFor();
-      await page.click('[data-dock-tpl="game"]');
-      assert.equal(await page.inputValue('#lc-dock-title'), '游戏实战中 · 配将照常排');
-      await page.fill('#lc-dock-title', '今晚实测新主五');
-      await page.fill('#lc-dock-tags', '真实战报, 按红度定制');
-      await page.fill('#lc-dock-notice', '正在看实战，加好友照常排');
-      await page.click('[data-dock-theme="crimson"]');
-      await page.click('#lc-dock-save-preset');
-      await page.locator('.lc-dock-preset-apply', { hasText: '今晚实测新主五' }).waitFor();
-      await page.click('#lc-dock-submit');
-      await page.locator('#lc-dock-modal[hidden]').waitFor({ state: 'attached' });
-      assert.ok(queueOps.length >= beforeDockOps + 2, 'Dock preset save & form submit must call live_coach_queue');
-      const lastDockOp = queueOps[queueOps.length - 1];
-      assert.equal(lastDockOp.action, 'set_dock');
-      assert.equal(lastDockOp.dock.title, '今晚实测新主五');
-      assert.equal(lastDockOp.dock.theme, 'crimson');
-      assert.deepEqual(lastDockOp.dock.tags, ['真实战报', '按红度定制']);
-      assert.equal(lastDockOp.dock.presets.length, 1);
-      const syncDockCmd = await page.evaluate((n) => window.__toolCmds.slice(n).find((c) => c.type === 'sync_dock'), beforeDockCmds);
-      assert.ok(syncDockCmd && syncDockCmd.dock && syncDockCmd.dock.title === '今晚实测新主五', 'Local canvas must receive immediate sync_dock');
-      await page.locator('.lc-dock-strip-val', { hasText: '今晚实测新主五' }).waitFor();
-      await page.locator('.lc-dock-qchip', { hasText: '今晚实测新主五' }).waitFor();
-      // Deleting a preset must NOT push unsaved form draft fields live; reset restores defaults & keeps presets; Esc closes cleanly
-      await page.click('[data-lc-dock-open="1"]');
-      await page.locator('#lc-dock-modal:not([hidden])').waitFor();
-      await page.fill('#lc-dock-title', '半成品草稿不应上屏');
-      const beforeDelOps = queueOps.length;
-      await page.click('.lc-dock-preset-del');
-      await page.waitForFunction((n) => true, null);
-      await page.locator('.lc-dock-empty-p').waitFor();
-      const delOp = queueOps[queueOps.length - 1];
-      assert.equal(queueOps.length, beforeDelOps + 1);
-      assert.equal(delOp.action, 'set_dock');
-      assert.equal('title' in delOp.dock, false, 'Deleting a preset must only send { presets }, never unsaved form draft');
-      assert.deepEqual(delOp.dock.presets, []);
-      // Reset button sends reset=true and restores default title
-      await page.click('#lc-dock-reset');
-      await page.waitForFunction(() => document.getElementById('lc-dock-title')?.value === '率土大数据配主五');
-      assert.equal(queueOps[queueOps.length - 1].dock.reset, true);
-      // Save failure shows error and preserves modal open without corrupting draft presets
-      queueReplyFn = () => ({ status: 500, json: { ok: false, error: '保存模拟失败' } });
-      await page.fill('#lc-dock-title', '失败测试标题');
-      await page.click('#lc-dock-save-preset');
-      await page.locator('#lc-dock-err', { hasText: '保存模拟失败' }).waitFor();
-      assert.equal(await page.locator('.lc-dock-preset-apply').count(), 0, 'Failed preset save must not corrupt draft presets');
-      queueReplyFn = null;
-      await page.keyboard.press('Escape');
-      await page.locator('#lc-dock-modal[hidden]').waitFor({ state: 'attached' });
-
+      await page.click('#lc-more-btn');
+      await page.locator('#lc-more-menu:not([hidden])').waitFor();
       await page.click('#lc-win-full');
       await page.click('[data-lc-cmd="next"]');
       await page.click('[data-lc-cmd="top_4"]');
@@ -932,14 +925,18 @@ async function checkLiveTool(browser) {
       await page.keyboard.press('q');
       await page.locator('#lc-friend-list', { hasText: '江东少年' }).waitFor();
 
-      // 清空 requires explicit modal confirmation (cancel does nothing; confirm sends clear_all)
+      // 清空 requires explicit modal confirmation via 更多 menu (cancel does nothing; confirm sends clear_all)
       const beforeClearCnt = await page.evaluate(() => window.__toolCmds.length);
-      await page.click('.lc-live-ops [data-lc-cmd="clear_all"]');
+      await page.click('#lc-more-btn');
+      await page.locator('#lc-more-menu:not([hidden])').waitFor();
+      await page.click('.lc-more-menu [data-lc-cmd="clear_all"]');
       await page.locator('#lc-confirm-modal:not([hidden])').waitFor();
       await page.click('#lc-confirm-cancel');
       assert.equal(await page.locator('#lc-confirm-modal').isHidden(), true);
       assert.equal(await page.evaluate(() => window.__toolCmds.length), beforeClearCnt);
-      await page.click('.lc-live-ops [data-lc-cmd="clear_all"]');
+      await page.click('#lc-more-btn');
+      await page.locator('#lc-more-menu:not([hidden])').waitFor();
+      await page.click('.lc-more-menu [data-lc-cmd="clear_all"]');
       await page.locator('#lc-confirm-modal:not([hidden])').waitFor();
       await page.click('#lc-confirm-ok');
       assert.equal(await page.locator('#lc-confirm-modal').isHidden(), true);
@@ -983,8 +980,7 @@ async function checkLiveTool(browser) {
       });
       assert.equal(barFit.selInside, true, `Account select clipped in topbar at ${width}x${height}`);
       assert.equal(barFit.cardScrollable, true, `Left remote card clipped without scroll on gap try-row at ${width}x${height}`);
-      await page.locator('.lc-toggle-grid [data-lc-cmd="toggle_guide"]').scrollIntoViewIfNeeded();
-      await page.locator('.lc-toggle-grid [data-lc-cmd="toggle_guide"]').click();
+      await page.locator('.lc-try-row [data-lc-try="h1"]').click();
       // Standby state auto-closes open note modal so stale noteTarget cannot fire
       await page.locator('.lc-now-edit').click();
       await page.locator('#lc-note-modal:not([hidden])').waitFor();
@@ -1029,7 +1025,7 @@ async function checkLiveTool(browser) {
         });
       });
       await page.keyboard.press('Escape');
-      await page.locator('[data-lc-cmd="toggle_cutoff"].is-warn').waitFor();
+      await page.locator('#lc-more-menu [data-lc-cmd="toggle_cutoff"].is-warn').waitFor({ state: 'attached' });
       await page.selectOption('#lc-must-select', '100800');
       await page.click('[data-lc-cmd="clear_must"]');
       // Switching to gap view must disable #lc-must-select
@@ -1255,8 +1251,8 @@ async function checkLiveTool(browser) {
       assert.equal(queueOps[opsBeforeQuick]?.char_id, 'u10');
       assert.equal(queueOps[opsBeforeQuick]?.note, '林河');
 
-      // Layout zero-shift check during autoMode roster <-> gap transitions (try-row keeps fixed height!)
-      const topBeforeGap = await page.locator('.lc-toggle-grid').evaluate((el) => Math.round(el.getBoundingClientRect().top));
+      // Layout zero-shift check during autoMode roster <-> gap transitions (try-row renders on demand in gap view)
+      const topBeforeGap = await page.locator('.lc-ctrl-row').evaluate((el) => Math.round(el.getBoundingClientRect().top));
       const subHBefore = await page.locator('.lc-now-sub').evaluate((el) => Math.round(el.getBoundingClientRect().height));
       remotePollReply = {
         ok: true, online: true, age_sec: 0.2, mode: 'mobile', rev: mobileServerCards.rev, state_seq: 2,
@@ -1267,9 +1263,9 @@ async function checkLiveTool(browser) {
         },
       };
       await page.locator('.lc-try-row [data-lc-try="h100021"]').waitFor({ timeout: 4000 });
-      const topDuringGap = await page.locator('.lc-toggle-grid').evaluate((el) => Math.round(el.getBoundingClientRect().top));
+      const topDuringGap = await page.locator('.lc-ctrl-row').evaluate((el) => Math.round(el.getBoundingClientRect().top));
       const subHDuring = await page.locator('.lc-now-sub').evaluate((el) => Math.round(el.getBoundingClientRect().height));
-      assert.equal(topDuringGap, topBeforeGap, `Toggle grid shifted vertically on roster->gap: ${topBeforeGap} -> ${topDuringGap}`);
+      assert.equal(topDuringGap, topBeforeGap, `Ctrl row shifted vertically on roster->gap: ${topBeforeGap} -> ${topDuringGap}`);
       assert.equal(subHDuring, subHBefore, `Now-sub row height changed: ${subHBefore} -> ${subHDuring}`);
 
       // In autoMode (5-minute sweet-spot), newly sent card_sent replies must quote >= 5 minutes!
@@ -1328,6 +1324,11 @@ async function checkLiveTool(browser) {
           lanStopped += 1;
           return { json: { ok: true, result: { ok: true } } };
         }
+        if (body.action === 'live_coach_bgm') {
+          if (body.op === 'next') return { json: { ok: true, result: { available: true, playing: true, paused: false, title: '轻古风五声', count: 2 } } };
+          if (body.op === 'toggle') return { json: { ok: true, result: { available: true, playing: false, paused: true, title: '轻古风五声', count: 2 } } };
+          return { json: { ok: true, result: { available: true, playing: true, paused: false, title: '舒缓钢琴', count: 2 } } };
+        }
         return prevReply(body);
       };
 
@@ -1352,20 +1353,30 @@ async function checkLiveTool(browser) {
       assert.equal(lastOpened.physW, 1920);
       assert.equal(lastOpened.physH, 1080);
 
-      // Simulate playback online -> close local view window -> reopen view window without restarting renderer
+      // Minimal BGM track switcher renders when LAN renderer exposes BGM (zero volume sliders)
+      await page.locator('.lc-bgm-bar .lc-bgm-name', { hasText: '舒缓钢琴' }).waitFor();
+      assert.equal(await page.locator('.lc-bgm-bar input[type="range"]').count(), 0, 'BGM bar must not expose volume slider');
+      await page.click('[data-lc-bgm="next"]');
+      await page.locator('.lc-bgm-bar .lc-bgm-name', { hasText: '轻古风五声' }).waitFor();
+      await page.click('[data-lc-bgm="toggle"]');
+      await page.locator('[data-lc-bgm="toggle"]', { hasText: '▶' }).waitFor();
+
+      // Simulate playback online -> close local view window -> reopen view window via 更多 menu without restarting renderer
       await page.evaluate(() => window.__emitToolWindow({ open: true, fullscreen: false, key: 'lc:lan', layout: 'landscape', displays: 1 }));
-      await page.locator('#lc-win-close').waitFor();
+      await page.click('#lc-more-btn');
+      await page.locator('#lc-more-menu:not([hidden]) #lc-win-close').waitFor();
+      await page.click('#lc-more-btn');
       await page.evaluate(() => window.__emitToolWindow({ open: false, fullscreen: false, key: '', layout: 'landscape', displays: 1 }));
-      await page.locator('#lc-renderer-view').waitFor();
+      await page.click('#lc-more-btn');
+      await page.locator('#lc-more-menu:not([hidden]) #lc-renderer-view').waitFor();
       const openedBeforeReopen = await page.evaluate(() => (window.__openedTools || []).length);
       await page.click('#lc-renderer-view');
       assert.equal(await page.evaluate(() => (window.__openedTools || []).length), openedBeforeReopen + 1);
       assert.equal(lanStarts.length, 1, 'Reopening view window must not restart GPU pipeline');
 
-      // Press V to switch layout -> restarts renderer at 4:3 (1440x1080) and resizes window
+      // Press V hotkey to switch layout -> restarts renderer at 4:3 (1440x1080) and resizes window
       await page.evaluate(() => window.__emitToolWindow({ open: true, fullscreen: false, key: 'lc:lan', layout: 'landscape', displays: 1 }));
-      await page.locator('[data-lc-cmd="toggle_layout"]').waitFor();
-      await page.click('[data-lc-cmd="toggle_layout"]');
+      await page.keyboard.press('v');
       await page.waitForFunction(() => (window.__openedTools || []).some((x) => x.physW === 1440 && x.physH === 1080));
       assert.equal(lanStarts.length, 2);
       assert.equal(lanStarts[1].layout, 'classic43');

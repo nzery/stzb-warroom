@@ -710,6 +710,7 @@ class Window(ThreadingHTTPServer):
                 preview=body.get("preview") if isinstance(body.get("preview"), bool) else None,
             ),
             "live_coach_renderer_stop": lambda: app.live_coach_renderer_stop(int(index)),
+            "live_coach_bgm": lambda: app.live_coach_bgm(body.get("op")),
             "chat_send": lambda: app.chat.send(body.get("text")),
             "chat_image": lambda: app.chat.send_image(image_data(body.get("data")), body.get("type"), body.get("w"), body.get("h")),
             "chat_older": lambda: app.chat.older(body.get("before")),
