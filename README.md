@@ -1,6 +1,6 @@
 # 率土战局
 
-《率土之滨》的第三方游戏助手。点地看敌军阵容，遇袭看抵达时间，也能用手机收通知。
+《率土之滨》的游戏助手。点地看敌军阵容，遇袭看抵达时间，也能用手机收通知。
 
 **[官网下载](https://stzb.nzery.dev)** · [GitHub 下载](https://github.com/nzery/stzb-warroom/releases/latest)
 
