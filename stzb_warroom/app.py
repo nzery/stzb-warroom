@@ -52,6 +52,7 @@ INVALID_EVERY = 1800  # a token the server rejected (401) is looked at again thi
 PREFS = "/v1/client/notice-prefs"
 PERSONAL = "/v1/client/personal/"
 PERSONAL_PAGES = ("players", "recommend")
+QUERY_SHARE = "/v1/client/query-share"
 PHONE = "/v1/client/phone"
 PHONE_PARTS = ("guide", "node", "rules", "sub")  # what the phone page asks for at a time
 DIAGNOSTICS = "/v1/client/diagnostics"
@@ -1278,6 +1279,36 @@ class App:
         if not isinstance(value, dict):
             raise ValueError("服务器的回复不对")
         return value
+
+    def query_share(self, index, op=None):
+        """Read or manage the standalone read-only mobile player-query link for this account."""
+        token = self._token(index)
+        if op is not None and op not in ("ensure", "reset", "revoke"):
+            raise ValueError("不支持的操作")
+        started = time.monotonic()
+        try:
+            body = {"action": op} if op is not None else None
+            value = self.server.json(QUERY_SHARE, token, body, timeout=15)
+        except HTTPError as exc:
+            self._log_request_error("手机查询链接", exc, started)
+            if exc.code == 403:
+                raise ValueError("请先在电脑上登录一次游戏，再使用手机链接功能。") from None
+            if exc.code == 404:
+                raise ValueError("当前账号暂不支持生成手机查询链接") from None
+            raise ValueError(server_error(exc)) from None
+        except OSError as exc:
+            self._log_request_error("手机查询链接", exc, started)
+            raise ValueError(connection_message(exc)) from None
+        if not isinstance(value, dict):
+            raise ValueError("服务器的回复不对")
+        raw_url = value.get("url")
+        safe_url = None
+        if isinstance(raw_url, str) and raw_url.startswith("https://") and not any(c.isspace() or ord(c) < 32 for c in raw_url):
+            if urlsplit(raw_url).netloc:
+                safe_url = raw_url
+        has_link = bool(value.get("has_link") and safe_url)
+        created = value.get("created_at") if isinstance(value.get("created_at"), str) else None
+        return {"has_link": has_link, "url": safe_url if has_link else None, "created_at": created if has_link else None}
 
     EXPORTS = {"players": "玩家信息.xlsx", "attendance": "考勤表.xlsx"}
 

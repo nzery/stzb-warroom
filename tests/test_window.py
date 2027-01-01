@@ -3364,3 +3364,54 @@ class NativeWebView2ShellTests(unittest.TestCase):
                 link.symlink_to(bad_name)
                 with self.assertRaises(ValueError):
                     winpktmon.run_helper(str(link))
+
+    def test_query_share_client_action_and_url_guard(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            plain_vault(self)
+            vault.save(root / "tokens.bin", GOOD)
+            srv = FakeServer()
+            calls = []
+            state = {"has_link": False, "url": None, "created_at": None}
+
+            def qs_json(path, token, body=None, timeout=45):
+                if path == "/v1/client/query-share":
+                    calls.append((token, body))
+                    if body is None:
+                        return dict(state)
+                    op = body.get("action")
+                    if op == "ensure":
+                        state.update(has_link=True, url="https://stzb.nzery.dev/" + "a" * 43 + "/",
+                                     created_at="2027-01-01T07:00:00+00:00")
+                    elif op == "reset":
+                        state.update(has_link=True, url="https://stzb.nzery.dev/" + "b" * 43 + "/",
+                                     created_at="2027-01-01T07:05:00+00:00")
+                    elif op == "revoke":
+                        state.update(has_link=False, url=None, created_at=None)
+                    return dict(state)
+                return FakeServer.json(srv, path, token, body=body, timeout=timeout)
+
+            srv.json = qs_json
+            app = App(srv, root, opener=lambda *a, **k: Response(b"{}"))
+            win = webui.Window(app)
+            self.addCleanup(win.server_close)
+
+            self.assertEqual(win.act("query_share", {"index": 0}),
+                             {"has_link": False, "url": None, "created_at": None})
+            created = win.act("query_share", {"index": 0, "op": "ensure"})
+            self.assertTrue(created["has_link"])
+            self.assertTrue(created["url"].startswith("https://stzb.nzery.dev/"))
+            rotated = win.act("query_share", {"index": 0, "op": "reset"})
+            self.assertNotEqual(rotated["url"], created["url"])
+            revoked = win.act("query_share", {"index": 0, "op": "revoke"})
+            self.assertFalse(revoked["has_link"])
+            with self.assertRaises(ValueError):
+                win.act("query_share", {"index": 0, "op": "drop"})
+
+            # Non-HTTPS URL returned by a misbehaving server is stripped.
+            srv.json = lambda path, token, body=None, timeout=45: (
+                {"has_link": True, "url": "javascript:alert(1)", "created_at": "now"}
+                if path == "/v1/client/query-share" else {}
+            )
+            self.assertEqual(win.act("query_share", {"index": 0}),
+                             {"has_link": False, "url": None, "created_at": None})

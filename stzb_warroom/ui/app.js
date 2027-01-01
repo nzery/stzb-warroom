@@ -233,6 +233,7 @@ const S = {
   seenNotices: store.get('seenNotices', 0), loaded: false, accountsKey: '', prefsKey: '', busy: new Set(),
   // The server's pages (玩家信息), as it gave them: {query, data, error, loading, key} each.
   personal: { players: { query: {} }, recommend: { query: {} } },
+  queryShare: { acctKey: '', index: null, loading: false, pending: false, data: null, error: '', copied: false, loadSeq: 0, actSeq: 0, copyTimer: null },
   recommendCache: new Map(),
   recommendProgSeq: {},
   personalRole: store.get('personalRole', null),
@@ -1759,13 +1760,224 @@ function rosterTable(d) {
   return `<div class="roster"><table><thead><tr>${columns.map((h) => `<th scope="col">${esc(h)}</th>`).join('')}</tr></thead>${groups}</table></div>`;
 }
 
+function qsAccountKey(choice) {
+  if (!choice) return '';
+  const tok = choice.a?.token || choice.a?.name || '';
+  return `${choice.index}:${tok}`;
+}
+
+function safeQueryShareUrl(qs) {
+  const u = qs?.data?.has_link && typeof qs.data.url === 'string' ? qs.data.url : '';
+  return u.startsWith('https://') ? u : '';
+}
+
+function resetQueryShareState(nextKey = '', nextIndex = null) {
+  const qs = S.queryShare;
+  clearTimeout(qs.copyTimer);
+  qs.loadSeq += 1;
+  qs.actSeq += 1;
+  qs.acctKey = nextKey;
+  qs.index = nextIndex;
+  qs.loading = false;
+  qs.pending = false;
+  qs.data = null;
+  qs.error = '';
+  qs.copied = false;
+}
+
 function selectPersonalRole(roleId) {
   if (roleId === personalRoleChoice()?.roleId) return;
   S.personalRole = roleId;
   store.set('personalRole', roleId);
   for (const name of PERSONAL) S.personal[name] = { query: {} };
+  const nextChoice = personalRoleChoice();
+  if (S.page === 'players' && nextChoice && S.queryShare.acctKey !== qsAccountKey(nextChoice)) {
+    loadQueryShare(nextChoice, { quiet: true });
+  }
   if (personalAsked(S.personal[S.page])) loadPersonal(S.page);
   else renderPersonal(S.page);
+}
+
+function formatQueryShareTime(iso) {
+  if (!iso || typeof iso !== 'string') return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  const p = (n) => String(n).padStart(2, '0');
+  return `${p(dt.getMonth() + 1)}-${p(dt.getDate())} ${p(dt.getHours())}:${p(dt.getMinutes())}`;
+}
+
+function renderQuerySharePanel(qs, { inModal = false } = {}) {
+  const safeUrl = safeQueryShareUrl(qs);
+  const steps = `<div class="qs-steps">
+    <div class="qs-step"><span class="qs-step-num">1</span><b>一键生成链接</b><p>生成属于你当前赛季的独立只读网址</p></div>
+    <div class="qs-step"><span class="qs-step-num">2</span><b>发到手机或战友</b><p>复制后发给微信文件传输助手或盟友</p></div>
+    <div class="qs-step"><span class="qs-step-num">3</span><b>手机点开即查</b><p>免装软件，手机浏览器输入名字就能查队伍</p></div>
+  </div>`;
+  let actionHtml;
+  if (qs.loading && !qs.data) {
+    actionHtml = '<div class="qs-status-line"><span><span class="spin"></span>正在读取手机链接状态…</span></div>';
+  } else if (qs.error && !qs.data) {
+    actionHtml = `<div class="qs-status-line"><span>${esc(qs.error)}</span><button type="button" class="btn ghost small" data-qs-retry="1">重试</button></div>`;
+  } else if (safeUrl) {
+    const createdTxt = formatQueryShareTime(qs.data.created_at);
+    const meta = createdTxt ? `创建于 ${createdTxt} · 仅限查询本赛季玩家信息` : '仅限查询本赛季玩家信息，不影响账号安全';
+    actionHtml = `<div class="qs-url-bar">
+        <code title="${esc(safeUrl)}">${esc(safeUrl)}</code>
+        <button type="button" class="btn primary small" data-qs-copy="1"${qs.pending ? ' disabled' : ''}>${qs.copied ? '已复制' : '复制链接'}</button>
+        <a class="btn ghost small" href="${esc(safeUrl)}" target="_blank" rel="noopener">打开</a>
+      </div>
+      <div class="qs-foot">
+        <span>${esc(meta)}</span>
+        <div class="qs-ops">
+          <button type="button" class="btn ghost small" data-qs-action="reset"${qs.pending ? ' disabled' : ''}>${qs.pending ? '处理中…' : '重置链接'}</button>
+          <button type="button" class="btn ghost small danger-text" data-qs-action="revoke"${qs.pending ? ' disabled' : ''}>停用</button>
+        </div>
+      </div>`;
+  } else {
+    actionHtml = `<div class="qs-create-bar">
+      <button type="button" class="btn primary" data-qs-action="ensure"${qs.pending ? ' disabled' : ''}>${qs.pending ? '<span class="spin"></span>正在生成…' : '生成手机查询链接'}</button>
+      <span class="muted">生成后可随时一键复制、重置或停用，重置后旧链接立即失效。</span>
+    </div>`;
+  }
+  if (inModal) return steps + actionHtml;
+  const pill = qs.loading && !qs.data
+    ? '<span class="state">读取中</span>'
+    : (safeUrl ? '<span class="state ok">已启用</span>' : '<span class="state">未启用</span>');
+  return `<section class="qs-card" aria-label="手机浏览器查询链接">
+    <div class="qs-head">
+      <div class="qs-head-left">
+        <span class="qs-head-ico" aria-hidden="true">${icon('phone')}</span>
+        <div>
+          <h3>手机浏览器也能查 · 专属只读链接</h3>
+          <small>不用守在电脑前，手机点开链接即可随时搜索本赛季玩家队伍与战报记录</small>
+        </div>
+      </div>
+      ${pill}
+    </div>
+    ${steps}
+    ${actionHtml}
+  </section>`;
+}
+
+function renderQueryShareModal() {
+  const modal = $('query-share-modal');
+  if (!modal || modal.hidden) return;
+  const qs = S.queryShare;
+  const pill = $('qs-modal-pill');
+  const body = $('qs-modal-body');
+  const has = Boolean(safeQueryShareUrl(qs));
+  if (pill) {
+    pill.textContent = qs.loading && !qs.data ? '读取中' : (has ? '已启用' : '未启用');
+    pill.className = has ? 'state ok' : 'state';
+  }
+  if (body) body.innerHTML = renderQuerySharePanel(qs, { inModal: true });
+}
+
+function openQueryShareModal() {
+  const modal = $('query-share-modal');
+  const choice = personalRoleChoice();
+  if (!modal || !choice) return;
+  modal.hidden = false;
+  if (S.queryShare.acctKey !== qsAccountKey(choice)) {
+    resetQueryShareState(qsAccountKey(choice), choice.index);
+  }
+  renderQueryShareModal();
+  if (!S.queryShare.pending) {
+    loadQueryShare(choice, { force: true, quiet: true });
+  }
+}
+
+function closeQueryShareModal() {
+  const modal = $('query-share-modal');
+  if (modal) modal.hidden = true;
+}
+
+async function loadQueryShare(choice, { force = false, quiet = true } = {}) {
+  const qs = S.queryShare;
+  if (!choice || !Number.isInteger(choice.index)) return;
+  const key = qsAccountKey(choice);
+  if (!force && qs.acctKey === key && (qs.loading || qs.data !== null)) return;
+  if (qs.acctKey !== key) {
+    resetQueryShareState(key, choice.index);
+  }
+  const loadSeq = ++qs.loadSeq;
+  const actBaseline = qs.actSeq;
+  qs.index = choice.index;
+  qs.loading = true;
+  qs.error = '';
+  renderQueryShareModal();
+  if (S.page === 'players') renderPersonal('players');
+  try {
+    const res = await act('query_share', { index: choice.index }, { quiet });
+    if (qs.loadSeq !== loadSeq || qs.actSeq !== actBaseline || qs.acctKey !== key) return;
+    qs.data = res && typeof res === 'object' ? res : { has_link: false, url: null, created_at: null };
+    qs.error = '';
+  } catch (error) {
+    if (qs.loadSeq !== loadSeq || qs.actSeq !== actBaseline || qs.acctKey !== key) return;
+    if (!qs.data) qs.error = error.message || '暂时无法读取手机链接';
+  } finally {
+    if (qs.loadSeq === loadSeq) {
+      qs.loading = false;
+      renderQueryShareModal();
+      if (S.page === 'players') renderPersonal('players');
+    }
+  }
+}
+
+async function runQueryShareAction(op) {
+  const qs = S.queryShare;
+  const choice = personalRoleChoice();
+  if (!choice || qs.pending) return;
+  const key = qsAccountKey(choice);
+  if (qs.acctKey !== key) {
+    resetQueryShareState(key, choice.index);
+  }
+  const actSeq = ++qs.actSeq;
+  qs.index = choice.index;
+  qs.pending = true;
+  qs.error = '';
+  renderQueryShareModal();
+  if (S.page === 'players') renderPersonal('players');
+  try {
+    const res = await act('query_share', { index: choice.index, op }, { quiet: true });
+    if (qs.actSeq !== actSeq || qs.acctKey !== key) return;
+    qs.data = res && typeof res === 'object' ? res : { has_link: false, url: null, created_at: null };
+    qs.copied = false;
+    const msg = op === 'ensure'
+      ? '已生成手机查询链接，可直接复制使用'
+      : (op === 'reset' ? '已重置链接，旧链接已立即失效' : '已停用手机查询链接');
+    toast(msg);
+  } catch (error) {
+    if (qs.actSeq !== actSeq || qs.acctKey !== key) return;
+    toast(error.message || '操作失败，请稍后重试', true);
+  } finally {
+    if (qs.actSeq === actSeq) {
+      qs.pending = false;
+      renderQueryShareModal();
+      if (S.page === 'players') renderPersonal('players');
+    }
+  }
+}
+
+async function copyQueryShareUrl() {
+  const qs = S.queryShare;
+  const url = safeQueryShareUrl(qs);
+  if (!url) return;
+  try {
+    await navigator.clipboard.writeText(url);
+    qs.copied = true;
+    clearTimeout(qs.copyTimer);
+    qs.copyTimer = setTimeout(() => {
+      qs.copied = false;
+      renderQueryShareModal();
+      if (S.page === 'players') renderPersonal('players');
+    }, 1800);
+    renderQueryShareModal();
+    if (S.page === 'players') renderPersonal('players');
+    toast('手机查询链接已复制，发到手机浏览器打开即可使用');
+  } catch {
+    toast('未能复制到剪贴板，请手动选中上方链接复制', true);
+  }
 }
 
 function renderMustHeroItems(options, selectedId, filterText) {
@@ -1819,7 +2031,15 @@ function renderPersonal(page) {
     if (view.key !== html) { view.key = html; box.innerHTML = html; }
     return;
   }
-  const key = JSON.stringify([view.data, view.error, view.loading, view.query, Boolean(view.mustOpen), S.exporting, choices.map((c) => [c.roleId, c.chip]), choice.roleId]);
+  const qs = S.queryShare;
+  const curQsKey = qsAccountKey(choice);
+  if (page === 'players' && qs.acctKey !== curQsKey && !qs.loading) {
+    loadQueryShare(choice, { quiet: true });
+  }
+  const qsSnap = page === 'players'
+    ? [qs.acctKey, qs.loading, qs.pending, qs.data, qs.error, qs.copied]
+    : null;
+  const key = JSON.stringify([view.data, view.error, view.loading, view.query, Boolean(view.mustOpen), S.exporting, qsSnap, choices.map((c) => [c.roleId, c.chip]), choice.roleId]);
   if (key === view.key) return;
   view.key = key;
   const d = view.role === choice.roleId ? view.data : null;
@@ -1849,11 +2069,28 @@ function renderPersonal(page) {
   const exports = page !== 'players' ? [] : (Array.isArray(d?.exports) ? d.exports : null) || store.get('personalExports', null) || PERSONAL_EXPORTS;
   const exportBtn = exports.map((e) => `<button class="btn small" data-pexport="${esc(e.kind)}"${S.exporting ? ' disabled' : ''}>${
     S.exporting === e.kind ? '<span class="spin"></span>正在导出' : esc(e.label)}</button>`).join('');
-  const toolbar = `<div class="vtoolbar"><div class="vfilters">${box2}${who}${filters}</div><div class="vactions">${refresh}${exportBtn}</div></div>`;
+  const qsActive = page === 'players' && qs.acctKey === curQsKey && Boolean(safeQueryShareUrl(qs));
+  const shareBtn = page === 'players'
+    ? `<button class="btn ghost small" type="button" data-pquery-share="1" title="生成手机浏览器可用的独立只读查询链接">${qsActive ? '<span class="qs-dot" aria-hidden="true"></span>' : ''}手机链接</button>`
+    : '';
+  const toolbar = `<div class="vtoolbar"><div class="vfilters">${box2}${who}${filters}</div><div class="vactions">${refresh}${shareBtn}${exportBtn}</div></div>`;
   let body;
   if (view.error) body = banner('warn', 'info', esc(view.error), '<button type="button" class="btn" data-prefresh="1">重试</button>');
   else if (view.loading) body = `<div class="card empty" role="status">${page === 'players' ? '正在查询玩家…' : '正在读取配队建议…'}</div>`;
-  else if (!d && !asked) body = `<div class="empty search-empty">${icon('search')}${PERSONAL_EMPTY}</div>`;
+  else if (!d && !asked) {
+    body = page === 'players'
+      ? `<div class="qs-empty-wrap">
+          <div class="qs-search-intro">
+            <i aria-hidden="true">${icon('search')}</i>
+            <div>
+              <h3>查本赛季玩家队伍</h3>
+              <p>${PERSONAL_EMPTY}支持模糊搜索，可查看主力阵容、近期战报与主城位置。</p>
+            </div>
+          </div>
+          ${renderQuerySharePanel(qs, { inModal: false })}
+        </div>`
+      : `<div class="empty search-empty">${icon('search')}${PERSONAL_EMPTY}</div>`;
+  }
   else if (!d) body = '<div class="card empty">正在读取…</div>';
   else {
     const rich = page === 'recommend' ? showcaseView(d) : '';
@@ -1938,7 +2175,30 @@ function personalClick(event) {
   const ptry = event.target.closest('[data-ptry]');
   const pager = event.target.closest('[data-ppage]');
   const exporter = event.target.closest('[data-pexport]');
+  const pshare = event.target.closest('[data-pquery-share]');
+  const qsAct = event.target.closest('[data-qs-action]');
+  const qsCopy = event.target.closest('[data-qs-copy]');
+  const qsRetry = event.target.closest('[data-qs-retry]');
   const prefresh = event.target.closest('[data-prefresh]');
+  if (pshare) {
+    openQueryShareModal();
+    return true;
+  }
+  if (qsCopy) {
+    copyQueryShareUrl();
+    return true;
+  }
+  if (qsRetry) {
+    const c = personalRoleChoice();
+    if (c) loadQueryShare(c, { force: true, quiet: true });
+    return true;
+  }
+  if (qsAct) {
+    const op = qsAct.dataset.qsAction;
+    if (op === 'ensure') runQueryShareAction('ensure');
+    else if (op === 'reset' || op === 'revoke') lcOpenConfirmModal(`qs_${op}`);
+    return true;
+  }
   if (exporter) {
     exportFile(S.page, exporter.dataset.pexport);
     return true;
@@ -2861,11 +3121,12 @@ document.addEventListener('keydown', (event) => {
   if (event.isComposing || event.keyCode === 229) return;
   if (event.key === 'Escape') {
     $('chat-emoji').hidden = true;
-    if ($('chat-rename-modal') && !$('chat-rename-modal').hidden) closeChatRename();
     if ($('lc-confirm-modal') && !$('lc-confirm-modal').hidden) lcCloseConfirmModal();
-    if ($('lc-note-modal') && !$('lc-note-modal').hidden) lcCloseNoteModal();
-    if ($('lc-dock-modal') && !$('lc-dock-modal').hidden) lcCloseDockModal();
-    if ($('lc-renderer-modal') && !$('lc-renderer-modal').hidden) lcCloseRendererModal();
+    else if ($('query-share-modal') && !$('query-share-modal').hidden) closeQueryShareModal();
+    else if ($('chat-rename-modal') && !$('chat-rename-modal').hidden) closeChatRename();
+    else if ($('lc-note-modal') && !$('lc-note-modal').hidden) lcCloseNoteModal();
+    else if ($('lc-dock-modal') && !$('lc-dock-modal').hidden) lcCloseDockModal();
+    else if ($('lc-renderer-modal') && !$('lc-renderer-modal').hidden) lcCloseRendererModal();
   }
 });
 function openChatRename() {
@@ -3306,6 +3567,7 @@ document.addEventListener('click', async (event) => {
     if (action === 'join_public') toast('已加入，请按窗口提示完成游戏登录。');
     if (action === 'rejoin_answer') { toast((result && result.text) || '已回答'); S.accountsKey = ''; }
     if (action === 'stop_computer') { toast((result && result.text) || '已停用'); S.accountsKey = ''; }
+    if (action === 'remove_token') resetQueryShareState();
     if (action === 'remove_token' || action === 'join_public') S.accountsKey = '';
   } catch { /* shown */ } finally {
     if (action === 'join_public') S.busy.delete('adding');
@@ -3966,11 +4228,13 @@ function lcCloseRendererModal() {
 function lcOpenRendererModal() {
   const modal = $('lc-renderer-modal');
   const inp = $('lc-renderer-input');
+  const chk = $('lc-renderer-autoview');
   const clr = $('lc-renderer-clear');
   const err = $('lc-renderer-err');
   if (!modal || !inp) return;
   const cur = lcRendererUrl(S.data);
   inp.value = cur;
+  if (chk) chk.checked = store.get('coachRendererAutoView', true) !== false;
   if (clr) clr.disabled = !cur;
   if (err) { err.hidden = true; err.textContent = ''; }
   modal.hidden = false;
@@ -3980,14 +4244,18 @@ function lcOpenRendererModal() {
 
 async function lcSaveRendererUrl(raw) {
   const err = $('lc-renderer-err');
+  const chk = $('lc-renderer-autoview');
   if (err) { err.hidden = true; err.textContent = ''; }
   try {
     const res = await act('live_coach_renderer_set', { url: String(raw || '').trim() }, { quiet: true });
     if (S.data && S.data.settings) S.data.settings.live_coach_renderer = (res && res.url) || '';
+    if (chk && String(raw || '').trim()) {
+      store.set('coachRendererAutoView', Boolean(chk.checked));
+    }
     lcCloseRendererModal();
     S.liveCoach.key = '';
     if (S.page === 'live_coach') renderLiveCoach(S.data);
-    toast(res && res.url ? '已保存外置局域网渲染地址' : '已清除外置局域网渲染配置');
+    toast(res && res.url ? '已保存外置局域网渲染配置' : '已清除外置局域网渲染配置');
   } catch (e) {
     if (err) { err.textContent = e?.message || '保存失败'; err.hidden = false; }
     else toast(e?.message || '保存失败', true);
@@ -4094,14 +4362,18 @@ async function lcStartRemoteRenderer(index, layoutOverride = null, { keepExistin
       st.remoteRenderer = true;
       st.remoteOnline = false;
     }
-    if (st.rendererViewUrl && window.warroomWindow?.openTool) {
+    const autoView = store.get('coachRendererAutoView', true) !== false;
+    const lanWinAlreadyOpen = Boolean(st.winOpen && st.winKey === 'lc:lan');
+    if (st.rendererViewUrl && (autoView || lanWinAlreadyOpen) && window.warroomWindow?.openTool) {
       lcOpenRendererViewWindow(st, `${res?.title || '工作台'} · 远程画布`);
-    } else if (!st.rendererViewUrl && st.winOpen) {
+    } else if (st.winOpen && (!st.rendererViewUrl || !lanWinAlreadyOpen)) {
       window.warroomWindow?.toolControl?.('close');
     }
     const sizeText = st.rendererSize ? `${st.rendererSize.w}×${st.rendererSize.h}` : coachLayoutLabel(effLayout);
     toast(st.rendererViewUrl
-      ? `远程渲染已启动（${sizeText}），已自动连接画布`
+      ? (autoView
+        ? `远程渲染已启动（${sizeText}），已自动连接画布`
+        : `远程渲染已启动（${sizeText}），未打开本机预览窗`)
       : `远程渲染已启动（${sizeText}），无播放窗模式`);
     lcFetchBgm('status');
   } catch { /* act shows toast */ } finally {
@@ -4236,6 +4508,18 @@ function lcOpenConfirmModal(cmd) {
     desc.className = 'modal-warn is-danger';
     okBtn.textContent = '确认清空';
     okBtn.className = 'btn danger small';
+  } else if (cmd === 'qs_reset') {
+    title.textContent = '确认重置手机查询链接？';
+    desc.textContent = '将生成一条新的只读查询链接，旧链接会立即失效，已发到手机或群里的旧网址需要重新复制。';
+    desc.className = 'modal-warn';
+    okBtn.textContent = '确认重置';
+    okBtn.className = 'btn primary small';
+  } else if (cmd === 'qs_revoke') {
+    title.textContent = '确认停用手机查询链接？';
+    desc.textContent = '停用后当前链接会立即失效，需要时可随时重新生成新链接。';
+    desc.className = 'modal-warn is-danger';
+    okBtn.textContent = '确认停用';
+    okBtn.className = 'btn danger small';
   } else {
     title.textContent = '确认开启新场次？';
     desc.textContent = '本场进度将归零并清空当前排队队列（今日已完成历史记录会保留），适合新一场开播前使用。';
@@ -4262,6 +4546,27 @@ $('lc-confirm-ok')?.addEventListener('click', () => {
   lcCloseConfirmModal();
   if (cmd === 'clear_all') lcSendCmd({ type: 'clear_all' });
   else if (cmd === 'reset_session') lcSendCmd({ type: 'reset_session' });
+  else if (cmd === 'qs_reset') runQueryShareAction('reset');
+  else if (cmd === 'qs_revoke') runQueryShareAction('revoke');
+});
+
+$('qs-modal-close')?.addEventListener('click', closeQueryShareModal);
+$('query-share-modal')?.addEventListener('click', (e) => {
+  if (e.target === $('query-share-modal')) { closeQueryShareModal(); return; }
+  const copy = e.target.closest('[data-qs-copy]');
+  const retry = e.target.closest('[data-qs-retry]');
+  const actBtn = e.target.closest('[data-qs-action]');
+  if (copy) { copyQueryShareUrl(); return; }
+  if (retry) {
+    const c = personalRoleChoice();
+    if (c) loadQueryShare(c, { force: true, quiet: true });
+    return;
+  }
+  if (actBtn) {
+    const op = actBtn.dataset.qsAction;
+    if (op === 'ensure') runQueryShareAction('ensure');
+    else if (op === 'reset' || op === 'revoke') lcOpenConfirmModal(`qs_${op}`);
+  }
 });
 
 function lcOpenNoteModal({ id = '', charId = '', name = '', note = '' } = {}) {

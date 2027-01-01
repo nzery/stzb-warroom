@@ -658,7 +658,7 @@ class Window(ThreadingHTTPServer):
     def act(self, action, body):
         app = self.app
         index = body.get("index")
-        if action in ("remove_token", "chat_use", "bark_bind", "ntfy_bind", "bark_copy", "bark_unbind", "bark_test", "set_local_notify", "personal", "latest_battle", "export_players", "export", "phone", "phone_status", "phone_copy", "rejoin_answer", "stop_computer", "live_coach_info", "live_coach_window", "live_coach_remote_poll", "live_coach_remote_cmd", "live_coach_queue", "live_coach_renderer_start", "live_coach_renderer_stop") and type(index) is not int:
+        if action in ("remove_token", "chat_use", "bark_bind", "ntfy_bind", "bark_copy", "bark_unbind", "bark_test", "set_local_notify", "personal", "query_share", "latest_battle", "export_players", "export", "phone", "phone_status", "phone_copy", "rejoin_answer", "stop_computer", "live_coach_info", "live_coach_window", "live_coach_remote_poll", "live_coach_remote_cmd", "live_coach_queue", "live_coach_renderer_start", "live_coach_renderer_stop") and type(index) is not int:
             raise ValueError("没有这个账号")
         if action == "live_coach_open" and index is not None and type(index) is not int:
             raise ValueError("没有这个账号")
@@ -688,6 +688,7 @@ class Window(ThreadingHTTPServer):
             "set_ui": lambda: app.set_ui(body.get("key"), body.get("value")),
             "set_notice_pref": lambda: app.set_notice_pref(body.get("key"), body.get("value"), report=True),
             "personal": lambda: app.personal(int(index), body.get("page"), body.get("query"), body.get("role")),
+            "query_share": lambda: app.query_share(int(index), body.get("op")),
             "export_players": lambda: app.export_players(int(index)),
             "export": lambda: app.export(int(index), body.get("kind"), body.get("role")),
             "phone": lambda: app.phone(int(index), reset=body.get("reset") is True, part=body.get("part")),

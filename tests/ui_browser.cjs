@@ -130,6 +130,7 @@ async function open(browser, width, height, theme, mode = '') {
       const result = {
         phone: ({ node: { nodes: [code] }, sub: { android: code }, rules: { rules: code } })[body.part] || { guide },
         phone_status: { status: { checked: 10, check_ok: true, game: null } },
+        query_share: { has_link: false, url: null, created_at: null },
         personal, latest_battle: { time: '12-09 23:59:58' }, check_update: { latest: '1.2.3', newer: false },
       }[body.action] || null;
       return route.fulfill({ json: { ok: true, result } });
@@ -205,6 +206,9 @@ async function check(browser, width, height, theme) {
     await nav(key);
     if (key === 'players') {
       assert.ok(!fixture.actions.includes('personal'));
+      // Empty state displays mobile query-share guide card with generate button & zero overflow.
+      await page.waitForSelector('#personal-players .qs-card');
+      await shot('players-empty');
       await page.fill('[data-psearch] input', '示例');
       await page.press('[data-psearch] input', 'Enter');
     }
@@ -483,6 +487,40 @@ async function checkRecovery(browser) {
   await resetToast();
   await sync(ready);
   await nav('players');
+  // Test full mobile query-share flow in empty card + modal (ensure -> reset -> revoke with confirm modal).
+  let qsState = { has_link: false, url: null, created_at: null };
+  fixture.reply = (body) => {
+    if (body.action === 'query_share') {
+      if (body.op === 'ensure') qsState = { has_link: true, url: 'https://stzb.nzery.dev/' + 'q'.repeat(43) + '/', created_at: '2027-01-01T07:00:00Z' };
+      else if (body.op === 'reset') qsState = { has_link: true, url: 'https://stzb.nzery.dev/' + 'r'.repeat(43) + '/', created_at: '2027-01-01T07:05:00Z' };
+      else if (body.op === 'revoke') qsState = { has_link: false, url: null, created_at: null };
+      return ok(qsState);
+    }
+    if (body.action === 'personal') return failure('临时错误，请重试。');
+    return null;
+  };
+  await page.waitForSelector('#personal-players [data-qs-action="ensure"]');
+  await page.click('#personal-players [data-qs-action="ensure"]');
+  await page.locator('#personal-players .qs-url-bar code', { hasText: 'q'.repeat(10) }).waitFor();
+  await page.click('[data-pquery-share]');
+  await page.locator('#query-share-modal:not([hidden])').waitFor();
+  await page.click('#query-share-modal [data-qs-action="reset"]');
+  await page.locator('#lc-confirm-modal:not([hidden])').waitFor();
+  // Pressing Escape cancels only the top confirm modal without closing the underlying share modal.
+  await page.keyboard.press('Escape');
+  await page.locator('#lc-confirm-modal[hidden]').waitFor({ state: 'attached' });
+  await page.locator('#query-share-modal:not([hidden])').waitFor();
+  await page.click('#query-share-modal [data-qs-action="reset"]');
+  await page.locator('#lc-confirm-modal:not([hidden])').waitFor();
+  await page.click('#lc-confirm-ok');
+  await page.locator('#query-share-modal .qs-url-bar code', { hasText: 'r'.repeat(10) }).waitFor();
+  await page.click('#query-share-modal [data-qs-action="revoke"]');
+  await page.locator('#lc-confirm-modal:not([hidden])').waitFor();
+  await page.click('#lc-confirm-ok');
+  await page.locator('#query-share-modal [data-qs-action="ensure"]').waitFor();
+  await page.click('#qs-modal-close');
+  await page.locator('#query-share-modal[hidden]').waitFor({ state: 'attached' });
+  await resetToast();
   fixture.reply = ({ action }) => action === 'personal' && failure('临时错误，请重试。');
   await page.fill('[data-psearch] input', '示例');
   await page.press('[data-psearch] input', 'Enter');
@@ -1343,10 +1381,28 @@ async function checkLiveTool(browser) {
       await page.locator('#lc-renderer-btn').waitFor();
       await page.click('[data-lc-layout="landscape"]');
 
+      // Unchecking auto-preview prevents opening local view window on start/reload while keeping manual open available
+      await page.click('#lc-renderer-cfg');
+      await page.locator('#lc-renderer-modal:not([hidden])').waitFor();
+      await page.uncheck('#lc-renderer-autoview');
+      await page.click('#lc-renderer-submit');
+      const openedBeforeSilentStart = await page.evaluate(() => (window.__openedTools || []).length);
       await page.click('#lc-renderer-btn');
       await page.locator('#lc-renderer-stop').waitFor();
       assert.equal(lanStarts.length, 1);
       assert.equal(lanStarts[0].preview, undefined, 'Cold start must not send retired preview flag');
+      const openedAfterSilentStart = await page.evaluate(() => (window.__openedTools || []).length);
+      assert.equal(openedAfterSilentStart, openedBeforeSilentStart, 'Auto-preview unchecked must not open local view window');
+
+      // Re-enable auto-preview and verify normal start opens local view window again
+      await page.click('#lc-renderer-stop');
+      await page.locator('#lc-renderer-btn').waitFor();
+      await page.click('#lc-renderer-cfg');
+      await page.locator('#lc-renderer-modal:not([hidden])').waitFor();
+      await page.check('#lc-renderer-autoview');
+      await page.click('#lc-renderer-submit');
+      await page.click('#lc-renderer-btn');
+      await page.locator('#lc-renderer-stop').waitFor();
       const lastOpened = await page.evaluate(() => (window.__openedTools || []).at(-1));
       assert.equal(lastOpened.url, 'http://10.0.0.2:18080/view');
       assert.equal(lastOpened.key, 'lc:lan');
@@ -1370,21 +1426,23 @@ async function checkLiveTool(browser) {
       await page.click('#lc-more-btn');
       await page.locator('#lc-more-menu:not([hidden]) #lc-renderer-view').waitFor();
       const openedBeforeReopen = await page.evaluate(() => (window.__openedTools || []).length);
+      const startsBeforeReopen = lanStarts.length;
       await page.click('#lc-renderer-view');
       assert.equal(await page.evaluate(() => (window.__openedTools || []).length), openedBeforeReopen + 1);
-      assert.equal(lanStarts.length, 1, 'Reopening view window must not restart GPU pipeline');
+      assert.equal(lanStarts.length, startsBeforeReopen, 'Reopening view window must not restart GPU pipeline');
 
       // Press V hotkey to switch layout -> restarts renderer at 4:3 (1440x1080) and resizes window
       await page.evaluate(() => window.__emitToolWindow({ open: true, fullscreen: false, key: 'lc:lan', layout: 'landscape', displays: 1 }));
       await page.keyboard.press('v');
       await page.waitForFunction(() => (window.__openedTools || []).some((x) => x.physW === 1440 && x.physH === 1080));
-      assert.equal(lanStarts.length, 2);
-      assert.equal(lanStarts[1].layout, 'classic43');
+      assert.equal(lanStarts.length, startsBeforeReopen + 1);
+      assert.equal(lanStarts.at(-1).layout, 'classic43');
 
       // Stop remote renderer closes view window, stops GPU pipeline, and exits cleanly
+      const stoppedBeforeFinal = lanStopped;
       await page.click('#lc-renderer-stop');
       await page.locator('#lc-renderer-btn').waitFor();
-      assert.equal(lanStopped, 1);
+      assert.equal(lanStopped, stoppedBeforeFinal + 1);
 
       assert.deepEqual(fixture.errors, []);
       await page.close();
