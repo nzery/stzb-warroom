@@ -19,7 +19,7 @@
 # window offers to run when Wireshark is missing).
 param([string]$Server = $env:ST_SERVER, [string]$Site = $env:ST_SITE, [string[]]$Include = @(),
       [string]$Version = $env:GITHUB_REF_NAME, [string]$Transport = $env:ST_TRANSPORT_BIN,
-      [ValidateSet("electron", "webview2")][string]$WindowEngine = $(if ($env:ST_WINDOW_ENGINE) { $env:ST_WINDOW_ENGINE } else { "electron" }))
+      [ValidateSet("electron", "webview2")][string]$WindowEngine = $(if ($env:ST_WINDOW_ENGINE) { $env:ST_WINDOW_ENGINE } else { "webview2" }))
 $ErrorActionPreference = "Stop"
 if (-not $Server) { throw "no server: pass -Server or set ST_SERVER" }
 $root = Resolve-Path "$PSScriptRoot\..\.."
@@ -52,7 +52,7 @@ if ($LASTEXITCODE) { throw "PyInstaller failed" }
 
 $package = "build\dist\stzb-warroom"
 
-# The window: either bundled Electron (default) or the lightweight native WebView2 shell (Go).
+# The window: lightweight native WebView2 shell (Go, default) or bundled Electron.
 $electronVersion = "44.5.1"
 $downloads = @(
     @{ Name = "rcedit-x64.exe"; Sha256 = "3e7801db1a5edbec91b49a24a094aad776cb4515488ea5a4ca2289c400eade2a"

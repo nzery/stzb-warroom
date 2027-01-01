@@ -9,10 +9,10 @@ on:
       window_engine:
         description: "Window shell engine"
         type: choice
-        default: electron
+        default: webview2
         options:
-          - electron
           - webview2
+          - electron
       version:
         description: "Optional version override (e.g. 1.40.56 for test builds matching current latest.json)"
         type: string
@@ -33,7 +33,7 @@ jobs:
         with:
           python-version: "3.12"
       - uses: actions/setup-go@v5
-        if: ${{ inputs.window_engine == 'webview2' }}
+        if: ${{ inputs.window_engine != 'electron' }}
         with:
           go-version: "1.24"
       # One command per step: on Windows a step runs in PowerShell, which takes the last command's
@@ -68,14 +68,14 @@ jobs:
           }
           "ST_TRANSPORT_BIN=$((Resolve-Path $out).Path)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Test native window shell
-        if: ${{ inputs.window_engine == 'webview2' }}
+        if: ${{ inputs.window_engine != 'electron' }}
         working-directory: window-native
         run: go test ./...
       - name: Build
         env:  # secrets, so the addresses stay out of the source and the public logs
           ST_SERVER: ${{ secrets.ST_SERVER }}
           ST_SITE: ${{ secrets.ST_SITE }}
-          ST_WINDOW_ENGINE: ${{ inputs.window_engine || 'electron' }}
+          ST_WINDOW_ENGINE: ${{ inputs.window_engine || 'webview2' }}
           ST_BUILD_VERSION: ${{ inputs.version || '' }}
         run: |
           $ver = if ($env:ST_BUILD_VERSION) { $env:ST_BUILD_VERSION.Trim() } else { "" }
@@ -86,7 +86,7 @@ jobs:
           }
       - name: Check the package
         env:
-          ST_WINDOW_ENGINE: ${{ inputs.window_engine || 'electron' }}
+          ST_WINDOW_ENGINE: ${{ inputs.window_engine || 'webview2' }}
         run: |
           if (-not (Test-Path build\dist\stzb-warroom\_internal\stzb_warroom\ui\index.html)) { throw "the window's page is missing" }
           if (-not (Test-Path build\dist\stzb-warroom\stzb-warroom.exe)) { throw "the exe is missing" }

@@ -1,6 +1,6 @@
 # Windows 整合包：构建、更新与发布
 
-玩家上手见 [README](../../README.md)，贡献者测试见 [CONTRIBUTING](../../CONTRIBUTING.md)。以下操作从仓库根目录执行。Windows 整合包自带 Python 和窗口壳（默认 Electron，支持 `-WindowEngine webview2` 使用纯 Go 原生 WebView2 轻壳），解压整个文件夹后双击 `stzb-warroom.exe`，无需另外安装 Python 或 Node.js。
+玩家上手见 [README](../../README.md)，贡献者测试见 [CONTRIBUTING](../../CONTRIBUTING.md)。以下操作从仓库根目录执行。Windows 整合包自带 Python 和窗口壳（默认纯 Go 原生 WebView2 轻壳，约 15 MB；支持 `-WindowEngine electron` 切回 Electron），解压整个文件夹后双击 `stzb-warroom.exe`，无需另外安装 Python 或 Node.js。
 
 ## 一、选对流程
 
@@ -34,7 +34,7 @@ powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1 -Server htt
     -Site https://example.com -Version 1.0.2
 ```
 
-- `-Server`、`-Site` 默认取 `ST_SERVER`、`ST_SITE`。可选的 `-Transport` 默认取 `ST_TRANSPORT_BIN`，指向已准备好的组件文件。`-WindowEngine` 支持 `electron`（默认）和 `webview2`（需 Go 1.24 编译 `window-native/`，不含 Electron 运行时，完整包约 15 MB；`workflow_dispatch` 同步提供 `window_engine` 与可选 `version` 覆盖输入）。`-Include` 只用于有权分发的附带文件。
+- `-Server`、`-Site` 默认取 `ST_SERVER`、`ST_SITE`。可选的 `-Transport` 默认取 `ST_TRANSPORT_BIN`，指向已准备好的组件文件。`-WindowEngine` 支持 `webview2`（默认，需 Go 1.24 编译 `window-native/`，不含 Electron 运行时，完整包约 15 MB）和 `electron`（`workflow_dispatch` 同步提供 `window_engine` 与可选 `version` 覆盖输入）。`-Include` 只用于有权分发的附带文件。
 - `-Version` 默认取 `GITHUB_REF_NAME`，去掉前缀 `v` 后使用点分数字版本（最多 4 段，显式传入非法版本会直接报错）。不是数字版本时，以 `git describe --tags --abbrev=0 --match "v*"` 找到的最近可达标签为基础，追加 `GITHUB_RUN_NUMBER`（本机默认 `0`）。例如 `v1.7.2` 加第 38 次运行得到 `1.7.2.38`。找不到可用数字标签才退回 `0.0.0`，手动构建不再固定为 `0.0.0`。
 - 脚本写入 `stzb_warroom/_version.py`，不手改源码版本。PyInstaller 以 [launcher.py](launcher.py) 为入口，采用 `--onedir --windowed` 模式，带图标和页面，不带 tkinter。
 - Electron 和 rcedit 按脚本中固定的版本与 SHA-256 下载，缓存到 `build\downloads`。升级 Electron 要一起更新 `$electronVersion` 和 `$downloads` 中的摘要。脚本只保留中英文语言包，用 rcedit 设置程序名称、图标和版本。
