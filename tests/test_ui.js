@@ -88,14 +88,19 @@ async function main() {
     { seq: 4, expires: Date.now() / 1000 - 5 }], logs: [] }) });
   await expiring;
   assert.deepEqual(Array.from(vm.runInContext('S.notices.map((n) => n.seq)', context)), [2, 3]);
-  // every update state has its banner; a downloaded one restarts, the others link the whole package
-  for (const state of ['available', 'downloading', 'ready', 'failed']) {
+  // every update state has its banner; a downloaded one restarts, unverified asks to retry, others link the whole package
+  for (const state of ['available', 'unverified', 'downloading', 'ready', 'failed']) {
     const html = vm.runInContext(`updateBanner({ version: '9.0.0', url: 'https://site.test/x.zip', state: '${state}', error: 'e' })`, context);
     assert.equal(html.includes('restart_for_update'), state === 'ready', state);
     assert.equal(html.includes('defer_update'), false, state);
-    assert.equal(html.includes('https://site.test/x.zip'), state === 'available' || state === 'failed', state);
+    assert.equal(html.includes('data-action="check_update"'), state === 'unverified', state);
+    assert.equal(html.includes('>下载完整包<'), state === 'available' || state === 'failed', state);
+    assert.equal(html.includes('请下载完整安装包'), state === 'available', state);
+    assert.equal(html.includes('https://site.test/x.zip'), state === 'available' || state === 'failed' || state === 'unverified', state);
     assert.ok(vm.runInContext(`UPDATE_STATE['${state}']('9.0.0')`, context).includes('9.0.0'));
   }
+  const unverifiedNoUrl = vm.runInContext(`updateBanner({ version: '9.0.0', url: 'javascript:alert(1)', state: 'unverified' })`, context);
+  assert.ok(unverifiedNoUrl.includes('data-action="check_update"') && !unverifiedNoUrl.includes('前往下载页') && !unverifiedNoUrl.includes('javascript:'), unverifiedNoUrl);
   const autoHtml = vm.runInContext(`updateBanner({ version: '9.0.0', url: 'https://site.test/x.zip', state: 'ready', auto_restart_at: 1800000060 })`, context);
   assert.ok(autoHtml.includes('data-restart-at="1800000060"') && autoHtml.includes('restart_for_update') && autoHtml.includes('defer_update'), autoHtml);
   // a page about the account's own armies is drawn as the server gave it, its texts escaped

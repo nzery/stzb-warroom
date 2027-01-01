@@ -78,8 +78,8 @@ build\dist\stzb-warroom\
 
 ### 检查、重启与回退
 
-1. 窗口约每小时检查一次更新（另加 0～10 分钟错峰），也可在“关于”手动检查。优先读取网站的 `download/latest.json`；未配置网站或读取失败时回退到 GitHub Release 页面，这条路径不提供代码包自动更新。
-2. 有新版本、runtime 匹配、网站提供代码包且该版本没有启动失败记录时，窗口后台下载并核对代码包，解压到 `%LOCALAPPDATA%\stzb-warroom\app\<版本>`，更新 `app\current.json`。不符合条件则提示下载完整包。
+1. 窗口约每小时检查一次更新（另加 0～10 分钟错峰），也可在“关于”手动检查。优先读取网站的 `download/latest.json`（瞬时网络错误会短间隔重试一次）；未配置网站或读取失败时回退到 GitHub Release，并尝试读取其中的 `release.json` 以继续支持同 runtime 代码包增量更新。
+2. 有新版本、runtime 匹配、更新源提供代码包且该版本没有启动失败记录时，窗口后台下载并核对代码包，解压到 `%LOCALAPPDATA%\stzb-warroom\app\<版本>`，更新 `app\current.json`。若已核实 runtime 不匹配或启动失败则提示下载完整包；若因网络波动未能核实新版本 runtime，则提示稍后重新检查，避免误导下载完整包。
 3. 下载完成后，通常在托盘静默重启，窗口打开时倒计时 60 秒，可选“立即重启”或“稍后”。预计重启时需要重新确认 Windows 内置抓包权限的，不自动重启。关窗口不等于退出；再次启动同版或旧版只唤起已有窗口，新版会请求旧程序退出后接手。
 4. 启动时 `launcher.py` 和 `bootstrap.js` 分别加载同 runtime 的较新 Python 和窗口代码。Python 导入失败会退回自带代码并尝试记录 `app\failed.json`，窗口提示改用完整包；窗口脚本加载失败则回退到自带 `main.js`。两种回退不是同一件事。
 5. 必须换完整包时，从托盘退出旧程序，在新文件夹完整解压后启动。账号与设置保存在 `%LOCALAPPDATA%\stzb-warroom`，不需要复制旧程序文件夹里的文件。

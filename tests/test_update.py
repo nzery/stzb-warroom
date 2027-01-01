@@ -66,9 +66,12 @@ class Opener:
 
 class LatestTests(unittest.TestCase):
     def setUp(self):
-        patcher = unittest.mock.patch.object(update, "site", lambda: SITE + "/")
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for patcher in (
+            unittest.mock.patch.object(update, "site", lambda: SITE + "/"),
+            unittest.mock.patch.object(update, "SITE_RETRY_DELAY", 0),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def test_the_site_is_asked_first_and_its_files_are_beside_its_index(self):
         opener = Opener({SITE + "/download/latest.json": index()})
@@ -80,12 +83,137 @@ class LatestTests(unittest.TestCase):
         self.assertEqual(release["notes"], "")
         self.assertTrue(opener.agents[0].startswith(f"stzb-warroom/{update.__version__} ("))
 
+    def test_transient_site_failure_retries_before_falling_back_to_github(self):
+        calls = []
+
+        def flaky(request, timeout=None):
+            calls.append(request.full_url)
+            if len(calls) == 1:
+                raise OSError("temporary packet loss")
+            return Response(json.dumps(index()).encode())
+
+        release = update.latest(flaky)
+        self.assertEqual(calls, [SITE + "/download/latest.json", SITE + "/download/latest.json"])
+        self.assertEqual(release["runtime"], "r1")
+        self.assertEqual(release["app"]["url"], SITE + "/download/stzb-warroom-9.0.0-app.zip")
+
     def test_github_when_the_site_does_not_answer(self):
         opener = Opener({update.GITHUB: {"tag_name": "v9.1.0", "html_url": "page", "body": "本次更新……"}}, down=(SITE,))
         self.assertEqual(update.latest(opener), {"version": "9.1.0", "runtime": None, "url": "page", "app": None,
                                                  "notes": "本次更新……"})
         with self.assertRaisesRegex(ValueError, "检查更新失败"):
             update.latest(Opener({}))
+
+    def test_github_fallback_reads_release_json_for_incremental_update(self):
+        base = "https://github.com" + update.GITHUB_DOWNLOAD_PATH + "v9.2.0/"
+        app_sha = hashlib.sha256(GOOD).hexdigest()
+        tr_bytes = b"zip-transport"
+        tr_sha = hashlib.sha256(tr_bytes).hexdigest()
+        exe_sha = "b" * 64
+        meta = {
+            "version": "9.2.0",
+            "runtime": "r1",
+            "files": {
+                "full": {"name": "stzb-warroom-windows.zip", "size": 100, "sha256": "a" * 64},
+                "app": {"name": "stzb-warroom-app.zip", "size": len(GOOD), "sha256": app_sha},
+                "transport": {"name": "stzb-warroom-transport.zip", "size": len(tr_bytes),
+                              "sha256": tr_sha, "exe_sha256": exe_sha},
+            },
+        }
+        gh_api = {
+            "tag_name": "v9.2.0",
+            "html_url": "https://github.com/nzery/stzb-warroom/releases/tag/v9.2.0",
+            "body": "新增功能",
+            "assets": [
+                {"name": "release.json", "browser_download_url": base + "release.json"},
+                {"name": "stzb-warroom-app.zip", "browser_download_url": base + "stzb-warroom-app.zip"},
+                {"name": "stzb-warroom-transport.zip", "browser_download_url": base + "stzb-warroom-transport.zip"},
+                {"name": "stzb-warroom-windows.zip", "browser_download_url": base + "stzb-warroom-windows.zip"},
+            ],
+        }
+        opener = Opener({update.GITHUB: gh_api, base + "release.json": meta}, down=(SITE,))
+        release = update.latest(opener)
+        self.assertEqual(release["version"], "9.2.0")
+        self.assertEqual(release["runtime"], "r1")
+        self.assertEqual(release["url"], base + "stzb-warroom-windows.zip")
+        self.assertEqual(release["app"], {"url": base + "stzb-warroom-app.zip", "sha256": app_sha, "size": len(GOOD)})
+        self.assertEqual(release["transport"], {"url": base + "stzb-warroom-transport.zip", "sha256": tr_sha,
+                                                "size": len(tr_bytes), "exe_sha256": exe_sha})
+        self.assertEqual(release["notes"], "新增功能")
+
+        # Broken transport entry degrades only transport=None while preserving app & runtime.
+        bad_tr_meta = json.loads(json.dumps(meta))
+        bad_tr_meta["files"]["transport"]["exe_sha256"] = "not-a-sha"
+        opener_tr = Opener({update.GITHUB: gh_api, base + "release.json": bad_tr_meta}, down=(SITE,))
+        release_tr = update.latest(opener_tr)
+        self.assertEqual(release_tr["runtime"], "r1")
+        self.assertEqual(release_tr["app"]["sha256"], app_sha)
+        self.assertIsNone(release_tr["transport"])
+
+    def test_malformed_site_json_falls_back_without_retry(self):
+        opener = Opener({
+            SITE + "/download/latest.json": b"{broken",
+            update.GITHUB: {"tag_name": "v9.1.0", "html_url": "page", "body": ""},
+        })
+        release = update.latest(opener)
+        self.assertEqual(release["version"], "9.1.0")
+        self.assertEqual(opener.opened.count(SITE + "/download/latest.json"), 1)
+
+    def test_github_fallback_rejects_untrusted_asset_urls_and_mismatched_metadata(self):
+        base = "https://github.com" + update.GITHUB_DOWNLOAD_PATH + "v9.2.0/"
+        app_sha = hashlib.sha256(GOOD).hexdigest()
+        # Untrusted or path-traversal release.json URLs must not be fetched.
+        for bad_url in (
+            "https://evil.test/release.json",
+            "https://github.com/nzery/stzb-warroom/releases/download/v9.2.0/../../../../evil/repo/releases/download/v1/release.json",
+            "https://github.com/nzery/stzb-warroom/releases/download/v9.2.0/%2e%2e/release.json",
+            base + "release.json?foo=1",
+        ):
+            evil_api = {
+                "tag_name": "v9.2.0",
+                "html_url": "https://github.com/nzery/stzb-warroom/releases/tag/v9.2.0",
+                "body": "",
+                "assets": [{"name": "release.json", "browser_download_url": bad_url}],
+            }
+            opener = Opener({update.GITHUB: evil_api, bad_url: {"version": "9.2.0", "runtime": "r1"}}, down=(SITE,))
+            release = update.latest(opener)
+            self.assertIsNone(release["runtime"], bad_url)
+            self.assertIsNone(release["app"], bad_url)
+            self.assertNotIn(bad_url, opener.opened, bad_url)
+
+        gh_api = {
+            "tag_name": "v9.2.0",
+            "html_url": "https://github.com/nzery/stzb-warroom/releases/tag/v9.2.0",
+            "body": "",
+            "assets": [
+                {"name": "release.json", "browser_download_url": base + "release.json"},
+                {"name": "stzb-warroom-app.zip", "browser_download_url": base + "stzb-warroom-app.zip"},
+            ],
+        }
+        # Mismatched version, empty app dict, bool size, or oversized release.json all degrade safely.
+        for bad_meta in (
+            {"version": "9.1.9", "runtime": "r1",
+             "files": {"app": {"name": "stzb-warroom-app.zip", "size": len(GOOD), "sha256": app_sha}}},
+            {"version": "9.2.0", "runtime": "r1", "files": {"app": {}}},
+            {"version": "9.2.0", "runtime": "r1",
+             "files": {"app": {"name": "stzb-warroom-app.zip", "size": True, "sha256": app_sha}}},
+            b"x" * (update.GITHUB_META_LIMIT + 10),
+        ):
+            opener2 = Opener({update.GITHUB: gh_api, base + "release.json": bad_meta}, down=(SITE,))
+            release2 = update.latest(opener2)
+            self.assertIsNone(release2["runtime"])
+            self.assertIsNone(release2["app"])
+
+    def test_runtime_unknown_only_flags_packaged_builds_missing_release_runtime(self):
+        with unittest.mock.patch.object(update, "packaged", lambda: {"runtime": "r1"}):
+            self.assertFalse(update.runtime_unknown({"version": "9.0.0", "runtime": None}))
+            with unittest.mock.patch.object(sys, "frozen", True, create=True):
+                self.assertTrue(update.runtime_unknown({"version": "9.0.0", "runtime": None}))
+                self.assertFalse(update.runtime_unknown({"version": "9.0.0", "runtime": "r1"}))
+                self.assertFalse(update.runtime_unknown({"version": "9.0.0", "runtime": "r2"}))
+        with unittest.mock.patch.object(update, "packaged", lambda: {}), \
+                unittest.mock.patch.object(sys, "frozen", True, create=True):
+            self.assertFalse(update.runtime_unknown({"version": "9.0.0", "runtime": None}))
 
     def test_the_release_notes_come_along_without_the_changelog_link(self):
         notes = "本次更新新增通知设置。\r\n\r\n- 第一条\r\n\r\n**Full Changelog**: https://x/compare/a...b"

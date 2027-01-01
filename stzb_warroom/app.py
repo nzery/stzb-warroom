@@ -2298,17 +2298,24 @@ class App:
         update = None
         if newer:
             code_only = updates.code_only(release)
+            unverified = not code_only and updates.runtime_unknown(release) and ver != self.load_failed
+            state = ("ready" if code_only and updates.installed(release) else
+                     "downloading" if code_only else
+                     "unverified" if unverified else "available")
             update = {"version": ver, "url": release["url"], "code_only": code_only,
-                      "state": "ready" if code_only and updates.installed(release) else
-                      "downloading" if code_only else "available", "error": None,
+                      "state": state, "error": None,
                       "notes": effective_notes, "silent": silent}
         with self.lock:
             forced = self.outdated_at is not None
-            busy = self.update and self.update["state"] == "downloading" and update and \
-                self.update["version"] == update["version"]
+            busy = bool(self.update and update and self.update["version"] == update["version"] and (
+                self.update["state"] == "downloading"
+                or (update["state"] == "unverified" and self.update["state"] in ("ready", "available"))
+            ))
+            keep_meta = bool(busy and update and update["state"] == "unverified" and policy is None)
             if busy:
-                self.update["notes"] = effective_notes
-                self.update["silent"] = silent
+                if not keep_meta:
+                    self.update["notes"] = effective_notes
+                    self.update["silent"] = silent
             else:
                 self.update = update
             self._update_caps = self._account_caps_sig()
@@ -2316,7 +2323,7 @@ class App:
             # already is the newest version and nothing was kept for it (updated by a version before this one).
             kept = self.settings.get("update_notes")
             kept = kept if isinstance(kept, dict) else {}
-            target = update or (release if ver == __version__ else None)
+            target = None if keep_meta else (update or (release if ver == __version__ else None))
             if target:
                 if silent and policy is not None:
                     desired = {"version": target["version"], "notes": "", "silent": True, "shown": True}

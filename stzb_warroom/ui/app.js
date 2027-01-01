@@ -697,6 +697,7 @@ function renderBanners(d, visible = visibleNotices()) {
 
 const UPDATE_STATE = {
   available: (v) => `有新版本 ${v}`,
+  unverified: (v) => `发现新版本 ${v}（网络波动，待重新检查）`,
   downloading: (v) => `正在下载新版本 ${v}…`,
   ready: (v) => `新版本 ${v} 已下载，重启程序后生效`,
   failed: (v) => `新版本 ${v} 自动下载失败`,
@@ -723,6 +724,12 @@ function updateBanner(u, d = {}) {
       }
       return banner('info', 'info', `新版本 ${v} 已下载，重启程序后生效。${notes}`, '<button class="btn primary" data-action="restart_for_update">立即重启</button>');
     case 'failed': return banner('warn', 'info', `新版本 ${v} 下载失败。稍后会自动重试，也可在“关于”页点“检查更新”。${notes}`, download);
+    case 'unverified': {
+      const retry = '<button class="btn primary" data-action="check_update">重新检查</button>';
+      const page = /^https:\/\//.test(u.url || '')
+        ? `<a class="btn ghost" href="${esc(u.url)}" target="_blank" rel="noopener">前往下载页</a>` : '';
+      return banner('warn', 'info', `发现新版本 ${v}，当前更新源网络不稳定，暂无法确认是否支持在线更新。请稍后点“重新检查”，无需急着下载完整包。${notes}`, retry + page);
+    }
     default:
       if (d.load_failed === u.version) return banner('warn', 'info', `新版本 ${v} 已下载，但在这台电脑上没能启动，现在用的还是 ${esc(d.app_version)}。请下载完整安装包，解压后替换原来的程序文件夹。${notes}`, download);
       return banner('info', 'info', `发现新版本 ${v}，请下载完整安装包，解压后替换原来的程序文件夹。${notes}`, download);
@@ -3163,7 +3170,7 @@ const MESSAGES = {
 const ACTION_PROGRESS = {
   join_public: '加入中', start: '启动中', restart_capture: '重启中', refresh_accounts: '检查中', remove_token: '移除中',
   rejoin_answer: '提交中', stop_computer: '停用中', bark_test: '发送中', bark_unbind: '解绑中', ntfy_bind: '绑定中',
-  open_installer: '正在打开', restart_for_update: '重启中',
+  open_installer: '正在打开', restart_for_update: '重启中', check_update: '检查中',
 };
 
 function installerResult(result) {
@@ -3283,6 +3290,7 @@ document.addEventListener('click', async (event) => {
     const result = await withBusy(button, ACTION_PROGRESS[action], () => act(action, extra));
     if (MESSAGES[action]) toast(MESSAGES[action]);
     if (action === 'open_installer') installerResult(result);
+    if (action === 'check_update') toast((result && result.repair) || (result && result.newer ? '已重新检查更新' : '已经是最新版本'));
     if (action === 'join_public') toast('已加入，请按窗口提示完成游戏登录。');
     if (action === 'rejoin_answer') { toast((result && result.text) || '已回答'); S.accountsKey = ''; }
     if (action === 'stop_computer') { toast((result && result.text) || '已停用'); S.accountsKey = ''; }

@@ -19,7 +19,7 @@ import time
 import zipfile
 from http.client import HTTPException
 from pathlib import Path, PurePosixPath
-from urllib.parse import urljoin
+from urllib.parse import unquote, urljoin, urlsplit
 from urllib.request import Request
 
 from . import __version__
@@ -28,6 +28,11 @@ from .privacy import connection_message, redact
 from .runner import state_dir
 
 GITHUB = "https://api.github.com/repos/nzery/stzb-warroom/releases/latest"
+GITHUB_DOWNLOAD_PATH = "/nzery/stzb-warroom/releases/download/"
+GITHUB_META_LIMIT = 64 * 1024
+META_TIMEOUT = 10
+SITE_RETRIES = 2
+SITE_RETRY_DELAY = 0.5
 APP_LIMIT = 20 * 1024 * 1024  # the code is well under 1 MB
 TRANSPORT_LIMIT = 40 * 1024 * 1024  # compressed helper zip (~8 MB)
 TRANSPORT_EXE = "stzb-transport.exe"
@@ -82,22 +87,114 @@ def latest(opener):
     origin = site()
     if origin:
         index = origin.rstrip("/") + "/download/latest.json"
-        try:
-            with get(opener, index, 15) as response:
-                return _from_site(index, json.load(response))
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, HTTPException) as exc:
-            errors.append(exc)
+        for attempt in range(SITE_RETRIES):
+            try:
+                with get(opener, index, META_TIMEOUT) as response:
+                    return _from_site(index, json.load(response))
+            except (OSError, HTTPException) as exc:
+                errors.append(exc)
+                if attempt + 1 < SITE_RETRIES:
+                    time.sleep(SITE_RETRY_DELAY)
+            except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                errors.append(exc)
+                break
     try:
-        with get(opener, GITHUB, 15) as response:
+        with get(opener, GITHUB, META_TIMEOUT) as response:
             release = json.load(response)
         name = str(release["tag_name"]).lstrip("v")
         if not version(name):
             raise ValueError("bad version")
-        return {"version": name, "runtime": None,
-                "url": release.get("html_url"), "app": None, "notes": notes(release.get("body"))}
+        return _from_github(opener, release, name)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, HTTPException) as exc:
         errors.append(exc)
     raise ValueError(f"检查更新失败。{connection_message(errors[0])}")
+
+
+def _valid_sha256(value):
+    digest = str(value or "").lower()
+    return digest if len(digest) == 64 and set(digest) <= SHA256 else None
+
+
+def _valid_github_asset_url(url):
+    if not isinstance(url, str) or "\\" in url:
+        return False
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or parsed.netloc != "github.com" or parsed.query or parsed.fragment:
+        return False
+    decoded = unquote(parsed.path)
+    if "\\" in decoded or not decoded.startswith(GITHUB_DOWNLOAD_PATH):
+        return False
+    parts = [p for p in decoded[len(GITHUB_DOWNLOAD_PATH):].split("/") if p]
+    return len(parts) == 2 and all(p not in (".", "..") for p in parts)
+
+
+def _from_github(opener, release, name):
+    fallback = {"version": name, "runtime": None,
+                "url": release.get("html_url"), "app": None, "notes": notes(release.get("body"))}
+    raw_assets = release.get("assets")
+    assets = {}
+    if isinstance(raw_assets, list):
+        for item in raw_assets:
+            if not isinstance(item, dict):
+                continue
+            aname, aurl = item.get("name"), item.get("browser_download_url")
+            if isinstance(aname, str) and aname and _valid_github_asset_url(aurl):
+                assets[aname] = aurl
+    meta_url = assets.get("release.json")
+    if not meta_url:
+        return fallback
+    try:
+        with get(opener, meta_url, META_TIMEOUT) as response:
+            raw = response.read(GITHUB_META_LIMIT + 1)
+        if len(raw) > GITHUB_META_LIMIT:
+            raise ValueError("release metadata too large")
+        meta = json.loads(raw.decode("utf-8"))
+        if not isinstance(meta, dict) or str(meta.get("version") or "") != name:
+            raise ValueError("version mismatch")
+        rt = meta.get("runtime")
+        if not isinstance(rt, str) or not rt.strip():
+            raise ValueError("missing runtime")
+        files = meta.get("files")
+        if not isinstance(files, dict):
+            raise ValueError("missing files")
+
+        def asset_file(entry, *, limit=None):
+            if not isinstance(entry, dict):
+                raise ValueError("bad entry")
+            fname = str(entry["name"])
+            if "/" in fname or "\\" in fname or fname.startswith(".") or fname not in assets:
+                raise ValueError("bad asset name")
+            digest = _valid_sha256(entry.get("sha256"))
+            raw_size = entry["size"]
+            if isinstance(raw_size, bool):
+                raise ValueError("bad asset size")
+            size = int(raw_size)
+            if not digest or size <= 0 or (limit is not None and size > limit):
+                raise ValueError("bad asset metadata")
+            return {"url": assets[fname], "sha256": digest, "size": size}
+
+        app = asset_file(files["app"], limit=APP_LIMIT) if ("app" in files and files["app"] is not None) else None
+        transport = None
+        raw_tr = files.get("transport")
+        if isinstance(raw_tr, dict):
+            try:
+                tr_entry = asset_file(raw_tr, limit=TRANSPORT_LIMIT)
+                exe_sha = _valid_sha256(raw_tr.get("exe_sha256"))
+                if exe_sha:
+                    tr_entry["exe_sha256"] = exe_sha
+                    transport = tr_entry
+            except (ValueError, KeyError, TypeError):
+                transport = None
+        full_url = release.get("html_url")
+        raw_full = files.get("full")
+        if isinstance(raw_full, dict):
+            full_name = raw_full.get("name")
+            if isinstance(full_name, str) and full_name in assets:
+                full_url = assets[full_name]
+        return {"version": name, "runtime": rt.strip(), "url": full_url, "app": app,
+                "transport": transport, "notes": notes(release.get("body"))}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, UnicodeDecodeError, HTTPException):
+        return fallback
 
 
 def _from_site(index, release):
@@ -105,8 +202,8 @@ def _from_site(index, release):
         name = str(entry["file"])
         if "/" in name or "\\" in name or name.startswith("."):
             raise ValueError("bad file name")
-        digest = str(entry["sha256"]).lower()
-        if len(digest) != 64 or not set(digest) <= SHA256:
+        digest = _valid_sha256(entry.get("sha256"))
+        if not digest:
             raise ValueError("bad sha256")
         return {"url": urljoin(index, name), "sha256": digest, "size": int(entry["size"])}
 
@@ -118,8 +215,8 @@ def _from_site(index, release):
     if isinstance(raw_tr, dict):
         try:
             tr_entry = file(raw_tr)
-            exe_sha = str(raw_tr.get("exe_sha256") or "").lower()
-            if len(exe_sha) == 64 and set(exe_sha) <= SHA256:
+            exe_sha = _valid_sha256(raw_tr.get("exe_sha256"))
+            if exe_sha:
                 tr_entry["exe_sha256"] = exe_sha
                 transport = tr_entry
         except (ValueError, KeyError, TypeError):
@@ -127,6 +224,12 @@ def _from_site(index, release):
     return {"version": str(release["version"]), "runtime": release.get("runtime") or None,
             "url": file(release["full"])["url"], "app": file(app) if app else None,
             "transport": transport, "notes": notes(release.get("notes"))}
+
+
+def runtime_unknown(release):
+    """Whether this packaged build has a known runtime, but the release check did not obtain
+    the newest release's runtime (e.g. site unreachable and fallback metadata unavailable)."""
+    return bool(getattr(sys, "frozen", False) and packaged().get("runtime") and not (release or {}).get("runtime"))
 
 
 def code_only(release, place=None):

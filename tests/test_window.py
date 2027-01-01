@@ -1164,6 +1164,72 @@ class AppTests(unittest.TestCase):
         self.assertTrue(app.relaunch)
         self.assertTrue(app.quit.wait(10))
 
+    def test_unverified_update_avoids_full_package_prompt_and_recovers(self):
+        app = self.app()
+        unverified_rel = {"version": "9.0.0", "runtime": None, "url": "https://github.com/nzery/stzb-warroom/releases/tag/v9.0.0",
+                          "app": None, "notes": "GitHub 原始说明"}
+        verified_rel = {"version": "9.0.0", "runtime": "r1", "url": "https://site.test/full.zip",
+                        "app": {"url": "https://site.test/app.zip", "sha256": "a" * 64, "size": 10}, "notes": "说明"}
+        diff_runtime_rel = {"version": "9.0.0", "runtime": "r2", "url": "https://site.test/full.zip",
+                            "app": {"url": "https://site.test/app.zip", "sha256": "a" * 64, "size": 10}, "notes": "说明"}
+        with unittest.mock.patch.object(appmod.updates, "packaged", lambda: {"runtime": "r1"}), \
+                unittest.mock.patch.object(sys, "frozen", True, create=True), \
+                unittest.mock.patch.object(appmod.updates, "installed", lambda _r: False):
+            # 1. Site unreachable + GitHub fallback missing release.json -> unverified (not available)
+            with unittest.mock.patch.object(appmod.updates, "latest", lambda _o: unverified_rel):
+                self.assertEqual(app.check_update(), {"latest": "9.0.0", "newer": True})
+            self.assertEqual(app.snapshot()["update"]["state"], "unverified")
+            self.assertFalse(app.snapshot()["update"]["code_only"])
+            self.assertFalse(app._auto_restart_update())
+            # 2. Outdated check still retries when state is unverified
+            checks = []
+            orig_check = app.check_update
+            app.check_update = lambda: checks.append(True)
+            app.outdated_checked = None
+            self.assertFalse(app._update_outdated())
+            self.assertEqual(checks, [True])
+            app.check_update = orig_check
+            # 3. Network recovers with same runtime -> transitions from unverified to downloading & spawns install
+            started = threading.Event()
+            def fake_download(rel):
+                started.set()
+            with unittest.mock.patch.object(appmod.updates, "latest", lambda _o: verified_rel), \
+                    unittest.mock.patch.object(app, "_download_update", fake_download):
+                app.check_update()
+            self.assertEqual(app.snapshot()["update"]["state"], "downloading")
+            self.assertTrue(started.wait(5))
+            # 4. Silent ready update must NOT be downgraded or un-silenced by a flaky unverified check (policy=None)
+            app.update = None
+            with unittest.mock.patch.object(appmod.updates, "latest", lambda _o: verified_rel), \
+                    unittest.mock.patch.object(appmod.updates, "installed", lambda _r: True), \
+                    unittest.mock.patch.object(app, "_fetch_update_notes", lambda _v: {"silent": True, "notes": ""}):
+                app.check_update()
+            self.assertEqual(app.update["state"], "ready")
+            self.assertTrue(app.update["silent"])
+            self.assertEqual(app.settings["update_notes"], {"version": "9.0.0", "notes": "", "silent": True, "shown": True})
+            with unittest.mock.patch.object(appmod.updates, "latest", lambda _o: unverified_rel), \
+                    unittest.mock.patch.object(app, "_fetch_update_notes", lambda _v: None):
+                app.check_update()
+            self.assertEqual(app.update["state"], "ready")
+            self.assertTrue(app.update["silent"])
+            self.assertEqual(app.update["notes"], "")
+            self.assertEqual(app.settings["update_notes"], {"version": "9.0.0", "notes": "", "silent": True, "shown": True})
+            # 5. Different runtime (r2 != r1) transitions unverified -> available, and flaky check keeps available
+            app.update = {"version": "9.0.0", "url": "u", "code_only": False, "state": "unverified",
+                          "error": None, "notes": "", "silent": False}
+            with unittest.mock.patch.object(appmod.updates, "latest", lambda _o: diff_runtime_rel):
+                app.check_update()
+            self.assertEqual(app.snapshot()["update"]["state"], "available")
+            with unittest.mock.patch.object(appmod.updates, "latest", lambda _o: unverified_rel):
+                app.check_update()
+            self.assertEqual(app.snapshot()["update"]["state"], "available")
+            # 6. If this version already failed to launch (load_failed), still prompt full package ("available")
+            app.update = None
+            app.load_failed = "9.0.0"
+            with unittest.mock.patch.object(appmod.updates, "latest", lambda _o: unverified_rel):
+                app.check_update()
+            self.assertEqual(app.snapshot()["update"]["state"], "available")
+
     def test_downloaded_update_auto_restarts_in_tray_and_counts_down_when_window_open(self):
         now = [1000.0]
         unittest.mock.patch.object(appmod.time, "monotonic", lambda: now[0]).start()
