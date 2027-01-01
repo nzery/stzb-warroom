@@ -3237,6 +3237,9 @@ class NativeWebView2ShellTests(unittest.TestCase):
             res = app.live_coach_renderer_start(0, layout="classic43", preview=True)
             self.assertTrue(res["ok"])
             self.assertEqual(res["view_url"], f"{lan_base}/view")
+            from stzb_warroom import privacy as privmod
+            self.assertEqual(privmod.page_content(res)["view_url"], f"{lan_base}/view")
+            self.assertEqual(privmod.page_content(app.snapshot())["settings"]["live_coach_renderer"], lan_base)
             self.assertEqual((res["width"], res["height"]), (1440, 1080))
             self.assertEqual(received[-1][0], "/api/start")
             self.assertEqual(received[-1][1]["layout"], "classic43")

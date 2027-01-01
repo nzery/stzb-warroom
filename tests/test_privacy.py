@@ -49,6 +49,14 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(privacy.page_content("STZB.NZERY.DEV"), "STZB.NZERY.DEV")
         chat_link = "https://stzb.nzery.dev/chat#k=wck_" + "a" * 43
         self.assertEqual(privacy.page_content({"ok": True, "link": chat_link}), {"ok": True, "link": chat_link})
+        # User-configured private LAN renderer URLs stay intact in local UI JSON,
+        # while logs/messages containing private IPs or public URLs remain redacted.
+        for lan_url in ("http://192.168.1.10:18080", "http://10.0.0.2:18080/view", "http://127.0.0.1:8080/view"):
+            self.assertEqual(privacy.page_content({"view_url": lan_url}), {"view_url": lan_url})
+            self.assertNotIn("18080", privacy.redact(lan_url))
+        for hidden_url in ("http://192.168.1.10:18080/other", "http://1.2.3.4:18080/view",
+                           "连不上 http://192.168.1.10:18080/view", "http://192.0.2.1:18080/view"):
+            self.assertIn("[hidden]", privacy.page_content(hidden_url))
 
     def test_business_message_or_status_only(self):
         for msg, expected in ((DETAIL, "服务暂时不可用，请稍后再试"), ("请稍后再试", "请稍后再试")):

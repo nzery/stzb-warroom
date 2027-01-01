@@ -7,6 +7,7 @@ import socket
 import ssl
 from http.client import HTTPException
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 
 # Logs can contain messages from older helpers, the OS, or a different machine.
 # Discard whole URLs (including credentials and query strings) before bare hosts.
@@ -90,8 +91,35 @@ def _service_host(match):
     return "[hidden]"
 
 
+_LAN_NETS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("127.0.0.0/8"),
+)
+
+
+def _is_lan_renderer_url(text):
+    """True only when `text` is an exact RFC1918/loopback HTTP renderer base or /view URL."""
+    if not text or any(c.isspace() for c in text):
+        return False
+    parsed = urlsplit(text)
+    if parsed.scheme != "http" or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        return False
+    if parsed.path not in ("", "/view"):
+        return False
+    try:
+        port = parsed.port
+        addr = ipaddress.ip_address(parsed.hostname or "")
+    except ValueError:
+        return False
+    return bool(port) and isinstance(addr, ipaddress.IPv4Address) and any(addr in net for net in _LAN_NETS)
+
+
 def _display_text(text):
     """Keep public website links in regular page content, including cached chat."""
+    if _is_lan_renderer_url(text):
+        return text
     original = _normalize(text)
     candidate = _credentials(original, include_hash=False)
     if "." not in candidate and candidate.count(":") < 2:
