@@ -1381,33 +1381,82 @@ async function checkLiveTool(browser) {
       await page.locator('#lc-renderer-btn').waitFor();
       await page.click('[data-lc-layout="landscape"]');
 
-      // Unchecking auto-preview prevents opening local view window on start/reload while keeping manual open available
-      await page.click('#lc-renderer-cfg');
-      await page.locator('#lc-renderer-modal:not([hidden])').waitFor();
-      await page.uncheck('#lc-renderer-autoview');
-      await page.click('#lc-renderer-submit');
-      const openedBeforeSilentStart = await page.evaluate(() => (window.__openedTools || []).length);
+      // Direct mode switch on live-coach page: stream mode must NOT open local view window on start or layout switch
+      await page.locator('#lc-renderer-mode-pick [data-lc-rmode="stream"]').waitFor();
+      await page.click('#lc-renderer-mode-pick [data-lc-rmode="stream"]');
+      const openedBeforeStreamStart = await page.evaluate(() => (window.__openedTools || []).length);
       await page.click('#lc-renderer-btn');
       await page.locator('#lc-renderer-stop').waitFor();
+      await page.locator('#lc-renderer-mode-live [data-lc-rmode="stream"].active').waitFor();
       assert.equal(lanStarts.length, 1);
       assert.equal(lanStarts[0].preview, undefined, 'Cold start must not send retired preview flag');
-      const openedAfterSilentStart = await page.evaluate(() => (window.__openedTools || []).length);
-      assert.equal(openedAfterSilentStart, openedBeforeSilentStart, 'Auto-preview unchecked must not open local view window');
-
-      // Re-enable auto-preview and verify normal start opens local view window again
-      await page.click('#lc-renderer-stop');
-      await page.locator('#lc-renderer-btn').waitFor();
-      await page.click('#lc-renderer-cfg');
-      await page.locator('#lc-renderer-modal:not([hidden])').waitFor();
-      await page.check('#lc-renderer-autoview');
-      await page.click('#lc-renderer-submit');
-      await page.click('#lc-renderer-btn');
-      await page.locator('#lc-renderer-stop').waitFor();
+      assert.equal(
+        await page.evaluate(() => (window.__openedTools || []).length),
+        openedBeforeStreamStart,
+        'Stream mode must not open local view window on start',
+      );
+      // Reloading in stream mode must still NOT open local view window
+      await page.click('#lc-more-btn');
+      await page.locator('#lc-more-menu:not([hidden]) #lc-renderer-restart').waitFor();
+      await page.click('#lc-renderer-restart');
+      await page.waitForFunction(() => {
+        const b = document.querySelector('#lc-renderer-stop');
+        return b && !b.disabled;
+      });
+      assert.equal(lanStarts.length, 2);
+      assert.equal(
+        await page.evaluate(() => (window.__openedTools || []).length),
+        openedBeforeStreamStart,
+        'Stream mode must not open local view window on reload',
+      );
+      // Layout switch (V hotkey) in stream mode must also NOT open local view window
+      await page.keyboard.press('v');
+      await page.waitForFunction(() => {
+        const b = document.querySelector('#lc-renderer-stop');
+        return b && !b.disabled && document.querySelector('#lc-live-bar, .lc-live-bar')?.textContent?.includes('1440×1080');
+      });
+      assert.equal(lanStarts.length, 3);
+      assert.equal(
+        await page.evaluate(() => (window.__openedTools || []).length),
+        openedBeforeStreamStart,
+        'Stream mode must not open local view window on layout switch',
+      );
+      // Switch layout back to landscape before testing window mode
+      await page.keyboard.press('v');
+      await page.waitForFunction(() => {
+        const b = document.querySelector('#lc-renderer-stop');
+        return b && !b.disabled && document.querySelector('.lc-live-bar')?.textContent?.includes('1080×1920');
+      });
+      await page.keyboard.press('v');
+      await page.waitForFunction(() => {
+        const b = document.querySelector('#lc-renderer-stop');
+        return b && !b.disabled && document.querySelector('.lc-live-bar')?.textContent?.includes('1920×1080');
+      });
+      const startsBeforeModeSwitch = lanStarts.length;
+      // Switching directly to window mode in live bar opens local view window without restarting renderer
+      await page.click('#lc-renderer-mode-live [data-lc-rmode="window"]');
+      await page.locator('#lc-renderer-mode-live [data-lc-rmode="window"].active').waitFor();
+      assert.equal(lanStarts.length, startsBeforeModeSwitch, 'Live mode switch must not restart GPU pipeline');
       const lastOpened = await page.evaluate(() => (window.__openedTools || []).at(-1));
       assert.equal(lastOpened.url, 'http://10.0.0.2:18080/view');
       assert.equal(lastOpened.key, 'lc:lan');
       assert.equal(lastOpened.physW, 1920);
       assert.equal(lastOpened.physH, 1080);
+
+      // Switching back to stream mode while live closes local view window without stopping renderer
+      await page.evaluate(() => window.__emitToolWindow({ open: true, fullscreen: false, key: 'lc:lan', layout: 'landscape', displays: 1 }));
+      const closesBeforeStreamToggle = await page.evaluate(() => (window.__toolControls || []).filter((x) => x === 'close').length);
+      await page.click('#lc-renderer-mode-live [data-lc-rmode="stream"]');
+      assert.equal(
+        await page.evaluate(() => (window.__toolControls || []).filter((x) => x === 'close').length),
+        closesBeforeStreamToggle + 1,
+        'Switching to stream mode while live must close open lc:lan preview window',
+      );
+      await page.evaluate(() => window.__emitToolWindow({ open: false, fullscreen: false, key: '', layout: 'landscape', displays: 1 }));
+
+      // Switch back to window mode for the remaining window/hotkey checks
+      await page.click('#lc-renderer-mode-live [data-lc-rmode="window"]');
+      await page.locator('#lc-renderer-mode-live [data-lc-rmode="window"].active').waitFor();
 
       // Minimal BGM track switcher renders when LAN renderer exposes BGM (zero volume sliders)
       await page.locator('.lc-bgm-bar .lc-bgm-name', { hasText: '舒缓钢琴' }).waitFor();

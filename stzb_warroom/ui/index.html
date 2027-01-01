@@ -375,11 +375,17 @@
 <div id="lc-renderer-modal" class="modal-mask" hidden>
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="lc-renderer-title">
     <h3 id="lc-renderer-title">外置局域网渲染设置</h3>
-    <p class="modal-hint">配置同一局域网内的独立渲染主机后，可一键启动远程画布渲染、免输配对码，并自动以目标分辨率打开无边框窗口。</p>
+    <p class="modal-hint">配置同一局域网内的独立渲染主机后，可一键启动远程画布渲染、免输配对码，并按需选择「本地窗口」或「流模式」。</p>
     <form id="lc-renderer-form">
       <input id="lc-renderer-input" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="例如 http://192.168.x.x:8080（留空关闭）">
-      <label class="check lc-renderer-check"><input type="checkbox" id="lc-renderer-autoview" checked><span>启动或重载远程渲染时自动打开本机预览播放窗</span></label>
-      <p class="modal-hint">仅支持局域网私有 IPv4 地址；采集卡直连或无需本机预览时可取消上方勾选，后续仍可从顶栏「更多 → 打开播放窗」随时手动打开。</p>
+      <div class="lc-renderer-mode-row">
+        <span>远程渲染模式</span>
+        <div class="lc-seg" id="lc-renderer-modal-mode" role="group" aria-label="远程渲染模式">
+          <button type="button" data-lc-modal-rmode="window">本地窗口</button>
+          <button type="button" data-lc-modal-rmode="stream">流模式</button>
+        </div>
+      </div>
+      <p class="modal-hint">仅支持局域网私有 IPv4 地址。「本地窗口」自动打开本机预览播放窗；「流模式」仅启动远程渲染，不打开本机预览窗（随时可在直播配将页一键切换）。</p>
       <p id="lc-renderer-err" class="modal-err" hidden></p>
       <div class="modal-actions lc-note-actions">
         <button class="btn ghost small" type="button" id="lc-renderer-clear">清除配置</button>

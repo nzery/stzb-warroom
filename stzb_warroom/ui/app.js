@@ -4218,6 +4218,30 @@ function lcRendererUrl(d = S.data) {
   return raw;
 }
 
+function lcRendererMode() {
+  const raw = store.get('coachRendererMode', '');
+  if (raw === 'stream' || raw === 'window') return raw;
+  if (store.get('coachRendererAutoView', null) === false) return 'stream';
+  return 'window';
+}
+
+function lcSetRendererMode(mode) {
+  const norm = mode === 'stream' ? 'stream' : 'window';
+  store.set('coachRendererMode', norm);
+  store.set('coachRendererAutoView', norm === 'window');
+  return norm;
+}
+
+function lcSyncRendererModalMode(mode) {
+  const norm = mode === 'stream' ? 'stream' : 'window';
+  const wrap = $('lc-renderer-modal-mode');
+  if (!wrap) return;
+  wrap.dataset.mode = norm;
+  wrap.querySelectorAll('[data-lc-modal-rmode]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.lcModalRmode === norm);
+  });
+}
+
 function lcCloseRendererModal() {
   const modal = $('lc-renderer-modal');
   if (modal) modal.hidden = true;
@@ -4228,13 +4252,12 @@ function lcCloseRendererModal() {
 function lcOpenRendererModal() {
   const modal = $('lc-renderer-modal');
   const inp = $('lc-renderer-input');
-  const chk = $('lc-renderer-autoview');
   const clr = $('lc-renderer-clear');
   const err = $('lc-renderer-err');
   if (!modal || !inp) return;
   const cur = lcRendererUrl(S.data);
   inp.value = cur;
-  if (chk) chk.checked = store.get('coachRendererAutoView', true) !== false;
+  lcSyncRendererModalMode(lcRendererMode());
   if (clr) clr.disabled = !cur;
   if (err) { err.hidden = true; err.textContent = ''; }
   modal.hidden = false;
@@ -4244,13 +4267,13 @@ function lcOpenRendererModal() {
 
 async function lcSaveRendererUrl(raw) {
   const err = $('lc-renderer-err');
-  const chk = $('lc-renderer-autoview');
+  const modeWrap = $('lc-renderer-modal-mode');
   if (err) { err.hidden = true; err.textContent = ''; }
   try {
     const res = await act('live_coach_renderer_set', { url: String(raw || '').trim() }, { quiet: true });
     if (S.data && S.data.settings) S.data.settings.live_coach_renderer = (res && res.url) || '';
-    if (chk && String(raw || '').trim()) {
-      store.set('coachRendererAutoView', Boolean(chk.checked));
+    if (modeWrap && String(raw || '').trim()) {
+      lcSetRendererMode(modeWrap.dataset.mode || lcRendererMode());
     }
     lcCloseRendererModal();
     S.liveCoach.key = '';
@@ -4261,6 +4284,12 @@ async function lcSaveRendererUrl(raw) {
     else toast(e?.message || '保存失败', true);
   }
 }
+
+$('lc-renderer-modal-mode')?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-lc-modal-rmode]');
+  if (!btn) return;
+  lcSyncRendererModalMode(btn.dataset.lcModalRmode);
+});
 
 $('lc-renderer-cancel')?.addEventListener('click', lcCloseRendererModal);
 $('lc-renderer-modal')?.addEventListener('click', (e) => {
@@ -4362,18 +4391,17 @@ async function lcStartRemoteRenderer(index, layoutOverride = null, { keepExistin
       st.remoteRenderer = true;
       st.remoteOnline = false;
     }
-    const autoView = store.get('coachRendererAutoView', true) !== false;
-    const lanWinAlreadyOpen = Boolean(st.winOpen && st.winKey === 'lc:lan');
-    if (st.rendererViewUrl && (autoView || lanWinAlreadyOpen) && window.warroomWindow?.openTool) {
+    const mode = lcRendererMode();
+    if (mode === 'window' && st.rendererViewUrl && window.warroomWindow?.openTool) {
       lcOpenRendererViewWindow(st, `${res?.title || '工作台'} · 远程画布`);
-    } else if (st.winOpen && (!st.rendererViewUrl || !lanWinAlreadyOpen)) {
+    } else if (st.winOpen) {
       window.warroomWindow?.toolControl?.('close');
     }
     const sizeText = st.rendererSize ? `${st.rendererSize.w}×${st.rendererSize.h}` : coachLayoutLabel(effLayout);
     toast(st.rendererViewUrl
-      ? (autoView
-        ? `远程渲染已启动（${sizeText}），已自动连接画布`
-        : `远程渲染已启动（${sizeText}），未打开本机预览窗`)
+      ? (mode === 'window'
+        ? `远程渲染已启动（${sizeText}，本地窗口），已自动连接画布`
+        : `远程渲染已启动（${sizeText}，流模式），未打开本机预览窗`)
       : `远程渲染已启动（${sizeText}），无播放窗模式`);
     lcFetchBgm('status');
   } catch { /* act shows toast */ } finally {
@@ -5615,10 +5643,11 @@ function renderLiveCoach(d = S.data) {
   const canvasActive = Boolean(st.remoteOnly || localCanvasActive);
 
   const rendererUrl = lcRendererUrl(d);
+  const rendererMode = lcRendererMode();
   const remoteKeyObj = st.remote ? { ...st.remote, autoRemainSec: 0 } : null;
   const key = JSON.stringify([
     list.map((x) => `${x.index}:${x.label}`),
-    picked.index, st.loading, st.error, st.saving, st.opening, st.rendererBusy, rendererUrl,
+    picked.index, st.loading, st.error, st.saving, st.opening, st.rendererBusy, rendererUrl, rendererMode,
     st.winOpen, st.winFull, st.winKey, st.remoteOnly, st.remoteRenderer, st.rendererViewUrl, st.rendererSize, st.remoteOnline, st.layout, st.displays, st.queueTab, st.showPendingFriends,
     st.onlyNoNote, st.friendFilter, st.waitFilter, st.historyFilter, st.moreOpen, st.bgmBusy, st.bgm,
     info ? [info.official, info.name, info.friend_name, info.live_window, info.phase, info.in_window, info.can_edit, info.cooldown_remaining, info.slots, info.dock] : null,
@@ -5696,7 +5725,7 @@ function renderLiveCoach(d = S.data) {
     : `
       <button type="button" class="btn ghost" id="lc-refresh-btn"${st.loading ? ' disabled' : ''}><i>${icon('refresh')}</i>刷新</button>
       <button type="button" class="btn ghost" id="lc-mobile-btn"${st.rendererBusy || st.opening ? ' disabled' : ''} title="不在本机开画布，直接用手机纯屏推流并由本机远程遥控"><i>${icon('phone')}</i>手机纯屏开播</button>
-      ${rendererUrl ? `<button type="button" class="btn primary" id="lc-renderer-btn"${st.rendererBusy || st.opening ? ' disabled' : ''} title="一键启动局域网外置渲染并自动登录（免配对码），按目标像素打开无边框窗口">${st.rendererBusy ? '<span class="spin"></span>正在启动远程…' : `<i>${icon('play')}</i>远程渲染开播`}</button>` : ''}
+      ${rendererUrl ? `<button type="button" class="btn primary" id="lc-renderer-btn"${st.rendererBusy || st.opening ? ' disabled' : ''} title="${rendererMode === 'stream' ? '一键启动局域网外置渲染（流模式，不打开本机预览播放窗）' : '一键启动局域网外置渲染并自动打开本机预览播放窗'}">${st.rendererBusy ? '<span class="spin"></span>正在启动远程…' : `<i>${icon('play')}</i>远程渲染开播`}</button>` : ''}
       <button type="button" class="btn ${rendererUrl ? 'ghost' : 'primary'}" id="lc-open-btn"${st.opening || st.rendererBusy ? ' disabled' : ''}>${st.opening ? '<span class="spin"></span>正在打开…' : `<i>${icon('play')}</i>${st.winOpen ? '切换到此账号画布' : '打开直播画布'}`}</button>
     `;
 
@@ -5771,6 +5800,12 @@ function renderLiveCoach(d = S.data) {
           ${list.length > 1 ? acctControl : ''}
         </div>
         <div class="lc-live-ops">
+          ${st.remoteRenderer ? `
+            <div class="lc-seg lc-seg-compact" id="lc-renderer-mode-live" role="group" aria-label="远程渲染模式">
+              <button type="button" class="${rendererMode === 'window' ? 'active' : ''}" data-lc-rmode="window" title="本地窗口模式：打开本机预览播放窗">本地窗口</button>
+              <button type="button" class="${rendererMode === 'stream' ? 'active' : ''}" data-lc-rmode="stream" title="流模式：不打开本机预览播放窗">流模式</button>
+            </div>
+          ` : ''}
           <div class="lc-more-wrap">
             <button type="button" class="btn ghost${st.moreOpen ? ' is-on' : ''}" id="lc-more-btn" aria-expanded="${st.moreOpen ? 'true' : 'false'}">更多 ▾</button>
             <div class="lc-more-menu" id="lc-more-menu"${st.moreOpen ? '' : ' hidden'}>
@@ -5812,6 +5847,12 @@ function renderLiveCoach(d = S.data) {
           </div>
           <button type="button" class="btn ghost small" data-lc-dock-open="1">4:3 底栏</button>
           <button type="button" class="btn ghost small${rendererUrl ? ' is-on' : ''}" id="lc-renderer-cfg">${rendererUrl ? '外置渲染 · 已配' : '外置渲染'}</button>
+          ${rendererUrl ? `
+            <div class="lc-seg" id="lc-renderer-mode-pick" role="group" aria-label="远程渲染模式">
+              <button type="button" class="${rendererMode === 'window' ? 'active' : ''}" data-lc-rmode="window" title="远程渲染启动或重载时自动打开本机预览播放窗">本地窗口</button>
+              <button type="button" class="${rendererMode === 'stream' ? 'active' : ''}" data-lc-rmode="stream" title="流模式：仅启动远程渲染，不打开本机预览播放窗">流模式</button>
+            </div>
+          ` : ''}
         </div>
       </div>
     `;
@@ -6084,6 +6125,29 @@ if (!MINI) {
       blurLcSearch();
       bgmBtn.blur();
       lcFetchBgm(bgmBtn.dataset.lcBgm || 'status');
+      return;
+    }
+    const rmodeBtn = ev.target.closest('[data-lc-rmode]');
+    if (rmodeBtn && !rmodeBtn.disabled) {
+      blurLcSearch();
+      rmodeBtn.blur();
+      const prevMode = lcRendererMode();
+      const nextMode = lcSetRendererMode(rmodeBtn.dataset.lcRmode);
+      if (nextMode !== prevMode) {
+        if (st.remoteRenderer) {
+          if (nextMode === 'stream') {
+            if (st.winOpen && st.winKey === 'lc:lan') window.warroomWindow?.toolControl?.('close');
+            toast('已切到流模式，不再自动打开本机预览窗');
+          } else {
+            if (st.rendererViewUrl && !(st.winOpen && st.winKey === 'lc:lan')) {
+              lcOpenRendererViewWindow(st);
+            }
+            toast('已切到本地窗口模式');
+          }
+        }
+        st.key = '';
+        renderLiveCoach(S.data);
+      }
       return;
     }
     const rendererViewBtn = ev.target.closest('#lc-renderer-view');

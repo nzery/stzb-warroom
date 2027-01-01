@@ -1369,8 +1369,9 @@ body:not(.mini) #notice-list .notice .body.view .vtable { margin: 3px 0 0; borde
 .lc-pair-url-row code { flex: 1; min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .lc-pair-steps { margin: 0 0 14px; padding-left: 18px; font-size: 12.5px; line-height: 1.65; color: var(--muted); }
 .lc-pair-steps li + li { margin-top: 4px; }
-.lc-renderer-check { display: flex; align-items: center; gap: 8px; margin: 10px 0 8px; font-size: 13px; color: var(--text); cursor: pointer; }
-.lc-renderer-check input { width: auto; margin: 0; }
+.lc-renderer-mode-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 10px 0 8px; font-size: 13px; color: var(--text); }
+.lc-seg-compact { height: 28px; padding: 2px; }
+.lc-seg-compact button { height: 22px; padding: 0 8px; font-size: 11.5px; }
 
 .lc-dock-strip {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
