@@ -219,7 +219,7 @@ function lcNormalizeDock(raw) {
 }
 
 function lcCurrentDock(st) {
-  const raw = (st && st.remoteOnly && st.serverCards && st.serverCards.dock)
+  const raw = (st && (st.remoteOnly || st.localDelegated) && st.serverCards && st.serverCards.dock)
     || (st && st.remote && st.remote.dock)
     || (st && st.data && st.data.dock)
     || null;
@@ -253,6 +253,7 @@ const S = {
     dockSaving: false, dockTheme: 'gold', dockDraftPresets: null,
     start: '18:00', dur: 180, key: '',
     winOpen: false, winFull: false, winKey: '', displays: 1, remote: null,
+    localDelegated: false, localStandby: false,
     remoteOnly: false, remoteRenderer: false, rendererBusy: false, rendererViewUrl: '', rendererSize: null,
     remoteOnline: false, remoteAge: null, remotePollTimer: null,
     remotePollInFlight: false, remoteLastToastSeq: 0, remoteGen: 0,
@@ -3481,7 +3482,8 @@ function show(page, opts = {}) {
     lcClosePairModal();
     lcCloseDockModal();
     lcCloseRendererModal();
-    lcStopRemotePoll();
+    // Keep server sync alive while the local delegated canvas window stays open on another screen.
+    if (S.liveCoach.remoteOnly) lcStopRemotePoll();
   }
   S.page = page;
   // The steps and keyed QR codes are read again when opening the phone page so server-side failover
@@ -3514,7 +3516,9 @@ function show(page, opts = {}) {
   if (page === 'live_coach') {
     const picked = liveCoachChoice();
     if (picked) loadLiveCoach(picked.index, { force: true });
-    if (S.liveCoach.remoteOnly) lcStartRemotePoll();
+    if (S.liveCoach.remoteOnly || (S.liveCoach.winOpen && S.liveCoach.localDelegated && !S.liveCoach.remoteEventAbort && !S.liveCoach.remoteSleepResolve)) {
+      lcStartRemotePoll();
+    }
   }
 }
 
@@ -4140,15 +4144,172 @@ function lcApplyServerCards(st, cards) {
   st.remote = lcBuildMergedRemote(st);
 }
 
+function lcLocalCanvasMatchesAccount(st) {
+  if (!st || st.remoteOnly || !st.winOpen) return false;
+  if (!Number.isInteger(st.index) || st.loadedIndex !== st.index) return false;
+  const expectKey = lcExpectedKey(st.data);
+  if (!expectKey || !st.winKey) return false;
+  return st.winKey === expectKey;
+}
+
+function lcIsLocalDelegated(st) {
+  return Boolean(st && st.localDelegated && lcLocalCanvasMatchesAccount(st));
+}
+
+function lcExitLocalDelegated({ closeWin = false } = {}) {
+  const st = S.liveCoach;
+  const shouldClose = closeWin && st.winOpen && !st.remoteOnly;
+  st.remoteGen += 1;
+  lcStopRemotePoll();
+  st.localDelegated = false;
+  st.localStandby = false;
+  st.remote = null;
+  st.playback = null;
+  st.serverCards = null;
+  st.serverHistory = [];
+  st.serverHistoryCount = 0;
+  st.serverHistoryLoadedRev = -1;
+  st.remoteRev = -1;
+  st.remoteStateSeq = -1;
+  if (shouldClose) {
+    st.winOpen = false;
+    st.winKey = '';
+    window.warroomWindow?.toolControl?.('close');
+  }
+}
+
+function lcShouldPollServer(st) {
+  if (!st || !Number.isInteger(st.index)) return false;
+  if (st.remoteOnly) return S.page === 'live_coach';
+  return lcIsLocalDelegated(st);
+}
+
+function lcPushCardsToLocalCanvas(st, cards) {
+  if (!lcIsLocalDelegated(st) || !cards || typeof cards !== 'object' || !window.warroomWindow?.toolCmd) return;
+  window.warroomWindow.toolCmd({ type: 'sync_cards', cards });
+}
+
+function lcExtractCardsPayload(res) {
+  if (res && res.cards && typeof res.cards === 'object' && !Array.isArray(res.cards)) return res.cards;
+  if (res && Array.isArray(res.waiting_queue)) return res;
+  return null;
+}
+
+async function lcHandleLocalCanvasRpc(rpc) {
+  const st = S.liveCoach;
+  const id = Number(rpc && rpc.id);
+  if (!Number.isInteger(id)) return;
+  const sendRes = (payload) => {
+    if (window.warroomWindow?.toolCmd) {
+      window.warroomWindow.toolCmd({ type: 'rpc_res', id, ...payload });
+    }
+  };
+  if (!lcLocalCanvasMatchesAccount(st)) {
+    sendRes({ ok: false, status: 404, unauthorized: true, error: '当前画布已切换账号，请重新打开' });
+    return;
+  }
+  const reqIdx = st.index;
+  const reqKey = st.winKey;
+  const method = String(rpc.method || 'GET').toUpperCase();
+  const rawPath = String(rpc.path || '');
+  const [pathOnly, rawQuery = ''] = rawPath.split('?');
+  const stillSame = () => lcLocalCanvasMatchesAccount(st) && st.index === reqIdx && st.winKey === reqKey;
+  try {
+    if (method === 'GET' && pathOnly === '/api/coach/cards') {
+      const sp = new URLSearchParams(rawQuery);
+      const wantHist = sp.get('history') !== '0';
+      if (!wantHist && st.serverCards && st.remoteRev >= 0) {
+        sendRes({ ok: true, status: 200, data: st.serverCards });
+        return;
+      }
+      const res = await act('live_coach_remote_poll', {
+        index: reqIdx, rev: -1, wait: 0, history: wantHist ? 1 : 0,
+      }, { quiet: true });
+      if (!stillSame()) return;
+      if (res && res.standby) {
+        st.localStandby = true;
+        sendRes({
+          ok: false,
+          status: 403,
+          data: {
+            outside_window: true,
+            live_window: st.data?.live_window || res?.cards?.display?.live_window || '',
+            grace_minutes: st.data?.grace_minutes || 15,
+            display: (res.cards && res.cards.display) || null,
+          },
+          error: '当前不在直播时段',
+        });
+        return;
+      }
+      const cards = lcExtractCardsPayload(res);
+      if (cards) {
+        lcApplyServerCards(st, cards);
+        st.key = '';
+        if (S.page === 'live_coach') renderLiveCoach(S.data);
+      }
+      sendRes({ ok: true, status: 200, data: cards || st.serverCards || {} });
+      return;
+    }
+    if (method === 'GET' && pathOnly === '/api/coach/recommend') {
+      const sp = new URLSearchParams(rawQuery);
+      const payload = { index: reqIdx };
+      const card = sp.get('card');
+      if (card) payload.card = card;
+      const top = Number(sp.get('top'));
+      if ([3, 4, 5].includes(top)) payload.top = top;
+      if (sp.has('wander')) payload.wander = sp.get('wander') === '1';
+      const view = sp.get('view');
+      if (view === 'roster' || view === 'gap') payload.view = view;
+      const must = Number(sp.get('must'));
+      if (Number.isInteger(must) && must > 0) payload.must = must;
+      const tryTarget = sp.get('try');
+      if (tryTarget) payload.try_target = tryTarget;
+      const res = await act('live_coach_recommend', payload, { quiet: true });
+      if (!stillSame()) return;
+      if (res && res.outside_window) {
+        st.localStandby = true;
+        sendRes({ ok: false, status: 403, data: res, error: String(res.error || '当前不在直播时段') });
+        return;
+      }
+      st.localStandby = false;
+      sendRes({ ok: true, status: 200, data: res || {} });
+      return;
+    }
+    if (method === 'POST' && (pathOnly === '/api/coach/queue' || pathOnly === '/api/coach/delete')) {
+      const qBody = pathOnly === '/api/coach/delete'
+        ? { action: 'delete_card', id: String(rpc.body?.id || ''), include_history: st.queueTab === 'history' }
+        : (rpc.body && typeof rpc.body === 'object' ? { ...rpc.body } : {});
+      if (st.queueTab === 'history' && qBody.include_history === undefined) qBody.include_history = true;
+      const res = await act('live_coach_queue', { index: reqIdx, body: qBody }, { quiet: true });
+      if (!stillSame()) return;
+      const cards = lcExtractCardsPayload(res);
+      if (cards) {
+        if (cards.history_omitted) st.serverHistoryLoadedRev = -1;
+        lcApplyServerCards(st, cards);
+        st.key = '';
+        if (S.page === 'live_coach') renderLiveCoach(S.data);
+      }
+      sendRes({ ok: true, status: 200, data: cards || res || {} });
+      return;
+    }
+    sendRes({ ok: false, status: 400, error: '不支持的画布请求' });
+  } catch (err) {
+    if (!stillSame()) return;
+    const msg = String(err?.message || '操作未完成，请稍后再试');
+    const unauth = msg.includes('未开通') || msg.includes('不存在');
+    sendRes({ ok: false, status: unauth ? 404 : 500, unauthorized: unauth, error: msg });
+  }
+}
+
 async function lcEnsureHistoryLoaded() {
   const st = S.liveCoach;
-  if (!st.remoteOnly || !Number.isInteger(st.index)) return;
+  if ((!st.remoteOnly && !lcIsLocalDelegated(st)) || !Number.isInteger(st.index)) return;
   if (st.serverHistoryLoadedRev === st.remoteRev && st.remoteRev >= 0) return;
   const reqIdx = st.index;
   const gen = st.remoteGen;
   try {
     const res = await act('live_coach_remote_poll', { index: reqIdx, rev: -1, wait: 0, history: 1 }, { quiet: true });
-    if (gen !== st.remoteGen || !st.remoteOnly || st.index !== reqIdx || !res) return;
+    if (gen !== st.remoteGen || (!st.remoteOnly && !lcIsLocalDelegated(st)) || st.index !== reqIdx || !res) return;
     if (res.cards) {
       lcApplyServerCards(st, res.cards);
       st.key = '';
@@ -4160,10 +4321,11 @@ async function lcEnsureHistoryLoaded() {
 async function lcRunRemoteEventLoop(gen) {
   const st = S.liveCoach;
   let backoffMs = 1000;
-  while (st.remoteOnly && S.page === 'live_coach' && gen === st.remoteGen && Number.isInteger(st.index)) {
+  while (lcShouldPollServer(st) && gen === st.remoteGen && Number.isInteger(st.index)) {
     const reqIdx = st.index;
+    const isLocal = lcIsLocalDelegated(st);
     const t0 = Date.now();
-    const isFirst = st.remoteRev < 0 && st.remoteStateSeq < 0;
+    const isFirst = isLocal ? (st.remoteRev < 0) : (st.remoteRev < 0 && st.remoteStateSeq < 0);
     const wantWait = isFirst ? 0 : 25;
     const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
     st.remoteEventAbort = ctrl;
@@ -4171,33 +4333,26 @@ async function lcRunRemoteEventLoop(gen) {
       const payload = {
         index: reqIdx,
         rev: st.remoteRev,
-        state_seq: st.remoteStateSeq,
         wait: wantWait,
         history: 0,
       };
-      if (!isFirst) payload.online = st.remoteOnline ? 1 : 0;
+      if (!isLocal) {
+        payload.state_seq = st.remoteStateSeq;
+        if (!isFirst) payload.online = st.remoteOnline ? 1 : 0;
+      }
       const res = await act(
         'live_coach_remote_poll',
         payload,
         { quiet: true, signal: ctrl ? ctrl.signal : undefined },
       );
       if (st.remoteEventAbort === ctrl) st.remoteEventAbort = null;
-      if (gen !== st.remoteGen || !st.remoteOnly || S.page !== 'live_coach' || st.index !== reqIdx) break;
+      if (gen !== st.remoteGen || !lcShouldPollServer(st) || st.index !== reqIdx) break;
       if (!res || typeof res !== 'object') {
         await lcSleepInterruptible(st, 1000);
         continue;
       }
       backoffMs = 1000;
       let changed = false;
-      const prevOnline = st.remoteOnline;
-      const nextOnline = Boolean(res.online);
-      if (nextOnline !== prevOnline) changed = true;
-      st.remoteOnline = nextOnline;
-      st.remoteAge = typeof res.age_sec === 'number' ? res.age_sec : null;
-      if (typeof res.state_seq === 'number' && res.state_seq !== st.remoteStateSeq) {
-        st.remoteStateSeq = res.state_seq;
-        changed = true;
-      }
       const prevRev = st.remoteRev;
       if (typeof res.rev === 'number' && res.rev !== prevRev) {
         changed = true;
@@ -4205,32 +4360,57 @@ async function lcRunRemoteEventLoop(gen) {
       if (res.cards && typeof res.cards === 'object') {
         if (typeof res.cards.rev === 'number' && res.cards.rev !== prevRev) changed = true;
         lcApplyServerCards(st, res.cards);
+        if (isLocal && changed) lcPushCardsToLocalCanvas(st, res.cards);
       }
-      const pb = (res.playback && typeof res.playback === 'object')
-        ? res.playback
-        : (res.snapshot && typeof res.snapshot === 'object' ? res.snapshot : null);
-      if (pb) {
-        st.playback = pb;
-        if (!st.remoteRenderer && (pb.layout === 'portrait' || pb.layout === 'classic43' || pb.layout === 'landscape')) {
-          st.layout = pb.layout;
-          store.set('coachLayout', pb.layout);
+      if (isLocal) {
+        const nextStandby = Boolean(res.standby);
+        if (nextStandby !== st.localStandby) {
+          st.localStandby = nextStandby;
+          window.warroomWindow?.toolCmd?.({
+            type: 'sync_standby',
+            standby: nextStandby,
+            live_window: st.data?.live_window || res?.cards?.display?.live_window || '',
+            grace_minutes: st.data?.grace_minutes || 15,
+          });
         }
-        const tSeq = Number(pb.lastToastSeq) || 0;
-        const tTxt = String(pb.lastToastText || '').trim();
-        if (tSeq > st.remoteLastToastSeq) {
-          if (st.remoteLastToastSeq > 0 && tTxt) toast(tTxt);
-          st.remoteLastToastSeq = tSeq;
+        st.remote = lcBuildMergedRemote(st);
+        if (S.page === 'live_coach') renderLiveCoach(S.data);
+      } else {
+        const prevOnline = st.remoteOnline;
+        const nextOnline = Boolean(res.online);
+        if (nextOnline !== prevOnline) changed = true;
+        st.remoteOnline = nextOnline;
+        st.remoteAge = typeof res.age_sec === 'number' ? res.age_sec : null;
+        if (typeof res.state_seq === 'number' && res.state_seq !== st.remoteStateSeq) {
+          st.remoteStateSeq = res.state_seq;
+          changed = true;
         }
-      } else if (!st.remoteOnline) {
-        st.playback = null;
+        const pb = (res.playback && typeof res.playback === 'object')
+          ? res.playback
+          : (res.snapshot && typeof res.snapshot === 'object' ? res.snapshot : null);
+        if (pb) {
+          st.playback = pb;
+          if (!st.remoteRenderer && (pb.layout === 'portrait' || pb.layout === 'classic43' || pb.layout === 'landscape')) {
+            st.layout = pb.layout;
+            store.set('coachLayout', pb.layout);
+          }
+          const tSeq = Number(pb.lastToastSeq) || 0;
+          const tTxt = String(pb.lastToastText || '').trim();
+          if (tSeq > st.remoteLastToastSeq) {
+            if (st.remoteLastToastSeq > 0 && tTxt) toast(tTxt);
+            st.remoteLastToastSeq = tSeq;
+          }
+        } else if (!st.remoteOnline) {
+          st.playback = null;
+        }
+        st.remote = lcBuildMergedRemote(st);
+        if (!prevOnline && st.remoteOnline) {
+          toast(st.remoteRenderer ? '远程渲染画布已连接，可在本页直接遥控' : '手机纯屏画布已连接，可在本页直接遥控');
+          lcClosePairModal();
+        }
+        lcUpdatePairModalDom();
+        if (S.page === 'live_coach') renderLiveCoach(S.data);
       }
-      st.remote = lcBuildMergedRemote(st);
-      if (!prevOnline && st.remoteOnline) {
-        toast(st.remoteRenderer ? '远程渲染画布已连接，可在本页直接遥控' : '手机纯屏画布已连接，可在本页直接遥控');
-        lcClosePairModal();
-      }
-      lcUpdatePairModalDom();
-      if (S.page === 'live_coach') renderLiveCoach(S.data);
       if (st.queueTab === 'history' && st.serverHistoryLoadedRev !== st.remoteRev && st.remoteRev >= 0) {
         lcEnsureHistoryLoaded();
       }
@@ -4247,9 +4427,11 @@ async function lcRunRemoteEventLoop(gen) {
       if (st.remoteEventAbort === ctrl) st.remoteEventAbort = null;
       if (err?.name === 'AbortError' || gen !== st.remoteGen) break;
       const msg = String(err?.message || '');
-      if (gen === st.remoteGen && st.remoteOnly && (msg.includes('未开通') || msg.includes('无权限') || msg.includes('不存在'))) {
-        lcExitRemoteOnly();
-        toast(msg || '当前账号暂无法使用手机遥控');
+      if (gen === st.remoteGen && (msg.includes('未开通') || msg.includes('无权限') || msg.includes('不存在'))) {
+        if (st.remoteOnly) {
+          lcExitRemoteOnly();
+          toast(msg || '当前账号暂无法使用手机遥控');
+        }
         break;
       }
       await lcSleepInterruptible(st, backoffMs);
@@ -4261,7 +4443,7 @@ async function lcRunRemoteEventLoop(gen) {
 function lcStartRemotePoll() {
   lcStopRemotePoll();
   const st = S.liveCoach;
-  if (!st.remoteOnly || S.page !== 'live_coach') return;
+  if (!lcShouldPollServer(st)) return;
   const gen = st.remoteGen;
   lcRunRemoteEventLoop(gen);
 }
@@ -4583,20 +4765,23 @@ function lcSendCmd(cmd) {
     lcStartRemoteRenderer(st.index, next, { keepExisting: true });
     return;
   }
-  if (st.remoteOnly) {
+  const useUnifiedQueue = st.remoteOnly || lcIsLocalDelegated(st);
+  if (useUnifiedQueue) {
     if (!Number.isInteger(st.index)) return;
     const qBody = lcDirectQueuePayload(cmd, st);
     if (qBody) {
-      // Queue mutations go directly to the server queue endpoint (works even if canvas is offline).
+      // Unified control plane: queue mutations ALWAYS go directly to api.nzery.dev/v1/client/live-coach/queue
+      // across local WebView2, Ubuntu stream mode, and mobile mode.
       act('live_coach_queue', { index: st.index, body: qBody })
         .then((res) => {
-          // NOTE: server card payloads may contain a legacy `cards` Array; never treat an Array as the envelope!
-          const cards = res && res.cards && typeof res.cards === 'object' && !Array.isArray(res.cards)
-            ? res.cards
-            : (res && Array.isArray(res.waiting_queue) ? res : null);
+          const cards = lcExtractCardsPayload(res);
           if (cards) {
+            const prevRev = st.remoteRev;
             if (cards.history_omitted) st.serverHistoryLoadedRev = -1;
             lcApplyServerCards(st, cards);
+            if (!(typeof cards.rev === 'number' && prevRev >= 0 && cards.rev <= prevRev)) {
+              lcPushCardsToLocalCanvas(st, cards);
+            }
             st.key = '';
             if (S.page === 'live_coach') renderLiveCoach(S.data);
             if (st.queueTab === 'history' && st.serverHistoryLoadedRev !== st.remoteRev) {
@@ -4607,8 +4792,10 @@ function lcSendCmd(cmd) {
         .catch(() => {});
       return;
     }
-    act('live_coach_remote_cmd', { index: st.index, cmd }, { quiet: true }).catch(() => {});
-    return;
+    if (st.remoteOnly) {
+      act('live_coach_remote_cmd', { index: st.index, cmd }, { quiet: true }).catch(() => {});
+      return;
+    }
   }
   if (!window.warroomWindow?.toolCmd) return;
   window.warroomWindow.toolCmd(cmd);
@@ -4877,14 +5064,21 @@ async function lcSaveDock(dockPayload, { toastMsg = '已更新 4:3 底部看板'
       : (res && Array.isArray(res.waiting_queue) ? res : null);
     const savedDock = lcNormalizeDock((cards && cards.dock) || dockPayload);
     if (st.data) st.data.dock = savedDock;
-    if (st.remoteOnly && cards) {
+    const prevDockRev = st.remoteRev;
+    if ((st.remoteOnly || st.localDelegated) && cards) {
       if (cards.history_omitted) st.serverHistoryLoadedRev = -1;
       lcApplyServerCards(st, cards);
     } else if (st.remote) {
       st.remote = { ...st.remote, dock: savedDock };
     }
     if (st.winOpen && !st.remoteOnly && window.warroomWindow?.toolCmd) {
-      window.warroomWindow.toolCmd({ type: 'sync_dock', dock: savedDock });
+      if (st.localDelegated && cards) {
+        if (!(typeof cards.rev === 'number' && prevDockRev >= 0 && cards.rev <= prevDockRev)) {
+          lcPushCardsToLocalCanvas(st, cards);
+        }
+      } else {
+        window.warroomWindow.toolCmd({ type: 'sync_dock', dock: savedDock });
+      }
     }
     if (closeModal) lcCloseDockModal();
     st.key = '';
@@ -5020,20 +5214,42 @@ if (!MINI && window.warroomWindow) {
     st.winKey = String(status.key || '');
     if (Number.isInteger(status.displays) && status.displays > 0) st.displays = status.displays;
     if (!st.remoteOnly && (!st.winOpen || (prevKey && st.winKey && st.winKey !== prevKey))) {
-      if (!st.winOpen) st.remote = null;
+      if (!st.winOpen) {
+        lcExitLocalDelegated({ closeWin: false });
+      }
       lcCloseConfirmModal();
       lcCloseNoteModal();
       lcCloseDockModal();
+    } else if (lcIsLocalDelegated(st) && !st.remoteEventAbort && !st.remoteSleepResolve) {
+      st.remoteGen += 1;
+      lcStartRemotePoll();
     }
     st.key = '';
     if (S.page === 'live_coach') renderLiveCoach(S.data);
   });
   window.warroomWindow.onToolState?.((snapshot) => {
     if (!snapshot || typeof snapshot !== 'object') return;
+    if (snapshot.__rpc === true) {
+      lcHandleLocalCanvasRpc(snapshot);
+      return;
+    }
     const st = S.liveCoach;
     if (st.remoteOnly) return;
-    st.remote = snapshot;
     st.winOpen = true;
+    if (snapshot.delegated || snapshot.slim) {
+      if (!lcLocalCanvasMatchesAccount(st)) return;
+      const wasDelegated = st.localDelegated;
+      st.localDelegated = true;
+      st.playback = snapshot;
+      st.remote = lcBuildMergedRemote(st);
+      if (!wasDelegated || (!st.remoteEventAbort && !st.remoteSleepResolve)) {
+        st.remoteGen += 1;
+        lcStartRemotePoll();
+      }
+    } else {
+      st.localDelegated = false;
+      st.remote = snapshot;
+    }
     if (snapshot.unauthorized || snapshot.standby) {
       lcCloseConfirmModal();
       lcCloseNoteModal();
@@ -5665,11 +5881,15 @@ function renderLiveCoach(d = S.data) {
   if (!list.length) {
     lcCloseRendererModal();
     if (st.remoteOnly) lcExitRemoteOnly();
+    if (st.localDelegated) lcExitLocalDelegated({ closeWin: true });
     root.innerHTML = '<div class="card empty">当前电脑没有已开通该功能的账号。</div>';
     return;
   }
   const prevIdx = st.index;
   const picked = liveCoachChoice(d);
+  if (!st.remoteOnly && st.localDelegated && prevIdx !== null && picked.index !== prevIdx) {
+    lcExitLocalDelegated({ closeWin: true });
+  }
   if (st.remoteOnly && prevIdx !== null && picked.index !== prevIdx) {
     if (st.remoteRenderer) {
       if (st.winOpen && st.winKey === 'lc:lan') window.warroomWindow?.toolControl?.('close');
@@ -5995,6 +6215,8 @@ function renderLiveCoach(d = S.data) {
       st.pairUrl = '';
       st.pairExpiresAt = 0;
       lcStartRemotePoll();
+    } else if (st.localDelegated) {
+      lcExitLocalDelegated({ closeWin: true });
     }
     loadLiveCoach(nextIdx, { force: true });
   });
@@ -6174,7 +6396,22 @@ function renderLiveCoach(d = S.data) {
           launchUrl = u.href;
         } catch { /* keep raw url */ }
         if (window.warroomWindow?.openTool) {
+          try {
+            const u2 = new URL(launchUrl);
+            u2.searchParams.set('ctrl', 'client');
+            launchUrl = u2.href;
+          } catch { /* keep raw url */ }
+          st.remoteGen += 1;
+          st.localDelegated = true;
+          st.localStandby = false;
           st.remote = null;
+          st.playback = null;
+          st.serverCards = null;
+          st.serverHistory = [];
+          st.serverHistoryCount = 0;
+          st.serverHistoryLoadedRev = -1;
+          st.remoteRev = -1;
+          st.remoteStateSeq = -1;
           window.warroomWindow.openTool(launchUrl, res.title || '工作台', res.key || '', reload, chosenLayout);
         } else {
           window.open(launchUrl, '_blank', 'noopener');
@@ -6196,7 +6433,7 @@ function renderLiveCoach(d = S.data) {
         st.queueTab = tab;
         st.key = '';
         renderLiveCoach(S.data);
-        if (tab === 'history' && st.remoteOnly) lcEnsureHistoryLoaded();
+        if (tab === 'history' && (st.remoteOnly || lcIsLocalDelegated(st))) lcEnsureHistoryLoaded();
       }
     });
   });
@@ -6556,14 +6793,14 @@ if (!MINI) {
       st.queueTab = order[(curIdx + 1) % order.length];
       st.key = '';
       renderLiveCoach(S.data);
-      if (st.queueTab === 'history' && st.remoteOnly) lcEnsureHistoryLoaded();
+      if (st.queueTab === 'history' && (st.remoteOnly || lcIsLocalDelegated(st))) lcEnsureHistoryLoaded();
     } else if (noMod && k === 'l') {
       ev.preventDefault();
       const st = S.liveCoach;
       st.queueTab = st.queueTab === 'history' ? 'friends' : 'history';
       st.key = '';
       renderLiveCoach(S.data);
-      if (st.queueTab === 'history' && st.remoteOnly) lcEnsureHistoryLoaded();
+      if (st.queueTab === 'history' && (st.remoteOnly || lcIsLocalDelegated(st))) lcEnsureHistoryLoaded();
     } else if (noMod && k === 'p') {
       ev.preventDefault();
       const st = S.liveCoach;

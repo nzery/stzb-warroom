@@ -3454,3 +3454,64 @@ class NativeWebView2ShellTests(unittest.TestCase):
             )
             self.assertEqual(win.act("query_share", {"index": 0}),
                              {"has_link": False, "url": None, "created_at": None})
+
+    def test_live_coach_recommend_action_and_outside_window(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            plain_vault(self)
+            vault.save(root / "tokens.bin", GOOD)
+            srv = FakeServer()
+            seen = []
+
+            def lc_json(path, token, body=None, timeout=45):
+                if path.startswith("/v1/client/live-coach/recommend"):
+                    seen.append((path, token))
+                    if "card=standby" in path:
+                        err_body = json.dumps({
+                            "error": "当前不在直播时段（20:00-22:00）",
+                            "outside_window": True,
+                            "live_window": "20:00-22:00",
+                            "grace_minutes": 15,
+                        }).encode("utf-8")
+                        raise HTTPError(path, 403, "Forbidden", {}, io.BytesIO(err_body))
+                    if "card=rate" in path:
+                        raise HTTPError(path, 429, "Too Many", {}, io.BytesIO(b'{"error":"too fast"}'))
+                    if "card=gone" in path:
+                        raise HTTPError(path, 404, "Not Found", {}, io.BytesIO(b'{"error":"not found"}'))
+                    return {"empty": False, "view": "roster", "card": {"id": "c1"}, "teams": []}
+                return FakeServer.json(srv, path, token, body=body, timeout=timeout)
+
+            srv.json = lc_json
+            app = App(srv, root, opener=lambda *a, **k: Response(b"{}"))
+            tok0 = app.tokens[0]
+            app.accounts[tok0] = {"approved": True, "live_coach": True}
+            win = webui.Window(app)
+            self.addCleanup(win.server_close)
+
+            res = win.act("live_coach_recommend", {
+                "index": 0, "card": "c1", "top": 4, "wander": True, "view": "gap", "must": 100001, "try_target": "t1",
+            })
+            self.assertEqual(res["card"]["id"], "c1")
+            self.assertIn("card=c1", seen[0][0])
+            self.assertIn("top=4", seen[0][0])
+            self.assertIn("wander=1", seen[0][0])
+            self.assertIn("view=gap", seen[0][0])
+            self.assertIn("must=100001", seen[0][0])
+            self.assertIn("try=t1", seen[0][0])
+
+            # 403 outside_window returns structured payload cleanly instead of raising opaque error
+            stby = win.act("live_coach_recommend", {"index": 0, "card": "standby"})
+            self.assertTrue(stby.get("outside_window"))
+            self.assertEqual(stby.get("live_window"), "20:00-22:00")
+
+            # 429 and 404 raise clean ValueError
+            with self.assertRaises(ValueError):
+                win.act("live_coach_recommend", {"index": 0, "card": "rate"})
+            with self.assertRaises(ValueError) as ctx404:
+                win.act("live_coach_recommend", {"index": 0, "card": "gone"})
+            self.assertIn("未开通", str(ctx404.exception))
+
+            # Account without live_coach entitlement is rejected
+            app.accounts[tok0] = {"approved": True, "live_coach": False}
+            with self.assertRaises(ValueError):
+                win.act("live_coach_recommend", {"index": 0, "card": "c1"})

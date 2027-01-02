@@ -658,7 +658,7 @@ class Window(ThreadingHTTPServer):
     def act(self, action, body):
         app = self.app
         index = body.get("index")
-        if action in ("remove_token", "chat_use", "bark_bind", "ntfy_bind", "bark_copy", "bark_unbind", "bark_test", "set_local_notify", "personal", "query_share", "latest_battle", "export_players", "export", "phone", "phone_status", "phone_copy", "rejoin_answer", "stop_computer", "live_coach_info", "live_coach_window", "live_coach_remote_poll", "live_coach_remote_cmd", "live_coach_queue", "live_coach_renderer_start", "live_coach_renderer_stop") and type(index) is not int:
+        if action in ("remove_token", "chat_use", "bark_bind", "ntfy_bind", "bark_copy", "bark_unbind", "bark_test", "set_local_notify", "personal", "query_share", "latest_battle", "export_players", "export", "phone", "phone_status", "phone_copy", "rejoin_answer", "stop_computer", "live_coach_info", "live_coach_window", "live_coach_remote_poll", "live_coach_remote_cmd", "live_coach_queue", "live_coach_recommend", "live_coach_renderer_start", "live_coach_renderer_stop") and type(index) is not int:
             raise ValueError("没有这个账号")
         if action == "live_coach_open" and index is not None and type(index) is not int:
             raise ValueError("没有这个账号")
@@ -707,6 +707,15 @@ class Window(ThreadingHTTPServer):
             ),
             "live_coach_remote_cmd": lambda: app.live_coach_remote_cmd(int(index), body.get("cmd")),
             "live_coach_queue": lambda: app.live_coach_queue(int(index), body.get("body")),
+            "live_coach_recommend": lambda: app.live_coach_recommend(
+                int(index),
+                card=body.get("card") if isinstance(body.get("card"), str) else None,
+                top=body.get("top") if type(body.get("top")) is int else None,
+                wander=body.get("wander") if isinstance(body.get("wander"), bool) else None,
+                view=body.get("view") if isinstance(body.get("view"), str) else None,
+                must=body.get("must") if type(body.get("must")) is int else None,
+                try_target=body.get("try_target") if isinstance(body.get("try_target"), str) else None,
+            ),
             "live_coach_renderer_set": lambda: app.live_coach_renderer_set(body.get("url")),
             "live_coach_renderer_start": lambda: app.live_coach_renderer_start(
                 int(index),

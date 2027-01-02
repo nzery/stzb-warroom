@@ -1587,6 +1587,49 @@ class App:
             raise ValueError("服务返回异常，请稍后再试")
         return value
 
+    def live_coach_recommend(self, index, *, card=None, top=None, wander=None, view=None, must=None, try_target=None):
+        """Direct recommendation fetch on server for unified client-controlled canvas rendering."""
+        token = self._live_coach_token(index)
+        params = {}
+        if isinstance(card, str) and card.strip():
+            params["card"] = card.strip()[:64]
+        if isinstance(top, int) and not isinstance(top, bool) and top in (3, 4, 5):
+            params["top"] = str(top)
+        if isinstance(wander, bool):
+            params["wander"] = "1" if wander else "0"
+        if isinstance(view, str) and view in ("roster", "gap"):
+            params["view"] = view
+        if isinstance(must, int) and not isinstance(must, bool) and must > 0:
+            params["must"] = str(must)
+        if isinstance(try_target, str) and try_target.strip():
+            params["try"] = try_target.strip()[:16]
+        path = "/v1/client/live-coach/recommend"
+        if params:
+            path = f"{path}?{urlencode(params)}"
+        started = time.monotonic()
+        try:
+            value = self.server.json(path, token, timeout=18)
+        except HTTPError as exc:
+            if exc.code == 403:
+                try:
+                    raw_err = exc.read(16 * 1024)
+                    parsed_err = json.loads(raw_err.decode("utf-8", "replace"))
+                    if isinstance(parsed_err, dict) and parsed_err.get("outside_window"):
+                        return parsed_err
+                except Exception:
+                    pass
+            if exc.code >= 500:
+                self._log_request_error("读取工作台配将", exc, started)
+            if exc.code == 404:
+                raise ValueError("当前账号未开通该功能") from None
+            raise ValueError(server_error(exc)) from None
+        except OSError as exc:
+            self._log_request_error("读取工作台配将", exc, started)
+            raise ValueError(connection_message(exc)) from None
+        if not isinstance(value, dict):
+            raise ValueError("服务返回异常，请稍后再试")
+        return value
+
     def live_coach_remote_cmd(self, index, cmd):
         """Send one remote control command to an active mobile/external canvas."""
         if not isinstance(cmd, dict) or not isinstance(cmd.get("type"), str) or not cmd.get("type").strip():

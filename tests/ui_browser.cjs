@@ -1539,6 +1539,127 @@ async function checkLiveTool(browser) {
     await checkBattleTime(browser);
     await checkRecovery(browser);
     await checkLiveTool(browser);
+    // Unified client-controlled local canvas (?ctrl=client): client owns server queue/poll/recommend,
+    // serves local canvas RPC over IPC, pushes sync_cards back, and keeps sync alive across tab switches.
+    {
+      const { page, fixture, sync } = await open(browser, 1036, 622, 'light');
+      const enabledOne = {
+        ...ready,
+        tokens: [
+          { ...ready.tokens[0], live_coach: true },
+          { ...ready.tokens[1], live_coach: true },
+        ],
+      };
+      const recCalls = [];
+      const qCalls = [];
+      const pollCalls = [];
+      let rev = 5;
+      let cardsData = {
+        rev,
+        active_id: 'c1',
+        waiting_queue: [
+          { id: 'c1', char_id: 'u1', sender: '本地甲', douyin_note: '抖音甲', status: 'queued', hero_count: 88, five_red_count: 14, opened_at: 1700000010, first_opened_at: 1700000010 },
+          { id: 'c2', char_id: 'u2', sender: '本地乙', douyin_note: '抖音乙', status: 'queued', hero_count: 70, five_red_count: 8, opened_at: 1700000020, first_opened_at: 1700000020 },
+        ],
+        friend_queue: [],
+        history: [],
+        history_omitted: true,
+        history_count: 1,
+        session: { daily_goal: 100, completed_count: 3, goal_reached: false },
+        friend_count: 20,
+      };
+      fixture.reply = (body) => {
+        if (body.action === 'set_ui') return { json: { ok: true, result: null } };
+        if (body.action === 'live_coach_info') {
+          const second = body.index === 1;
+          return { json: { ok: true, result: {
+            streamer_id: second ? 2 : 1, official: !second, name: second ? '合作副号' : '官方主播', friend_name: '官方好友',
+            configured: false, in_window: true, phase: 'open', grace_minutes: 15, can_edit: false, slots: [],
+          } } };
+        }
+        if (body.action === 'live_coach_open') {
+          return { json: { ok: true, result: { url: 'https://example.test/live#o=tok_demo', title: '工作台', key: body.index === 1 ? 'lc:2' : 'lc:official', layout: 'landscape' } } };
+        }
+        if (body.action === 'live_coach_remote_poll') {
+          pollCalls.push(body);
+          if (body.history) {
+            return { json: { ok: true, result: { ok: true, rev, cards: { ...cardsData, history_omitted: false, history: [{ id: 'h1', sender: '历史甲', douyin_note: '历史抖音', status: 'done', hero_count: 60, five_red_count: 5 }] } } } };
+          }
+          if (body.wait > 0 && body.rev === rev) {
+            return new Promise((resolve) => setTimeout(() => resolve({ json: { ok: true, result: { ok: true, rev } } }), 600));
+          }
+          return { json: { ok: true, result: { ok: true, rev, cards: cardsData } } };
+        }
+        if (body.action === 'live_coach_recommend') {
+          recCalls.push(body);
+          return { json: { ok: true, result: { empty: false, view: body.view || 'roster', top: body.top || 5, card: { id: body.card || 'c1', sender: '本地甲', status: 'queued' }, teams: [] } } };
+        }
+        if (body.action === 'live_coach_queue') {
+          qCalls.push(body.body);
+          rev += 1;
+          cardsData = {
+            ...cardsData,
+            rev,
+            waiting_queue: cardsData.waiting_queue.map((x) => (x.id === body.body.id && body.body.action === 'set_note' ? { ...x, douyin_note: body.body.note } : x)),
+          };
+          return { json: { ok: true, result: cardsData } };
+        }
+        return null;
+      };
+      await sync(enabledOne);
+      await page.click('#nav-live-coach');
+      await page.locator('#lc-open-btn').waitFor();
+      await page.click('#lc-open-btn');
+      await page.waitForFunction(() => (window.__openedTools || []).length === 1);
+      const openedUrl = await page.evaluate(() => window.__openedTools[0].url);
+      assert.equal(new URL(openedUrl).searchParams.get('ctrl'), 'client', 'Local canvas must launch with ctrl=client');
+
+      // Canvas opens and emits slim delegated playback state + RPC requests for cards (history=0) & recommend
+      await page.evaluate(() => {
+        window.__toolCmds = [];
+        window.__toolCtrls = [];
+        const origCmd = window.warroomWindow.toolCmd;
+        const origCtrl = window.warroomWindow.toolControl;
+        window.warroomWindow.toolCmd = (c) => { window.__toolCmds.push(c); return origCmd(c); };
+        window.warroomWindow.toolControl = (a) => { window.__toolCtrls.push(a); return origCtrl(a); };
+        window.__emitToolWindow({ open: true, fullscreen: false, key: 'lc:official' });
+        window.__emitToolState({
+          slim: true, delegated: true, connected: true, official: true, allowCopy: true,
+          layout: 'landscape', view: 'roster', top: 5, currentId: 'c1', selectedCardId: 'c1',
+        });
+        window.__emitToolState({ __rpc: true, id: 101, method: 'GET', path: '/api/coach/cards?history=0' });
+        window.__emitToolState({ __rpc: true, id: 102, method: 'GET', path: '/api/coach/recommend?card=c1&top=5&view=roster' });
+      });
+      await page.waitForFunction(() => (window.__toolCmds || []).some((c) => c.type === 'rpc_res' && c.id === 101 && c.ok));
+      await page.waitForFunction(() => (window.__toolCmds || []).some((c) => c.type === 'rpc_res' && c.id === 102 && c.ok));
+      assert.ok(recCalls.some((r) => r.card === 'c1' && r.top === 5), 'Client must proxy recommend RPC via live_coach_recommend');
+      await page.locator('.lc-remote-card .lc-now-name', { hasText: '本地甲' }).waitFor();
+
+      // Queue write from main deck goes directly to live_coach_queue and pushes sync_cards to local canvas
+      await page.click('[data-lc-qtab="waiting"]');
+      await page.locator('[data-lc-cmd="promote_card"][data-lc-id="c2"]').click();
+      await page.waitForFunction(() => (window.__toolCmds || []).some((c) => c.type === 'sync_cards' && c.cards && c.cards.rev >= 6));
+      assert.ok(qCalls.some((q) => q.action === 'promote_card' && q.id === 'c2'), 'Local canvas queue action must go directly to live_coach_queue');
+
+      // H2: Keyboard shortcut 'l' loads history in local delegated mode
+      await page.keyboard.press('l');
+      await page.locator('#lc-wait-list', { hasText: '历史甲' }).waitFor();
+      assert.ok(pollCalls.some((p) => p.history === 1), 'Shortcut L must trigger history=1 load in local delegated mode');
+
+      // B1: Switching account closes old local canvas and rejects any stale racing RPC from old canvas
+      await page.selectOption('#lc-account-select', '1');
+      await page.locator('#lc-open-btn').waitFor();
+      const closedCtrls = await page.evaluate(() => window.__toolCtrls || []);
+      assert.ok(closedCtrls.includes('close'), 'Account switch must close old delegated local canvas');
+      await page.evaluate(() => {
+        window.__emitToolState({ __rpc: true, id: 199, method: 'POST', path: '/api/coach/queue', body: { action: 'complete', id: 'c1' } });
+      });
+      await page.waitForFunction(() => (window.__toolCmds || []).some((c) => c.type === 'rpc_res' && c.id === 199 && c.ok === false && c.unauthorized === true));
+      assert.equal(qCalls.some((q) => q.action === 'complete'), false, 'Stale RPC from old account canvas must NEVER write to new account');
+
+      assert.deepEqual(fixture.errors, []);
+      await page.close();
+    }
     // Real-CSS visibility check: #chat-mention-tip must actually be invisible (not overridden by display:inline-flex)
     // when notices are disabled, while #chat-web-logout stays visible; and silent update shows no update banner.
     {
