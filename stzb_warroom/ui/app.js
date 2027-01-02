@@ -262,7 +262,7 @@ const S = {
     playback: null,
     pairCode: '', pairUrl: '', pairExpiresAt: 0,
     pairLoading: false, pairTimer: null,
-    queueTab: 'friends', showPendingFriends: false, friendFilter: '', waitFilter: '', historyFilter: '',
+    queueTab: 'friends', showPendingFriends: false, queueFilter: '', historyLoading: false,
     onlyNoNote: false, composing: false, deferredRender: false, pointerDown: false,
     moreOpen: false, bgm: null, bgmBusy: false,
     notifiedKeys: new Set(),
@@ -4171,6 +4171,8 @@ function lcExitLocalDelegated({ closeWin = false } = {}) {
   st.serverHistoryLoadedRev = -1;
   st.remoteRev = -1;
   st.remoteStateSeq = -1;
+  st.queueFilter = '';
+  st.historyLoading = false;
   if (shouldClose) {
     st.winOpen = false;
     st.winKey = '';
@@ -4277,9 +4279,9 @@ async function lcHandleLocalCanvasRpc(rpc) {
     }
     if (method === 'POST' && (pathOnly === '/api/coach/queue' || pathOnly === '/api/coach/delete')) {
       const qBody = pathOnly === '/api/coach/delete'
-        ? { action: 'delete_card', id: String(rpc.body?.id || ''), include_history: st.queueTab === 'history' }
+        ? { action: 'delete_card', id: String(rpc.body?.id || ''), include_history: lcNeedHistory(st) }
         : (rpc.body && typeof rpc.body === 'object' ? { ...rpc.body } : {});
-      if (st.queueTab === 'history' && qBody.include_history === undefined) qBody.include_history = true;
+      if (lcNeedHistory(st) && qBody.include_history === undefined) qBody.include_history = true;
       const res = await act('live_coach_queue', { index: reqIdx, body: qBody }, { quiet: true });
       if (!stillSame()) return;
       const cards = lcExtractCardsPayload(res);
@@ -4301,21 +4303,41 @@ async function lcHandleLocalCanvasRpc(rpc) {
   }
 }
 
+function lcNeedHistory(st) {
+  return Boolean(st && (st.queueTab === 'history' || String(st.queueFilter || '').trim()));
+}
+
 async function lcEnsureHistoryLoaded() {
   const st = S.liveCoach;
   if ((!st.remoteOnly && !lcIsLocalDelegated(st)) || !Number.isInteger(st.index)) return;
   if (st.serverHistoryLoadedRev === st.remoteRev && st.remoteRev >= 0) return;
+  if (st.historyLoading) return;
   const reqIdx = st.index;
   const gen = st.remoteGen;
+  st.historyLoading = true;
+  if (S.page === 'live_coach' && String(st.queueFilter || '').trim()) lcRefreshFilteredList();
   try {
     const res = await act('live_coach_remote_poll', { index: reqIdx, rev: -1, wait: 0, history: 1 }, { quiet: true });
     if (gen !== st.remoteGen || (!st.remoteOnly && !lcIsLocalDelegated(st)) || st.index !== reqIdx || !res) return;
+    st.historyLoading = false;
     if (res.cards) {
       lcApplyServerCards(st, res.cards);
       st.key = '';
-      if (S.page === 'live_coach') renderLiveCoach(S.data);
+      if (S.page === 'live_coach') {
+        const activeEl = document.activeElement;
+        if (activeEl && activeEl.id === 'lc-queue-search') {
+          lcRefreshFilteredList();
+        } else {
+          renderLiveCoach(S.data);
+        }
+      }
     }
-  } catch { /* ignore transient error */ }
+  } catch { /* ignore transient error */ } finally {
+    if (gen === st.remoteGen && st.index === reqIdx && st.historyLoading) {
+      st.historyLoading = false;
+      if (S.page === 'live_coach' && String(st.queueFilter || '').trim()) lcRefreshFilteredList();
+    }
+  }
 }
 
 async function lcRunRemoteEventLoop(gen) {
@@ -4334,7 +4356,7 @@ async function lcRunRemoteEventLoop(gen) {
         index: reqIdx,
         rev: st.remoteRev,
         wait: wantWait,
-        history: 0,
+        history: lcNeedHistory(st) ? 1 : 0,
       };
       if (!isLocal) {
         payload.state_seq = st.remoteStateSeq;
@@ -4411,7 +4433,7 @@ async function lcRunRemoteEventLoop(gen) {
         lcUpdatePairModalDom();
         if (S.page === 'live_coach') renderLiveCoach(S.data);
       }
-      if (st.queueTab === 'history' && st.serverHistoryLoadedRev !== st.remoteRev && st.remoteRev >= 0) {
+      if (lcNeedHistory(st) && st.serverHistoryLoadedRev !== st.remoteRev && st.remoteRev >= 0) {
         lcEnsureHistoryLoaded();
       }
       // Guard against tight spin in standby or if mock/legacy server replies immediately with no delta
@@ -4467,6 +4489,8 @@ function lcExitRemoteOnly() {
   st.remoteRev = -1;
   st.remoteStateSeq = -1;
   st.remoteLastToastSeq = 0;
+  st.queueFilter = '';
+  st.historyLoading = false;
   st.pairCode = '';
   st.pairUrl = '';
   st.pairExpiresAt = 0;
@@ -4728,7 +4752,7 @@ $('lc-pair-copy')?.addEventListener('click', async () => {
 function lcDirectQueuePayload(cmd, st) {
   if (!cmd || typeof cmd !== 'object') return null;
   const t = cmd.type;
-  const wantHist = st.queueTab === 'history';
+  const wantHist = lcNeedHistory(st);
   const withHist = (obj) => (wantHist ? { ...obj, include_history: true } : obj);
   if (t === 'set_note') {
     const out = { action: 'set_note', note: String(cmd.note || '') };
@@ -4784,7 +4808,7 @@ function lcSendCmd(cmd) {
             }
             st.key = '';
             if (S.page === 'live_coach') renderLiveCoach(S.data);
-            if (st.queueTab === 'history' && st.serverHistoryLoadedRev !== st.remoteRev) {
+            if (lcNeedHistory(st) && st.serverHistoryLoadedRev !== st.remoteRev) {
               lcEnsureHistoryLoaded();
             }
           }
@@ -4940,7 +4964,7 @@ function lcCommitNoteModal(rawValue) {
   S.liveCoach.key = '';
   if (S.page === 'live_coach') {
     const activeEl = document.activeElement;
-    if (activeEl && ['lc-friend-search', 'lc-wait-search', 'lc-history-search'].includes(activeEl.id)) {
+    if (activeEl && activeEl.id === 'lc-queue-search') {
       lcRefreshFilteredList();
     } else {
       renderLiveCoach(S.data);
@@ -5376,14 +5400,15 @@ function lcBuildQueueReplyText(item, waitList, autoMode = false, { pendingEntry 
   return `卡池信息已录入，直播间预计约 ${etaMin} 分钟播放你的配将结果，请到抖音直播间等待截屏保存避免错过。好友位有限，删除好友是正常流程，不影响排队。`;
 }
 
-function lcRenderWaitRows(waitList, st) {
-  const kw = String(st.waitFilter || '').trim().toLowerCase();
+function lcRenderWaitRows(waitList, st, { kwOverride = null, emptyFallback = true } = {}) {
+  const kw = String(kwOverride !== null ? kwOverride : (st.queueFilter || '')).trim().toLowerCase();
   const filtered = waitList.filter((item) => {
     if (st.onlyNoNote && item.douyin) return false;
     if (!kw) return true;
     return (item.douyin || '').toLowerCase().includes(kw) || (item.name || '').toLowerCase().includes(kw);
   });
   if (!filtered.length) {
+    if (!emptyFallback) return '';
     if (kw || st.onlyNoNote) return `<div class="empty">未在待配队列中匹配到符合条件的观众。</div>`;
     return '<div class="empty">待配队列为空，点开观众配将请求后按入队先后排入（不插队）。</div>';
   }
@@ -5419,14 +5444,15 @@ function lcRenderWaitRows(waitList, st) {
   }).join('');
 }
 
-function lcRenderHistoryRows(histList, st) {
-  const kw = String(st.historyFilter || '').trim().toLowerCase();
+function lcRenderHistoryRows(histList, st, { kwOverride = null, emptyFallback = true } = {}) {
+  const kw = String(kwOverride !== null ? kwOverride : (st.queueFilter || '')).trim().toLowerCase();
   const filtered = histList.filter((item) => {
     if (st.onlyNoNote && item.douyin) return false;
     if (!kw) return true;
     return (item.douyin || '').toLowerCase().includes(kw) || (item.name || '').toLowerCase().includes(kw);
   });
   if (!filtered.length) {
+    if (!emptyFallback) return '';
     if (kw || st.onlyNoNote) return `<div class="empty">未在历史记录中匹配到符合条件的观众。</div>`;
     return '<div class="empty">暂无今日已完成记录。</div>';
   }
@@ -5454,16 +5480,17 @@ function lcRenderHistoryRows(histList, st) {
     `).join('');
 }
 
-function lcRenderFriendRows(friendList, st) {
+function lcRenderFriendRows(friendList, st, { kwOverride = null, includePending = false, emptyFallback = true } = {}) {
   const activeOnly = friendList.filter((item) => item.stage === 'card_sent' || item.stage === 'accepted');
-  const pool = st.showPendingFriends ? friendList : activeOnly;
-  const kw = String(st.friendFilter || '').trim().toLowerCase();
+  const pool = (includePending || st.showPendingFriends) ? friendList : activeOnly;
+  const kw = String(kwOverride !== null ? kwOverride : (st.queueFilter || '')).trim().toLowerCase();
   const filtered = pool.filter((item) => {
     if (st.onlyNoNote && item.douyin) return false;
     if (!kw) return true;
     return (item.douyin || '').toLowerCase().includes(kw) || (item.name || '').toLowerCase().includes(kw);
   });
   if (!filtered.length) {
+    if (!emptyFallback) return '';
     if (kw || st.onlyNoNote) return `<div class="empty">未匹配到符合条件的观众。</div>`;
     return st.showPendingFriends
       ? '<div class="empty">当前没有待发配将请求或新申请的观众。</div>'
@@ -5540,6 +5567,125 @@ function lcRenderFriendRows(friendList, st) {
   }).join('');
 }
 
+function lcCountQueueMatches(list, kw, onlyNoNote) {
+  if (!Array.isArray(list) || !list.length) return 0;
+  let cnt = 0;
+  for (const item of list) {
+    if (onlyNoNote && item.douyin) continue;
+    if (!kw || (item.douyin || '').toLowerCase().includes(kw) || (item.name || '').toLowerCase().includes(kw)) cnt += 1;
+  }
+  return cnt;
+}
+
+function lcRenderUnifiedSearchRows(r, st) {
+  const rawKw = String(st.queueFilter || '').trim();
+  const kw = rawKw.toLowerCase();
+  const waitList = Array.isArray(r.waitingQueue) ? r.waitingQueue : [];
+  const friendList = Array.isArray(r.friendQueue) ? r.friendQueue : [];
+  const histList = Array.isArray(r.history) ? r.history : [];
+
+  const fCnt = lcCountQueueMatches(friendList, kw, st.onlyNoNote);
+  const wCnt = lcCountQueueMatches(waitList, kw, st.onlyNoNote);
+  const hCnt = lcCountQueueMatches(histList, kw, st.onlyNoNote);
+  const total = fCnt + wCnt + hCnt;
+
+  const sections = [];
+  if (fCnt > 0) {
+    sections.push(`
+      <div class="lc-qgroup" data-lc-group="friends">
+        <div class="lc-qgroup-head"><span class="lc-qdot is-friend" aria-hidden="true"></span><span>待发请求</span><span class="cnt">${fCnt}</span></div>
+        ${lcRenderFriendRows(friendList, st, { kwOverride: kw, includePending: true, emptyFallback: false })}
+      </div>
+    `);
+  }
+  if (wCnt > 0) {
+    sections.push(`
+      <div class="lc-qgroup" data-lc-group="waiting">
+        <div class="lc-qgroup-head"><span class="lc-qdot is-wait" aria-hidden="true"></span><span>待配队列</span><span class="cnt">${wCnt}</span></div>
+        ${lcRenderWaitRows(waitList, st, { kwOverride: kw, emptyFallback: false })}
+      </div>
+    `);
+  }
+  if (hCnt > 0) {
+    sections.push(`
+      <div class="lc-qgroup" data-lc-group="history">
+        <div class="lc-qgroup-head"><span class="lc-qdot is-hist" aria-hidden="true"></span><span>历史记录</span><span class="cnt">${hCnt}</span></div>
+        ${lcRenderHistoryRows(histList, st, { kwOverride: kw, emptyFallback: false })}
+      </div>
+    `);
+  }
+
+  if (total === 0) {
+    if (st.historyLoading) {
+      return '<div class="empty">正在全队列检索（同步历史记录中）…</div>';
+    }
+    return `<div class="empty">未在待发请求、待配队列或历史记录中匹配到「${esc(rawKw)}」。</div>`;
+  }
+  const loadingHint = st.historyLoading ? ' · 正在同步历史…' : '';
+  return `
+    <div class="lc-qsearch-summary">全队列匹配 <strong>${total}</strong> 条${loadingHint}</div>
+    ${sections.join('')}
+  `;
+}
+
+function lcRenderQueueListHtml(r, st) {
+  const kw = String(st.queueFilter || '').trim();
+  if (kw) return lcRenderUnifiedSearchRows(r, st);
+  const activeTab = (st.queueTab === 'waiting' || st.queueTab === 'history') ? st.queueTab : 'friends';
+  if (activeTab === 'friends') return lcRenderFriendRows(Array.isArray(r.friendQueue) ? r.friendQueue : [], st, { kwOverride: '' });
+  if (activeTab === 'waiting') return lcRenderWaitRows(Array.isArray(r.waitingQueue) ? r.waitingQueue : [], st, { kwOverride: '' });
+  return lcRenderHistoryRows(Array.isArray(r.history) ? r.history : [], st, { kwOverride: '' });
+}
+
+function lcRenderQueueRail(st, r) {
+  const waitList = Array.isArray(r.waitingQueue) ? r.waitingQueue : [];
+  const friendList = Array.isArray(r.friendQueue) ? r.friendQueue : [];
+  const histList = Array.isArray(r.history) ? r.history : [];
+  const histCnt = typeof r.historyCount === 'number' ? r.historyCount : histList.length;
+  const activeFriends = friendList.filter((x) => x.stage === 'card_sent' || x.stage === 'accepted');
+  const cardWaitCount = activeFriends.length;
+  const pendingFriendCount = friendList.filter((x) => x.stage === 'pending').length;
+  const activeTab = (st.queueTab === 'waiting' || st.queueTab === 'history') ? st.queueTab : 'friends';
+  const searching = Boolean(String(st.queueFilter || '').trim());
+
+  const tabPool = searching
+    ? [...friendList, ...waitList, ...histList]
+    : (activeTab === 'friends'
+      ? (st.showPendingFriends ? friendList : activeFriends)
+      : (activeTab === 'waiting' ? waitList : histList));
+  const noNoteCnt = tabPool.filter((x) => !x.douyin).length;
+  const noNoteBtnHtml = `<button type="button" class="btn ghost small${st.onlyNoNote ? ' is-on' : ''}" id="lc-toggle-nonote" title="仅显示未备注抖音名的观众">未备注${noNoteCnt ? ` (${noNoteCnt})` : ''}</button>`;
+  const pendingBtnHtml = activeTab === 'friends'
+    ? `<button type="button" class="btn ghost small lc-kbd-btn${st.showPendingFriends ? ' is-on' : ''}" id="lc-toggle-pending"${searching ? ' hidden' : ''} title="切换是否显示未同意好友（快捷键 P）">
+        <span>${st.showPendingFriends ? '仅看待发' : `未同意 (${pendingFriendCount})`}</span><kbd>P</kbd>
+      </button>`
+    : '';
+  const listId = activeTab === 'friends' ? 'lc-friend-list' : 'lc-wait-list';
+  const rowsHtml = lcRenderQueueListHtml(r, st);
+
+  return `
+      <aside class="card lc-queue-rail lc-queue-card" aria-label="直播配将排队管理">
+        <div class="lc-col-head lc-rail-head">
+          <div class="lc-qtabs lc-qtabs-full${searching ? ' is-searching' : ''}" role="tablist">
+            <button type="button" class="lc-qtab${!searching && activeTab === 'friends' ? ' active' : ''}" data-lc-qtab="friends"><span class="lc-qdot is-friend" aria-hidden="true"></span>待发请求<span class="cnt">${cardWaitCount}</span></button>
+            <button type="button" class="lc-qtab${!searching && activeTab === 'waiting' ? ' active' : ''}" data-lc-qtab="waiting"><span class="lc-qdot is-wait" aria-hidden="true"></span>待配队列<span class="cnt">${waitList.length}</span></button>
+            <button type="button" class="lc-qtab${!searching && activeTab === 'history' ? ' active' : ''}" data-lc-qtab="history" title="切换到历史记录（快捷键 L）">历史<span class="cnt">${histCnt}</span></button>
+          </div>
+          <kbd class="lc-seg-kbd" title="按 Q 键在待发请求 / 待配队列 / 历史间切换">Q</kbd>
+        </div>
+        <div class="lc-qtools">
+          <div class="lc-search-bar">
+            <input type="text" id="lc-queue-search" value="${esc(st.queueFilter || '')}" placeholder="搜全队列：待发 / 待配 / 历史…" autocomplete="off">
+            ${st.queueFilter ? '<button type="button" class="lc-search-clear" id="lc-search-clear" title="清空搜索">×</button>' : '<kbd class="lc-input-kbd" title="按 / 键快速聚焦全队列搜索，按 Esc 退出">/</kbd>'}
+          </div>
+          ${noNoteBtnHtml}
+          ${pendingBtnHtml}
+        </div>
+        <div class="lc-qlist" id="${listId}">${rowsHtml}</div>
+      </aside>
+  `;
+}
+
 function lcRenderRemoteDeck(st) {
   const r = st.remote;
   if (!r || r.unauthorized || r.standby || r.canvasOffline) {
@@ -5558,7 +5704,9 @@ function lcRenderRemoteDeck(st) {
       : ((!r || offlineWithQueues) && st.remoteOnly
         ? '<div class="lc-reconnect-bar"><button type="button" class="btn primary" id="lc-pair-open-inline">查看 6 位手机配对码</button></div>'
         : (r && r.unauthorized ? `<div class="lc-reconnect-bar"><button type="button" class="btn primary" id="lc-reconnect-btn"${st.opening ? ' disabled' : ''}>${st.opening ? '<span class="spin"></span>正在重连…' : `<i>${icon('refresh')}</i>重新连接画布`}</button></div>` : ''));
-    let rightRailHtml = `
+    const rightRailHtml = offlineWithQueues
+      ? lcRenderQueueRail(st, r)
+      : `
         <aside class="card lc-queue-rail lc-queue-card" aria-label="直播配将排队管理">
           <div class="lc-col-head lc-rail-head">
             <div class="lc-qtabs lc-qtabs-full" role="tablist">
@@ -5570,47 +5718,6 @@ function lcRenderRemoteDeck(st) {
           </div>
           <div class="lc-qlist"><div class="empty">${!r ? '正在同步服务端队列…' : '暂不可用，请待画布恢复后操作。'}</div></div>
         </aside>`;
-    if (offlineWithQueues) {
-      const waitList = Array.isArray(r.waitingQueue) ? r.waitingQueue : [];
-      const friendList = Array.isArray(r.friendQueue) ? r.friendQueue : [];
-      const histList = Array.isArray(r.history) ? r.history : [];
-      const histCnt = typeof r.historyCount === 'number' ? r.historyCount : histList.length;
-      const activeFriends = friendList.filter((x) => x.stage === 'card_sent' || x.stage === 'accepted');
-      const cardWaitCount = activeFriends.length;
-      const pendingFriendCount = friendList.filter((x) => x.stage === 'pending').length;
-      const activeTab = (st.queueTab === 'waiting' || st.queueTab === 'history') ? st.queueTab : 'friends';
-      const tabPool = activeTab === 'friends'
-        ? (st.showPendingFriends ? friendList : activeFriends)
-        : (activeTab === 'waiting' ? waitList : histList);
-      const noNoteCnt = tabPool.filter((x) => !x.douyin).length;
-      const searchId = activeTab === 'friends' ? 'lc-friend-search' : (activeTab === 'waiting' ? 'lc-wait-search' : 'lc-history-search');
-      const searchVal = activeTab === 'friends' ? st.friendFilter : (activeTab === 'waiting' ? st.waitFilter : st.historyFilter);
-      const searchPlaceholder = activeTab === 'friends' ? '搜游戏名 / 抖音（/）' : (activeTab === 'waiting' ? '搜待配队伍…（/）' : '搜历史记录…（/）');
-      const rowsHtml = activeTab === 'friends'
-        ? lcRenderFriendRows(friendList, st)
-        : (activeTab === 'waiting' ? lcRenderWaitRows(waitList, st) : lcRenderHistoryRows(histList, st));
-      const listId = activeTab === 'friends' ? 'lc-friend-list' : 'lc-wait-list';
-      rightRailHtml = `
-        <aside class="card lc-queue-rail lc-queue-card" aria-label="直播配将排队管理">
-          <div class="lc-col-head lc-rail-head">
-            <div class="lc-qtabs lc-qtabs-full" role="tablist">
-              <button type="button" class="lc-qtab${activeTab === 'friends' ? ' active' : ''}" data-lc-qtab="friends"><span class="lc-qdot is-friend" aria-hidden="true"></span>待发请求<span class="cnt">${cardWaitCount}</span></button>
-              <button type="button" class="lc-qtab${activeTab === 'waiting' ? ' active' : ''}" data-lc-qtab="waiting"><span class="lc-qdot is-wait" aria-hidden="true"></span>待配队列<span class="cnt">${waitList.length}</span></button>
-              <button type="button" class="lc-qtab${activeTab === 'history' ? ' active' : ''}" data-lc-qtab="history" title="切换到历史记录（快捷键 L）">历史<span class="cnt">${histCnt}</span></button>
-            </div>
-            <kbd class="lc-seg-kbd" title="按 Q 键在待发请求 / 待配队列 / 历史间切换">Q</kbd>
-          </div>
-          <div class="lc-rail-toolbar">
-            <div class="lc-search-box">
-              <input type="text" id="${searchId}" class="lc-search-input" value="${esc(searchVal || '')}" placeholder="${searchPlaceholder}" autocomplete="off">
-              ${searchVal ? '<button type="button" class="lc-search-clear" id="lc-search-clear" title="清空搜索">×</button>' : ''}
-            </div>
-            <button type="button" class="btn ghost small lc-nonote-btn${st.onlyNoNote ? ' is-on' : ''}" id="lc-toggle-nonote" title="仅显示还没备注抖音名的观众">未备注${noNoteCnt ? ` (${noNoteCnt})` : ''}</button>
-            ${activeTab === 'friends' && pendingFriendCount ? `<button type="button" class="btn ghost small" id="lc-toggle-pending">${st.showPendingFriends ? '隐藏未同意' : `未同意 (${pendingFriendCount})`}</button>` : ''}
-          </div>
-          <div class="lc-qlist" id="${listId}">${rowsHtml}</div>
-        </aside>`;
-    }
     return `
       <div class="lc-workspace">
         <div class="card lc-remote-card">
@@ -5637,19 +5744,11 @@ function lcRenderRemoteDeck(st) {
   const hasCard = Boolean(cur);
   const waitList = Array.isArray(r.waitingQueue) ? r.waitingQueue : [];
   const friendList = Array.isArray(r.friendQueue) ? r.friendQueue : [];
-  const histList = Array.isArray(r.history) ? r.history : [];
   const activeFriends = friendList.filter((x) => x.stage === 'card_sent' || x.stage === 'accepted');
   const cardWaitCount = activeFriends.length;
   const pendingFriendCount = friendList.filter((x) => x.stage === 'pending').length;
-  const activeTab = (st.queueTab === 'waiting' || st.queueTab === 'history') ? st.queueTab : 'friends';
   const autoOn = Boolean(r.autoMode);
   const autoPhaseLabel = lcAutoPhaseLabel(r);
-
-  // Count missing notes in the currently active tab so host sees at a glance who needs a note
-  const tabPool = activeTab === 'friends'
-    ? (st.showPendingFriends ? friendList : activeFriends)
-    : (activeTab === 'waiting' ? waitList : histList);
-  const noNoteCnt = tabPool.filter((x) => !x.douyin).length;
 
   const mustOptions = Array.isArray(r.mustOptions) ? r.mustOptions : [];
   const mustHeroId = Number(r.mustHero) > 0 ? Number(r.mustHero) : null;
@@ -5692,45 +5791,6 @@ function lcRenderRemoteDeck(st) {
         <div class="lc-now-badges">${statusBadges}</div>
       </div>
     `;
-
-  const waitRows = lcRenderWaitRows(waitList, st);
-  const historyRows = lcRenderHistoryRows(histList, st);
-  const friendRows = lcRenderFriendRows(friendList, st);
-  const noNoteBtnHtml = `<button type="button" class="btn ghost small${st.onlyNoNote ? ' is-on' : ''}" id="lc-toggle-nonote" title="仅显示未备注抖音名的观众">未备注${noNoteCnt ? ` (${noNoteCnt})` : ''}</button>`;
-
-  const renderSearchBar = (inputId, val, placeholder) => `
-    <div class="lc-search-bar">
-      <input type="text" id="${inputId}" value="${esc(val || '')}" placeholder="${esc(placeholder)}">
-      ${val ? '<button type="button" class="lc-search-clear" id="lc-search-clear" title="清空搜索">×</button>' : '<kbd class="lc-input-kbd" title="按 / 键快速聚焦搜索，按 Esc 退出">/</kbd>'}
-    </div>
-  `;
-
-  const rightBodyHtml = activeTab === 'friends'
-    ? `
-      <div class="lc-qtools">
-        ${renderSearchBar('lc-friend-search', st.friendFilter, '搜抖音名或游戏名…')}
-        ${noNoteBtnHtml}
-        <button type="button" class="btn ghost small lc-kbd-btn${st.showPendingFriends ? ' is-on' : ''}" id="lc-toggle-pending" title="切换是否显示未同意好友（快捷键 P）">
-          <span>${st.showPendingFriends ? '仅看待发' : `未同意 (${pendingFriendCount})`}</span><kbd>P</kbd>
-        </button>
-      </div>
-      <div class="lc-qlist" id="lc-friend-list">${friendRows}</div>
-    `
-    : (activeTab === 'waiting'
-      ? `
-        <div class="lc-qtools">
-          ${renderSearchBar('lc-wait-search', st.waitFilter, '按入队顺序排队 · 搜抖音名或游戏名…')}
-          ${noNoteBtnHtml}
-        </div>
-        <div class="lc-qlist" id="lc-wait-list">${waitRows}</div>
-      `
-      : `
-        <div class="lc-qtools">
-          ${renderSearchBar('lc-history-search', st.historyFilter, '搜历史记录：抖音名或游戏名…')}
-          ${noNoteBtnHtml}
-        </div>
-        <div class="lc-qlist" id="lc-wait-list">${historyRows}</div>
-      `);
 
   const canMust = Boolean(hasCard && r.view !== 'gap' && mustOptions.length);
   const mustOptsHtml = [
@@ -5819,17 +5879,7 @@ function lcRenderRemoteDeck(st) {
         </div>
       </div>
 
-      <aside class="card lc-queue-rail lc-queue-card" aria-label="直播配将排队管理">
-        <div class="lc-col-head lc-rail-head">
-          <div class="lc-qtabs lc-qtabs-full" role="tablist">
-            <button type="button" class="lc-qtab${activeTab === 'friends' ? ' active' : ''}" data-lc-qtab="friends"><span class="lc-qdot is-friend" aria-hidden="true"></span>待发请求<span class="cnt">${cardWaitCount}</span></button>
-            <button type="button" class="lc-qtab${activeTab === 'waiting' ? ' active' : ''}" data-lc-qtab="waiting"><span class="lc-qdot is-wait" aria-hidden="true"></span>待配队列<span class="cnt">${waitList.length}</span></button>
-            <button type="button" class="lc-qtab${activeTab === 'history' ? ' active' : ''}" data-lc-qtab="history" title="切换到历史记录（快捷键 L）">历史<span class="cnt">${typeof r.historyCount === 'number' ? r.historyCount : histList.length}</span></button>
-          </div>
-          <kbd class="lc-seg-kbd" title="按 Q 键在待发请求 / 待配队列 / 历史间切换">Q</kbd>
-        </div>
-        ${rightBodyHtml}
-      </aside>
+      ${lcRenderQueueRail(st, r)}
     </div>
   `;
 }
@@ -5838,17 +5888,34 @@ function lcRefreshFilteredList() {
   const st = S.liveCoach;
   const r = st.remote;
   if (!r) return;
-  const activeTab = (st.queueTab === 'waiting' || st.queueTab === 'history') ? st.queueTab : 'friends';
-  if (activeTab === 'friends') {
-    const box = $('lc-friend-list');
-    if (box) box.innerHTML = lcRenderFriendRows(Array.isArray(r.friendQueue) ? r.friendQueue : [], st);
-  } else if (activeTab === 'waiting') {
-    const box = $('lc-wait-list');
-    if (box) box.innerHTML = lcRenderWaitRows(Array.isArray(r.waitingQueue) ? r.waitingQueue : [], st);
-  } else {
-    const box = $('lc-wait-list');
-    if (box) box.innerHTML = lcRenderHistoryRows(Array.isArray(r.history) ? r.history : [], st);
+  const root = $('live-coach-root');
+  if (!root) return;
+  const searching = Boolean(String(st.queueFilter || '').trim());
+  const tabsWrap = root.querySelector('.lc-qtabs');
+  if (tabsWrap) {
+    tabsWrap.classList.toggle('is-searching', searching);
+    const activeTab = (st.queueTab === 'waiting' || st.queueTab === 'history') ? st.queueTab : 'friends';
+    tabsWrap.querySelectorAll('[data-lc-qtab]').forEach((btn) => {
+      btn.classList.toggle('active', !searching && btn.dataset.lcQtab === activeTab);
+    });
   }
+  const pendingBtn = $('lc-toggle-pending');
+  if (pendingBtn) pendingBtn.hidden = searching;
+  const nonoteBtn = $('lc-toggle-nonote');
+  if (nonoteBtn) {
+    const waitList = Array.isArray(r.waitingQueue) ? r.waitingQueue : [];
+    const friendList = Array.isArray(r.friendQueue) ? r.friendQueue : [];
+    const histList = Array.isArray(r.history) ? r.history : [];
+    const activeFriends = friendList.filter((x) => x.stage === 'card_sent' || x.stage === 'accepted');
+    const activeTab = (st.queueTab === 'waiting' || st.queueTab === 'history') ? st.queueTab : 'friends';
+    const pool = searching
+      ? [...friendList, ...waitList, ...histList]
+      : (activeTab === 'friends' ? (st.showPendingFriends ? friendList : activeFriends) : (activeTab === 'waiting' ? waitList : histList));
+    const cnt = pool.filter((x) => !x.douyin).length;
+    nonoteBtn.textContent = `未备注${cnt ? ` (${cnt})` : ''}`;
+  }
+  const box = root.querySelector('.lc-qlist');
+  if (box) box.innerHTML = lcRenderQueueListHtml(r, st);
 }
 
 function lcAutoPhaseLabel(r) {
@@ -5908,6 +5975,8 @@ function renderLiveCoach(d = S.data) {
     st.remoteRev = -1;
     st.remoteStateSeq = -1;
     st.remoteLastToastSeq = 0;
+    st.queueFilter = '';
+    st.historyLoading = false;
     st.pairCode = '';
     st.pairUrl = '';
     st.pairExpiresAt = 0;
@@ -5928,7 +5997,7 @@ function renderLiveCoach(d = S.data) {
   const activeEl = document.activeElement;
   const activeLcInput = Boolean(
     activeEl && root.contains(activeEl) && (
-      (activeEl.tagName === 'INPUT' && ['lc-friend-search', 'lc-wait-search', 'lc-history-search'].includes(activeEl.id))
+      (activeEl.tagName === 'INPUT' && activeEl.id === 'lc-queue-search')
       || (activeEl.tagName === 'SELECT' && activeEl.id === 'lc-must-select')
     )
   );
@@ -5941,6 +6010,9 @@ function renderLiveCoach(d = S.data) {
       const btnLbl = $('lc-auto-btn-lbl');
       const nextBtnTxt = `${lbl} · 停止`;
       if (btnLbl && btnLbl.textContent !== nextBtnTxt) btnLbl.textContent = nextBtnTxt;
+    }
+    if (!st.pointerDown && activeEl && activeEl.id === 'lc-queue-search') {
+      lcRefreshFilteredList();
     }
     return;
   }
@@ -5960,7 +6032,7 @@ function renderLiveCoach(d = S.data) {
     list.map((x) => `${x.index}:${x.label}`),
     picked.index, st.loading, st.error, st.saving, st.opening, st.rendererBusy, rendererUrl, rendererMode,
     st.winOpen, st.winFull, st.winKey, st.remoteOnly, st.remoteRenderer, st.rendererViewUrl, st.rendererSize, st.remoteOnline, st.layout, st.displays, st.queueTab, st.showPendingFriends,
-    st.onlyNoNote, st.friendFilter, st.waitFilter, st.historyFilter, st.moreOpen, st.bgmBusy, st.bgm,
+    st.onlyNoNote, st.queueFilter, st.historyLoading, st.moreOpen, st.bgmBusy, st.bgm,
     info ? [info.official, info.name, info.friend_name, info.live_window, info.phase, info.in_window, info.can_edit, info.cooldown_remaining, info.slots, info.dock] : null,
     remoteKeyObj,
   ]);
@@ -6194,6 +6266,8 @@ function renderLiveCoach(d = S.data) {
     st.index = nextIdx;
     st.data = null;
     st.loadedIndex = null;
+    st.queueFilter = '';
+    st.historyLoading = false;
     st.notifiedKeys.clear();
     if (st.remoteRenderer) {
       if (st.winOpen && st.winKey === 'lc:lan') window.warroomWindow?.toolControl?.('close');
@@ -6249,6 +6323,8 @@ function renderLiveCoach(d = S.data) {
     st.remoteRev = -1;
     st.remoteStateSeq = -1;
     st.remoteLastToastSeq = 0;
+    st.queueFilter = '';
+    st.historyLoading = false;
     st.pairCode = '';
     st.pairUrl = '';
     st.pairExpiresAt = 0;
@@ -6314,12 +6390,11 @@ function renderLiveCoach(d = S.data) {
     }
   };
 
-  for (const sid of ['lc-friend-search', 'lc-wait-search', 'lc-history-search']) {
-    const inp = $(sid);
-    if (!inp) continue;
-    inp.addEventListener('compositionstart', () => { st.composing = true; });
-    inp.addEventListener('compositionend', () => { st.composing = false; });
-    inp.addEventListener('blur', () => {
+  const qSearchInp = $('lc-queue-search');
+  if (qSearchInp) {
+    qSearchInp.addEventListener('compositionstart', () => { st.composing = true; });
+    qSearchInp.addEventListener('compositionend', () => { st.composing = false; });
+    qSearchInp.addEventListener('blur', () => {
       st.composing = false;
       setTimeout(() => {
         if (S.page === 'live_coach' && st.deferredRender && !st.pointerDown && (!$('lc-note-modal') || $('lc-note-modal').hidden)) {
@@ -6327,6 +6402,14 @@ function renderLiveCoach(d = S.data) {
           renderLiveCoach(S.data);
         }
       }, 0);
+    });
+    qSearchInp.addEventListener('input', (e) => {
+      st.queueFilter = e.target.value;
+      syncSearchClearBtn(e.target);
+      lcRefreshFilteredList();
+      if (String(st.queueFilter || '').trim() && (st.remoteOnly || lcIsLocalDelegated(st))) {
+        lcEnsureHistoryLoaded();
+      }
     });
   }
   $('lc-must-select')?.addEventListener('blur', () => {
@@ -6336,21 +6419,6 @@ function renderLiveCoach(d = S.data) {
         renderLiveCoach(S.data);
       }
     }, 0);
-  });
-  $('lc-friend-search')?.addEventListener('input', (e) => {
-    st.friendFilter = e.target.value;
-    syncSearchClearBtn(e.target);
-    lcRefreshFilteredList();
-  });
-  $('lc-wait-search')?.addEventListener('input', (e) => {
-    st.waitFilter = e.target.value;
-    syncSearchClearBtn(e.target);
-    lcRefreshFilteredList();
-  });
-  $('lc-history-search')?.addEventListener('input', (e) => {
-    st.historyFilter = e.target.value;
-    syncSearchClearBtn(e.target);
-    lcRefreshFilteredList();
   });
   $('lc-start-select')?.addEventListener('change', (e) => {
     st.start = e.target.value;
@@ -6412,6 +6480,8 @@ function renderLiveCoach(d = S.data) {
           st.serverHistoryLoadedRev = -1;
           st.remoteRev = -1;
           st.remoteStateSeq = -1;
+          st.queueFilter = '';
+          st.historyLoading = false;
           window.warroomWindow.openTool(launchUrl, res.title || '工作台', res.key || '', reload, chosenLayout);
         } else {
           window.open(launchUrl, '_blank', 'noopener');
@@ -6429,8 +6499,10 @@ function renderLiveCoach(d = S.data) {
   root.querySelectorAll('[data-lc-qtab]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const tab = btn.dataset.lcQtab;
-      if (tab && tab !== st.queueTab) {
+      const hadFilter = Boolean(String(st.queueFilter || '').trim());
+      if (tab && (tab !== st.queueTab || hadFilter)) {
         st.queueTab = tab;
+        if (hadFilter) st.queueFilter = '';
         st.key = '';
         renderLiveCoach(S.data);
         if (tab === 'history' && (st.remoteOnly || lcIsLocalDelegated(st))) lcEnsureHistoryLoaded();
@@ -6446,7 +6518,7 @@ if (!MINI) {
     const st = S.liveCoach;
     const blurLcSearch = () => {
       const a = document.activeElement;
-      if (a && ['lc-friend-search', 'lc-wait-search', 'lc-history-search', 'lc-must-select'].includes(a.id)) a.blur();
+      if (a && ['lc-queue-search', 'lc-must-select'].includes(a.id)) a.blur();
     };
     const bgmBtn = ev.target.closest('[data-lc-bgm]');
     if (bgmBtn && !bgmBtn.disabled) {
@@ -6491,9 +6563,7 @@ if (!MINI) {
     const clearBtn = ev.target.closest('#lc-search-clear');
     if (clearBtn) {
       blurLcSearch();
-      if (st.queueTab === 'waiting') st.waitFilter = '';
-      else if (st.queueTab === 'history') st.historyFilter = '';
-      else st.friendFilter = '';
+      st.queueFilter = '';
       st.key = '';
       renderLiveCoach(S.data);
       return;
@@ -6697,7 +6767,7 @@ if (!MINI) {
     if (S.page !== 'live_coach' || (!S.liveCoach.winOpen && !S.liveCoach.remoteOnly)) return;
     if (ev.isComposing || ev.keyCode === 229) return;
     if (document.querySelector('.modal-mask:not([hidden])')) return;
-    if (['lc-friend-search', 'lc-wait-search', 'lc-history-search', 'lc-must-select'].includes(ev.target?.id) && ev.key === 'Escape') {
+    if (['lc-queue-search', 'lc-must-select'].includes(ev.target?.id) && ev.key === 'Escape') {
       ev.preventDefault();
       ev.stopPropagation();
       ev.target.blur();
@@ -6791,6 +6861,7 @@ if (!MINI) {
       const order = ['friends', 'waiting', 'history'];
       const curIdx = order.indexOf(st.queueTab);
       st.queueTab = order[(curIdx + 1) % order.length];
+      st.queueFilter = '';
       st.key = '';
       renderLiveCoach(S.data);
       if (st.queueTab === 'history' && (st.remoteOnly || lcIsLocalDelegated(st))) lcEnsureHistoryLoaded();
@@ -6798,6 +6869,7 @@ if (!MINI) {
       ev.preventDefault();
       const st = S.liveCoach;
       st.queueTab = st.queueTab === 'history' ? 'friends' : 'history';
+      st.queueFilter = '';
       st.key = '';
       renderLiveCoach(S.data);
       if (st.queueTab === 'history' && (st.remoteOnly || lcIsLocalDelegated(st))) lcEnsureHistoryLoaded();
@@ -6806,14 +6878,12 @@ if (!MINI) {
       const st = S.liveCoach;
       st.showPendingFriends = !st.showPendingFriends;
       st.queueTab = 'friends';
+      st.queueFilter = '';
       st.key = '';
       renderLiveCoach(S.data);
     } else if (noMod && ev.key === '/') {
       ev.preventDefault();
-      const st = S.liveCoach;
-      const inp = (st.queueTab === 'history' && $('lc-history-search'))
-        || (st.queueTab === 'waiting' && $('lc-wait-search'))
-        || $('lc-friend-search');
+      const inp = $('lc-queue-search');
       if (inp) {
         inp.focus({ preventScroll: true });
         inp.select();

@@ -893,15 +893,22 @@ async function checkLiveTool(browser) {
       await page.click('[data-lc-cmd="next"]');
       await page.click('[data-lc-cmd="top_4"]');
       await page.locator('#lc-friend-list', { hasText: '江东少年' }).waitFor();
-      await page.fill('#lc-friend-search', '小周');
-      await page.locator('#lc-friend-list', { hasText: '江东少年' }).waitFor();
+      await page.fill('#lc-queue-search', '小周');
+      await page.locator('.lc-qlist [data-lc-group="friends"]', { hasText: '江东少年' }).waitFor();
+      // Unified search across all 3 queues: from Friends tab, searching a Waiting or History viewer finds them immediately!
+      await page.fill('#lc-queue-search', '阿飞');
+      await page.locator('.lc-qlist [data-lc-group="history"]', { hasText: '凉州铁骑' }).waitFor();
+      assert.equal(await page.locator('.lc-qlist [data-lc-group="waiting"]').count(), 0);
+      await page.fill('#lc-queue-search', '州');
+      await page.locator('.lc-qlist [data-lc-group="waiting"]', { hasText: '益州先锋' }).waitFor();
+      await page.locator('.lc-qlist [data-lc-group="history"]', { hasText: '凉州铁骑' }).waitFor();
       // Typing in search box must NOT fire single-key shortcuts; Esc blurs back to hotkeys
       const beforeSearchCmds = await page.evaluate(() => window.__toolCmds.length);
       await page.keyboard.press('Space');
       await page.keyboard.press('w');
       assert.equal(await page.evaluate(() => window.__toolCmds.length), beforeSearchCmds);
       await page.keyboard.press('Escape');
-      await page.fill('#lc-friend-search', '');
+      await page.fill('#lc-queue-search', '');
       await page.keyboard.press('Escape');
 
       // Q cycles right-hand tabs: friends -> waiting -> history -> friends with zero list-top jump
@@ -910,28 +917,28 @@ async function checkLiveTool(browser) {
       await page.locator('#lc-wait-list', { hasText: '益州先锋' }).waitFor();
       const waitListTop = await page.evaluate(() => document.querySelector('.lc-qlist')?.getBoundingClientRect().top || 0);
       assert.ok(Math.abs(waitListTop - friendsListTop) <= 2, `Queue list top jumped on tab switch: friends=${friendsListTop} wait=${waitListTop}`);
-      // Waiting tab search + '/' shortcut stays on waiting tab + autoMode phase change must NOT tear down focused input!
+      // Unified search + '/' shortcut + autoMode phase change must NOT tear down focused input!
       await page.evaluate(() => {
         window.__emitToolState({ ...window.__lastSnap, autoMode: true, autoPhase: 'preview' });
       });
       await page.locator('.lc-auto-badge', { hasText: '自动·主五' }).waitFor();
       assert.equal(await page.locator('.lc-auto-badge').innerText(), '自动·主五');
       await page.keyboard.press('/');
-      await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'lc-wait-search');
-      await page.evaluate(() => { window.__waitInpRef = document.getElementById('lc-wait-search'); });
-      await page.fill('#lc-wait-search', '益州');
-      await page.locator('#lc-wait-list', { hasText: '益州先锋' }).waitFor();
+      await page.waitForFunction(() => document.activeElement && document.activeElement.id === 'lc-queue-search');
+      await page.evaluate(() => { window.__waitInpRef = document.getElementById('lc-queue-search'); });
+      await page.fill('#lc-queue-search', '益州');
+      await page.locator('.lc-qlist [data-lc-group="waiting"]', { hasText: '益州先锋' }).waitFor();
       await page.evaluate(() => {
         window.__emitToolState({ ...window.__lastSnap, autoMode: true, autoPhase: 'gap_sim' });
       });
       await page.locator('.lc-auto-badge', { hasText: '自动·补强主五' }).waitFor();
       assert.equal(await page.locator('.lc-auto-badge').innerText(), '自动·补强主五');
-      const sameWaitInp = await page.evaluate(() => document.getElementById('lc-wait-search') === window.__waitInpRef && document.activeElement === window.__waitInpRef);
-      assert.equal(sameWaitInp, true, 'autoMode update must NOT replace or blur focused waiting search input');
+      const sameWaitInp = await page.evaluate(() => document.getElementById('lc-queue-search') === window.__waitInpRef && document.activeElement === window.__waitInpRef);
+      assert.equal(sameWaitInp, true, 'autoMode update must NOT replace or blur focused queue search input');
 
       // Note editing modal works directly from filtered search list & survives live autoMode state updates!
       const beforeNoteCnt = await page.evaluate(() => window.__toolCmds.length);
-      await page.locator('#lc-wait-list [data-lc-note-edit]').first().click();
+      await page.locator('.lc-qlist [data-lc-note-edit]').first().click();
       await page.locator('#lc-note-modal:not([hidden]) #lc-note-input').waitFor();
       const noteInpW = await page.evaluate(() => document.getElementById('lc-note-input').getBoundingClientRect().width);
       assert.ok(noteInpW >= 240, `Note modal input must be wide & usable, got ${noteInpW}px`);
@@ -947,7 +954,7 @@ async function checkLiveTool(browser) {
       assert.equal(await page.locator('#lc-note-modal').isHidden(), true);
       assert.equal(await page.evaluate(() => window.__toolCmds.length), beforeNoteCnt);
       // Re-open, type and Enter commits set_note + optimistically updates visible UI
-      await page.locator('#lc-wait-list [data-lc-note-edit]').first().click();
+      await page.locator('.lc-qlist [data-lc-note-edit]').first().click();
       await page.locator('#lc-note-modal:not([hidden]) #lc-note-input').waitFor();
       await page.fill('#lc-note-input', '补填抖音');
       await page.keyboard.press('Enter');
@@ -955,32 +962,39 @@ async function checkLiveTool(browser) {
       const lastNoteCmd = await page.evaluate(() => window.__toolCmds[window.__toolCmds.length - 1]);
       assert.equal(lastNoteCmd.type, 'set_note');
       assert.equal(lastNoteCmd.note, '补填抖音');
-      await page.locator('#lc-wait-list', { hasText: '补填抖音' }).waitFor();
+      await page.locator('.lc-qlist', { hasText: '补填抖音' }).waitFor();
       // Clear note via modal 清空备注 button
       const beforeClrNote = await page.evaluate(() => window.__toolCmds.length);
-      await page.locator('#lc-wait-list [data-lc-note-edit]').first().click();
+      await page.locator('.lc-qlist [data-lc-note-edit]').first().click();
       await page.locator('#lc-note-modal:not([hidden]) #lc-note-clear').click();
       await page.waitForFunction((n) => window.__toolCmds.length > n, beforeClrNote);
       assert.equal(await page.evaluate(() => window.__toolCmds[window.__toolCmds.length - 1].note), '');
       // Clear search via inline × button
       await page.locator('#lc-search-clear').click();
-      assert.equal(await page.locator('#lc-wait-search').inputValue(), '');
+      assert.equal(await page.locator('#lc-queue-search').inputValue(), '');
       await page.evaluate(() => {
         window.__emitToolState({ ...window.__lastSnap, autoMode: false, autoPhase: 'idle', autoRemainSec: 0 });
       });
 
       await page.keyboard.press('q');
-      await page.locator('#lc-history-search').waitFor();
+      await page.locator('#lc-queue-search').waitFor();
       const histListTop = await page.evaluate(() => document.querySelector('.lc-qlist')?.getBoundingClientRect().top || 0);
       assert.ok(Math.abs(histListTop - friendsListTop) <= 2, `Queue list top jumped on history tab: friends=${friendsListTop} history=${histListTop}`);
-      await page.fill('#lc-history-search', '阿飞');
-      await page.locator('#lc-wait-list', { hasText: '凉州铁骑' }).waitFor();
-      assert.equal(await page.locator('#lc-wait-list', { hasText: '幽州老将' }).count(), 0);
-      await page.locator('#lc-wait-list [data-lc-cmd="select_history"]').click();
-      await page.fill('#lc-history-search', '');
-      await page.keyboard.press('Escape');
-      await page.keyboard.press('q');
+      await page.fill('#lc-queue-search', '阿飞');
+      await page.locator('.lc-qlist [data-lc-group="history"]', { hasText: '凉州铁骑' }).waitFor();
+      assert.equal(await page.locator('.lc-qlist', { hasText: '幽州老将' }).count(), 0);
+      await page.locator('.lc-qlist [data-lc-cmd="select_history"]').click();
+      // Clicking any tab clears unified search and returns to that tab cleanly
+      await page.click('[data-lc-qtab="friends"]');
+      assert.equal(await page.locator('#lc-queue-search').inputValue(), '');
       await page.locator('#lc-friend-list', { hasText: '江东少年' }).waitFor();
+      // Regression: toggling 未备注 during search triggers full re-render; clearing search via input must restore #lc-toggle-pending!
+      await page.fill('#lc-queue-search', '小周');
+      await page.click('#lc-toggle-nonote');
+      await page.click('#lc-toggle-nonote');
+      await page.fill('#lc-queue-search', '');
+      await page.locator('#lc-toggle-pending:not([hidden])').waitFor();
+      await page.keyboard.press('Escape');
 
       // 清空 requires explicit modal confirmation via 更多 menu (cancel does nothing; confirm sends clear_all)
       const beforeClearCnt = await page.evaluate(() => window.__toolCmds.length);
@@ -1185,9 +1199,19 @@ async function checkLiveTool(browser) {
       assert.deepEqual(friendOrder, ['江东少年', '江东晚发卡', '西凉义士'], `Expected card_sent sorted by card_sent_at then accepted, got ${friendOrder.join(',')}`);
       await page.locator('#lc-friend-list', { hasText: '久未发请求' }).waitFor();
       await page.locator('#lc-friend-list', { hasText: '发请求 ' }).first().waitFor();
-      await page.locator('#lc-friend-search').waitFor();
-      // Waiting tab in offline mode hides '上屏' (canvas offline) and sends exact server action names promote_card / skip_card
+      await page.locator('#lc-queue-search').waitFor();
+      // Unified search in offline mode triggers on-demand history=1 fetch directly from Friends tab without losing focus!
+      await page.fill('#lc-queue-search', '凉州历史');
+      await page.locator('.lc-qlist [data-lc-group="history"]', { hasText: '凉州历史哥' }).waitFor({ timeout: 4000 });
+      assert.ok(remotePolls.some((p) => Boolean(p.history)), 'Unified search must trigger on-demand history=1 fetch');
+      const beforeSearchReqOps = queueOps.length;
+      await page.locator('.lc-qlist [data-lc-cmd="requeue_card"]').first().click();
+      await page.waitForTimeout(80);
+      assert.equal(queueOps[beforeSearchReqOps]?.action, 'requeue_card', 'Unified search requeue_card must work directly');
+      assert.equal(queueOps[beforeSearchReqOps]?.include_history, true, 'Unified search queue write must include_history: true');
+      // Waiting tab in offline mode clears search, hides '上屏' (canvas offline), and sends exact server action names promote_card / skip_card
       await page.click('[data-lc-qtab="waiting"]');
+      assert.equal(await page.locator('#lc-queue-search').inputValue(), '');
       await page.locator('#lc-wait-list', { hasText: '益州先锋' }).waitFor();
       assert.equal(await page.locator('#lc-wait-list [data-lc-cmd="select_card"]').count(), 0, 'Offline queue must hide select_card button');
       const beforePromOps = queueOps.length;

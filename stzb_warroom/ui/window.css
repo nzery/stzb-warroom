@@ -1317,6 +1317,15 @@ body:not(.mini) #notice-list .notice .body.view .vtable { margin: 3px 0 0; borde
 .lc-qdot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
 .lc-qdot.is-wait { background: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent); }
 .lc-qdot.is-friend { background: #10b981; box-shadow: 0 0 0 2px color-mix(in srgb, #10b981 18%, transparent); }
+.lc-qdot.is-hist { background: var(--muted); box-shadow: 0 0 0 2px color-mix(in srgb, var(--muted) 18%, transparent); }
+.lc-qtabs.is-searching { opacity: .82; }
+.lc-qsearch-summary { font-size: 11px; color: var(--muted); padding: 1px 2px 2px; display: flex; align-items: center; gap: 4px; }
+.lc-qsearch-summary strong { color: var(--accent); font-variant-numeric: tabular-nums; }
+.lc-qgroup { display: flex; flex-direction: column; gap: 6px; }
+.lc-qgroup + .lc-qgroup { margin-top: 4px; padding-top: 6px; border-top: 1px dashed var(--line); }
+.lc-qgroup-head { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 700; color: var(--muted); padding: 0 2px; }
+.lc-qgroup-head .cnt { padding: 0 6px; border-radius: 999px; font-size: 10.5px; font-variant-numeric: tabular-nums;
+  background: var(--soft); color: var(--accent); }
 .lc-qtools { flex: none; display: flex; align-items: center; gap: 6px; margin-bottom: 8px; height: 30px; }
 .lc-qtools .lc-search-bar { flex: 1; margin-bottom: 0; }
 .lc-qtools .btn { flex-shrink: 0; height: 30px; padding: 0 8px; font-size: 11.5px; }
