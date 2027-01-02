@@ -1434,8 +1434,9 @@ class App:
             link = row.get(field)
             if isinstance(link, str) and link:
                 handle = tag(link)
+                links.pop(handle, None)
                 links[handle] = link
-                if len(links) > 8:  # accommodate overlapping reads of the three steps
+                if len(links) > 12:  # keep true LRU across android_app / node / rules / sub refreshes
                     del links[next(iter(links))]
                 item["copy"] = handle
             return item
@@ -1453,6 +1454,11 @@ class App:
                 page["rules"] = image(value["rules"], "link")
             if isinstance(value.get("android"), dict):
                 page["android"] = image(value["android"], "sub")
+            if isinstance(value.get("android_app"), dict):
+                raw = value["android_app"]
+                item = {k: raw[k] for k in ("name", "title", "subtitle", "steps", "note", "guide_url") if k in raw}
+                item.update(image(raw, "url"))
+                page["android_app"] = item
         return page
 
     def phone_copy(self, index, handle):

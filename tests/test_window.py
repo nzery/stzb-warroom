@@ -676,6 +676,45 @@ class AppTests(unittest.TestCase):
             self.assertEqual(self.server.calls[-1], ("GET", "/v1/client/phone?only=" + part + ("&pick=1" if part in {"node", "sub"} else ""), None))
         app.phone(0, part="../x")
         self.assertEqual(self.server.calls[-1], ("GET", "/v1/client/phone", None))
+        # Android standalone App download URL is wrapped into an opaque copy handle just like other phone links.
+        orig_open = self.server.open
+        def android_app_open(path, token, body=None, timeout=45, method=None):
+            if path == "/v1/client/phone?only=guide":
+                self.server.calls.append((method, path, body))
+                return Response(json.dumps({
+                    "problem": None,
+                    "guide": {"iphone": [], "android": []},
+                    "android_app": {
+                        "name": "示例端",
+                        "title": "扫码下载安卓端",
+                        "subtitle": "免开电脑",
+                        "url": "https://download.example/app",
+                        "qr": "<svg xmlns='http://www.w3.org/2000/svg'></svg>",
+                        "steps": ["扫码安装"],
+                        "note": "提示",
+                        "guide_url": "https://stzb.nzery.dev/api-guide",
+                    },
+                }).encode())
+            return orig_open(path, token, body=body, timeout=timeout, method=method)
+        self.server.open = android_app_open
+        guide_page = app.phone(0, part="guide")
+        # Re-reading guide refreshes the android_app handle in true LRU order so later node handles don't evict it.
+        app_handle = guide_page["android_app"]["copy"]
+        def churn_open(path, token, body=None, timeout=45, method=None):
+            if path == "/v1/client/phone?only=guide":
+                return android_app_open(path, token, body, timeout, method)
+            idx = len(self.server.calls)
+            self.server.calls.append((method, path, body))
+            return Response(json.dumps({"nodes": [{"link": f"vless://k{idx}@r", "qr": "<svg/>"}]}).encode())
+        self.server.open = churn_open
+        for i in range(15):
+            if i == 10:
+                app.phone(0, part="guide")  # refresh handle position
+            app.phone(0, part="node")
+        self.server.open = orig_open
+        self.assertNotIn("download.example", json.dumps(guide_page))
+        self.assertEqual(guide_page["android_app"]["title"], "扫码下载安卓端")
+        self.assertEqual(app.phone_copy(0, app_handle), "https://download.example/app")
         self.assertNotIn("k1", json.dumps(list(app.logs)) + app.diagnostics())
         with self.assertRaisesRegex(ValueError, "没有这个账号"):
             app.phone(5)

@@ -55,8 +55,17 @@ const step = (title, show, pics, check) => ({ title, text: '按图完成此步�
 const guide = {
   iphone: [step('绑定通知', 'push', ['bark-home', 'bark-copy'], 'push'), step('安装连接软件'),
     step('添加配置', 'node', ['sr-scan']), step('添加规则', 'rules', ['sr-config']), step('打开连接', 'exit', ['sr-connect'], 'connect')],
-  android: [step('绑定通知', 'push', ['ntfy-add', 'ntfy-subscribe'], 'push'), step('设置常驻', null, ['ntfy-autostart', 'ntfy-battery']),
-    step('安装连接软件'), step('扫订阅', 'sub', ['v2-scan']), step('启动', 'exit', ['v2-start'], 'connect')],
+  android: [step('安卓独立 App', 'push', ['ntfy-add', 'ntfy-subscribe'], 'push')],
+};
+const androidApp = {
+  name: '示例安卓端',
+  title: '扫码下载安卓端「示例安卓端」',
+  subtitle: '安卓手机直接安装独立 App，免开电脑、连接更稳。',
+  copy: 'app-ref',
+  qr: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#111"/></svg>',
+  steps: ['用手机扫码下载并安装 App。', '打开个人战局网站「API 接入」领取或共用 app_id。', '填入 app_id、开启抓包开关后重登游戏即可。'],
+  note: '由热心玩家基于官方 SDK 制作，也可按接入指南自行编译。',
+  guide_url: 'https://stzb.nzery.dev/api-guide',
 };
 const code = { copy: 'sample', qr: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path d="M2 2h16v16H2z" fill="none" stroke="black"/></svg>' };
 const personal = { cards: [{ title: '示例队伍', subtitle: '最近记录', tags: [{ text: '示例', level: 'good' }],
@@ -128,7 +137,7 @@ async function open(browser, width, height, theme, mode = '') {
         if (response) return route.fulfill(response);
       }
       const result = {
-        phone: ({ node: { nodes: [code] }, sub: { android: code }, rules: { rules: code } })[body.part] || { guide },
+        phone: ({ node: { nodes: [code] }, sub: { android: code }, rules: { rules: code } })[body.part] || { guide, android_app: androidApp },
         phone_status: { status: { checked: 10, check_ok: true, game: null } },
         query_share: { has_link: false, url: null, created_at: null },
         personal, latest_battle: { time: '12-09 23:59:58' }, check_update: { latest: '1.2.3', newer: false },
@@ -273,17 +282,27 @@ async function check(browser, width, height, theme) {
       await shot('network');
     }
     if (key === 'phone') {
-      for (const os of ['iphone', 'android']) {
-        await page.click('[data-phone-os="' + os + '"]');
-        for (let i = 0; i < 5; i++) {
-          await page.click('.phone-dot[data-phone-step="' + i + '"]');
-          assert.equal(await page.locator('.phone-dot[aria-current=step]').getAttribute('data-phone-step'), String(i));
-          if (['node', 'sub', 'rules'].includes(guide[os][i].show)) await page.waitForSelector('.qr');
-          if (os === 'iphone' && !i) assert.doesNotMatch(await text('#phone-box'), /ntfy/);
-          if (i === 4) await page.getByText(/最近一次连通性测试通过/).waitFor();
-          await shot(os + i);
-        }
+      // Defaults to Android standalone App with prominent OS switch
+      assert.equal(await page.locator('[data-phone-os="android"]').getAttribute('aria-selected'), 'true');
+      await page.waitForSelector('.phone-app-card .qr');
+      assert.equal(await page.locator('.phone-ntfy-fold').evaluate(el => el.open), false);
+      await page.click('[data-phone-ntfy-toggle]');
+      assert.equal(await page.locator('.phone-ntfy-fold').evaluate(el => el.open), true);
+      await shot('android-ntfy');
+      await page.click('[data-phone-ntfy-toggle]');
+      assert.equal(await page.locator('.phone-ntfy-fold').evaluate(el => el.open), false);
+      await page.click('[data-phone-os="iphone"]');
+      assert.equal(await page.locator('[data-phone-os="iphone"]').getAttribute('aria-selected'), 'true');
+      for (let i = 0; i < 5; i++) {
+        await page.click('.phone-dot[data-phone-step="' + i + '"]');
+        assert.equal(await page.locator('.phone-dot[aria-current=step]').getAttribute('data-phone-step'), String(i));
+        if (['node', 'sub', 'rules'].includes(guide.iphone[i].show)) await page.waitForSelector('.qr');
+        if (!i) assert.doesNotMatch(await text('#phone-box'), /ntfy/);
+        if (i === 4) await page.getByText(/最近一次连通性测试通过/).waitFor();
+        await shot('iphone' + i);
       }
+      await page.click('[data-phone-os="android"]');
+      await page.waitForSelector('.phone-app-card .qr');
     }
   }
   await nav('notices');

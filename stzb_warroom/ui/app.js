@@ -91,7 +91,7 @@ const PAGES = {
   recommend: ['配队推荐', '根据所选角色的武将和战法查看配队建议'],
   live_coach: ['直播配将', '管理直播时段并打开独立配将画布'],
   prefs: ['提醒设置', '自定义要收哪些通知和手机推送'],
-  phone: ['手机连接', '配置推送软件与连接软件，用手机玩游戏并收通知'],
+  phone: ['手机连接', '安卓扫码下载独立 App（免开电脑），iPhone 按步骤配置中转与通知'],
   accounts: ['账号管理', '查看已绑定角色，管理电脑和本机通知'],
   settings: ['常规设置', '外观、运行方式与网络组件'],
   diagnostics: ['运行诊断', '检查运行环境，查看运行日志'],
@@ -243,6 +243,7 @@ const S = {
   phoneOs: store.get('phoneOs', null),  // the phone page's iPhone / Android
   phoneStep: store.get('phoneStep', {}),  // its step per phone
   phoneSeen: null,  // what the relays saw of the phone: {role, status}
+  phoneNtfyOpen: null,  // optional PC-only Android ntfy fold: null=auto (open on error), true/false=manual
   // 群聊: the messages this page has (the newest when it opened, older ones as asked), the program's
   // cursor, whether older ones are kept, and the newest one read (the badge counts those after it);
   // each account's messages are apart, so all of it starts again when the chat's account changes.
@@ -2239,6 +2240,7 @@ function takePhone(view, data) {
   if (!data || typeof data !== 'object') return;
   if ('problem' in data) view.problem = data.problem;
   if (data.guide) view.guide = data.guide;
+  if ('android_app' in data) view.androidApp = data.android_app;
   view.parts = view.parts || {};
   if (Array.isArray(data.nodes) && data.nodes.length) view.parts.node = data.nodes[0];
   if (data.rules) view.parts.rules = data.rules;
@@ -2269,7 +2271,7 @@ async function loadPhone(part = 'guide', reset = false, manual = false) {
       const reply = await act('phone', { index: account.index, reset: true }, { quiet: true });
       if (call !== phoneCall || S.phone !== view) return;
       if (reply.problem) throw new Error(reply.problem);
-      takePhone(view, { guide: reply.guide, problem: null });
+      takePhone(view, { guide: reply.guide, android_app: reply.android_app, problem: null });
       rotated = true;
       view.progress = '已重置，正在读取新二维码…';
       renderPhone(S.data);
@@ -2400,18 +2402,25 @@ function phonePics(step) {
     <p class="small-note muted">照红框点，图上的数字是先后顺序；点图看大图。</p></div>`;
 }
 
+// Which phone system is shown: remember explicit choice; otherwise keep bound iPhone users on
+// iPhone and default everyone else to Android (standalone App).
+function resolvePhoneOs(account) {
+  if (S.phoneOs === 'android' || S.phoneOs === 'iphone') return S.phoneOs;
+  return account?.a?.bark?.kind === 'bark' ? 'iphone' : 'android';
+}
+
 // Which step of the phone's guide the player is on, per phone (kept, so the page opens where they were).
 function phoneStep(os) { return Number((S.phoneStep || {})[os]) || 0; }
 
 // How a step is confirmed (the server's `check`): the push binding there; the relays seeing the
 // phone (the connectivity test, a game connection) or refusing its other apps' connections.
-function phoneCheck(step, account, pipes) {
+function phoneCheck(step, account, pipes, os = resolvePhoneOs(account)) {
   const line = (cls, text) => `<p class="phone-check ${cls}">${cls === 'ok' ? '✓ ' : cls === 'bad' ? '✗ ' : ''}${esc(text)}</p>`;
   if (step.check === 'push') {
     const bark = account.a.bark;
     if (!bark || bark.disabled) return '';
     if (!bark.bound) return line('wait', '还没绑定');
-    if (bark.kind && (bark.kind === 'ntfy') !== (S.phoneOs === 'android')) {
+    if (bark.kind && (bark.kind === 'ntfy') !== (os === 'android')) {
       return line('wait', '已绑定另一种手机。若要改用当前手机接收推送，请先解绑，再重新绑定。');
     }
     if (bark.error) return line('bad', `上一条推送失败。${bark.error}`);
@@ -2425,8 +2434,8 @@ function phoneCheck(step, account, pipes) {
   if (S.data?.phone?.enroll) return line('wait', '还没有扫码开通手机线路。请回到扫码步骤完成配置，再来检查。');
   if (seen === undefined) return line('wait', '正在检查手机连上了没有……');
   if (!seen) return line('wait', '暂时无法确认手机连接，稍后会自动检查。');
-  if (seen.misrouted) return line('bad', S.phoneOs === 'android'
-    ? '连接规则没生效。请在 v2rayNG 更新订阅并选中刚导入的配置，再重新启动连接。'
+  if (seen.misrouted) return line('bad', os === 'android'
+    ? '连接规则没生效。请重新检查手机连接设置。'
     : '连接规则没生效。请在小火箭“配置”页选择“使用配置”，再把首页的“全局路由”设为“配置”。');
   if (Number.isFinite(seen.game) && seen.game < 600 && (!Number.isFinite(seen.checked) || seen.game <= seen.checked)) {
     return line('ok', '最近有游戏连接经过中转。当前连接数可在“概览”查看。');
@@ -2483,26 +2492,77 @@ function iphoneGuideUrl(site) {
   }
 }
 
+function renderAndroidAppBody(appInfo, account) {
+  let media = appInfo.qr
+    ? `<img class="qr" alt="安卓端下载二维码" src="${svgImage(appInfo.qr)}">`
+    : '<div class="qr-none">暂未配置下载二维码，请查看接入指南或联系管理员。</div>';
+  if (appInfo.copy) {
+    media += `<p class="phone-links"><button class="link" data-copy-phone="${esc(appInfo.copy)}">复制下载链接</button></p>`;
+  }
+  const steps = Array.isArray(appInfo.steps) ? appInfo.steps.filter((s) => typeof s === 'string' && s) : [];
+  const stepList = steps.length
+    ? `<ol class="phone-app-steps">${steps.map((s) => `<li>${esc(s)}</li>`).join('')}</ol>` : '';
+  const siteUrl = safeHttpsUrl(account.a.site);
+  const guideUrl = safeHttpsUrl(appInfo.guide_url);
+  const actions = [
+    siteUrl ? `<a class="btn primary" href="${esc(siteUrl)}" target="_blank" rel="noopener">打开网站获取 API 接入</a>` : '',
+    guideUrl ? `<a class="btn ghost" href="${esc(guideUrl)}" target="_blank" rel="noopener">安卓自研接入指南</a>` : '',
+  ].filter(Boolean).join('');
+  const bark = account.a.bark;
+  const boundNtfy = Boolean(bark && bark.bound && bark.kind === 'ntfy');
+  const ntfyError = Boolean(boundNtfy && bark.error);
+  const openNtfy = S.phoneNtfyOpen === null ? ntfyError : Boolean(S.phoneNtfyOpen);
+  const ntfySummary = boundNtfy
+    ? `已绑定安卓消息推送（ntfy）${ntfyError ? ' · 上次推送失败' : ''} · 点击管理 / 解绑`
+    : '仅在电脑上玩？展开绑定安卓消息推送（ntfy）';
+  const ntfyFold = bark && !bark.disabled
+    ? `<details class="card phone-ntfy-fold"${openNtfy ? ' open' : ''}>
+        <summary data-phone-ntfy-toggle="1"><span>${esc(ntfySummary)}</span></summary>
+        <div class="phone-ntfy-body">
+          <p class="muted">只在电脑玩游戏、想用安卓手机收敌袭推送时才需要配置 ntfy（用上方安卓 App 玩游戏无需配置）。</p>
+          ${phoneCheck({ check: 'push' }, account, 0, 'android')}
+          ${pushBlock(account.a, account.index, 'android')}
+          ${phonePics({ pics: ['ntfy-add', 'ntfy-subscribe', 'ntfy-autostart', 'ntfy-battery'] })}
+        </div>
+      </details>` : '';
+  return `<div class="card phone-step phone-app-card">
+    <div class="phone-step-body">
+      <div class="phone-step-media">${media}</div>
+      <div class="phone-step-text">
+        <h3>${esc(appInfo.title || '扫码下载安卓端 App')}</h3>
+        ${appInfo.subtitle ? `<p class="phone-app-sub">${esc(appInfo.subtitle)}</p>` : ''}
+        ${stepList}
+        ${actions ? `<div class="row-actions">${actions}</div>` : ''}
+        ${appInfo.note ? `<p class="muted phone-qr-note">${esc(appInfo.note)}</p>` : ''}
+      </div>
+    </div>
+  </div>${ntfyFold}`;
+}
+
 function renderPhone(d) {
   if (!d) return;
   const p = d.phone || { exits: [] };
   const view = S.phone;
   const accounts = personalAccounts().filter(({ a }) => canNotify(a));
   const account = personalAccount();
-  const os = S.phoneOs === 'iphone' || S.phoneOs === 'android' ? S.phoneOs : null;
+  const os = account ? resolvePhoneOs(account) : 'android';
+  const useAndroidApp = os === 'android' && Boolean(view.androidApp && typeof view.androidApp === 'object');
   const forwarding = phoneForwarding(p.exits);
-  const problems = !account || (!p.running && d.capture?.state !== 'running') ? '' : phoneProblems(p, forwarding, Boolean(view.guide)).join('');
+  // Relay exit warnings only matter for iPhone computer-relay (or legacy Android relay fallback).
+  const showRelayStatus = os === 'iphone' || (!useAndroidApp && Boolean(view.guide));
+  const problems = !account || !showRelayStatus || (!p.running && d.capture?.state !== 'running')
+    ? '' : phoneProblems(p, forwarding, Boolean(view.guide)).join('');
   if (S.phoneProblems !== problems) { S.phoneProblems = problems; $('phone-status').innerHTML = problems; }
   const pipes = forwarding.pipes;
-  const steps = os && view.guide ? view.guide[os] || [] : [];
+  const steps = !useAndroidApp && view.guide ? view.guide[os] || [] : [];
   const at = Math.min(phoneStep(os), Math.max(steps.length - 1, 0));
   const step = steps[at];
-  watchPhone(S.page === 'phone' && Boolean(account) && step?.check === 'connect' && !view.error && !view.problem && !view.loading);
-  const qrPart = step && PHONE_QR[step.show] ? step.show : null;
+  watchPhone(S.page === 'phone' && Boolean(account) && !useAndroidApp && step?.check === 'connect' && !view.error && !view.problem && !view.loading);
+  const qrPart = !useAndroidApp && step && PHONE_QR[step.show] ? step.show : null;
   const { key: _drawn, ...shown } = view;
   const key = account ? JSON.stringify([shown, accounts.map(({ a, index }) =>
     [index, a.role.id, a.role.label, a.bark?.bound, a.bark?.kind, a.bark?.binding, a.site]), account.a.role.id, account.a.bark, os, pipes, p.enroll, p.running,
-    S.phoneStep, S.phoneSeen, d.notice_prefs?.values?.push, d.notice_prefs?.error]) : setupGuide(d);
+    S.phoneStep, S.phoneSeen, S.phoneNtfyOpen, d.notice_prefs?.values?.push, d.notice_prefs?.error]) : setupGuide(d);
   if (key === view.key) return;
   const box = $('phone-box');
   if (!account) {
@@ -2516,12 +2576,22 @@ function renderPhone(d) {
   const oldInput = box.querySelector?.('[data-bark-input]');
   const typed = oldInput?.dataset.barkRole === String(account.a.role.id) ? oldInput.value : '';
   const chips = (name, items) => `<div class="vfilter"><span>${name}</span><div class="chips">${items}</div></div>`;
+  const osSwitch = `<div class="phone-os-switch" role="tablist" aria-label="选择手机系统">
+    <button class="phone-os-btn${os === 'android' ? ' active' : ''}" type="button" role="tab" aria-selected="${os === 'android'}" data-phone-os="android">
+      <span class="phone-os-ico">${icon('android')}</span>
+      <span class="phone-os-meta"><b>安卓手机</b><small>扫码下载 App · 免开电脑</small></span>
+      ${os === 'android' ? '<span class="phone-os-tag">当前</span>' : ''}
+    </button>
+    <button class="phone-os-btn${os === 'iphone' ? ' active' : ''}" type="button" role="tab" aria-selected="${os === 'iphone'}" data-phone-os="iphone">
+      <span class="phone-os-ico">${icon('iphone')}</span>
+      <span class="phone-os-meta"><b>iPhone（苹果）</b><small>小火箭 + Bark 电脑中转</small></span>
+      ${os === 'iphone' ? '<span class="phone-os-tag">当前</span>' : ''}
+    </button>
+  </div>`;
   const who = accounts.length > 1 ? chips('账号', accounts.map(({ a }) =>
     `<button class="chip${a.role.id === account.a.role.id ? ' active' : ''}" data-phone-role="${esc(a.role.id)}">${esc(roleName(a.role.label))}</button>`).join('')) : '';
-  const phones = chips('手机', [['iphone', 'iPhone'], ['android', '安卓']].map(([id, label]) =>
-    `<button class="chip${os === id ? ' active' : ''}" data-phone-os="${id}">${label}</button>`).join(''));
-  const dots = steps.length ? `<div class="phone-dots">${steps.map((st, i) => `<button class="phone-dot${i === at ? ' active' : ''}${i < at ? ' done' : ''}" data-phone-step="${i}" aria-label="第 ${i + 1} 步：${esc(st.title)}"${i === at ? ' aria-current="step"' : ''} title="${esc(st.title)}">${i + 1}</button>`).join('')}</div>` : '';
-  const multiNote = accounts.length > 1
+  const dots = !useAndroidApp && steps.length > 1 ? `<div class="phone-dots">${steps.map((st, i) => `<button class="phone-dot${i === at ? ' active' : ''}${i < at ? ' done' : ''}" data-phone-step="${i}" aria-label="第 ${i + 1} 步：${esc(st.title)}"${i === at ? ' aria-current="step"' : ''} title="${esc(st.title)}">${i + 1}</button>`).join('')}</div>` : '';
+  const multiNote = os === 'iphone' && accounts.length > 1
     ? '<p class="phone-multi-note muted">同一台电脑的多个账号共用一个手机节点即可，无需每个号都重复扫码；只需在第 1 步给每个账号绑定推送。</p>' : '';
   const guideUrl = os === 'iphone' ? iphoneGuideUrl(account.a.site) : '';
   const guideBar = guideUrl
@@ -2529,18 +2599,13 @@ function renderPhone(d) {
       + `<button class="btn ghost small" type="button" data-copy-text="${esc(guideUrl)}">复制指南链接</button>`
       + '<span class="muted">个人链接，请勿外传</span></div>'
     : '';
-  const bar = `<div class="phone-bar">${who}${os ? phones : ''}${dots}</div>${multiNote}${guideBar}`;
+  const subBar = who || dots ? `<div class="phone-bar">${who}${dots}</div>` : '';
+  const bar = `${osSwitch}${subBar}${multiNote}${guideBar}`;
   let body;
   if (view.error) body = banner('warn', 'info', `${esc(view.error)}`, '<button class="btn" data-phone-retry="1">重试</button>');
   else if (view.problem) body = banner('warn', 'info', esc(view.problem), '<button class="btn" data-phone-retry="1">重试</button>');
   else if (!view.guide) body = '<div class="card empty">正在读取…</div>';
-  else if (!os) body = `<div class="card guide-card phone-chooser">
-    <h3>选择你的手机</h3>
-    <p>只在电脑上玩，想用手机收通知，可以只设置推送。<br>要在手机上玩并收通知，请完成全部步骤，保持电脑开机、助手运行。</p>
-    <div class="row-actions">
-      <button class="device" type="button" data-phone-os="iphone">${icon('iphone')}我是 iPhone${icon('next')}</button>
-      <button class="device" type="button" data-phone-os="android">${icon('android')}我是安卓手机${icon('next')}</button>
-    </div></div>`;
+  else if (useAndroidApp) body = renderAndroidAppBody(view.androidApp, account);
   else if (!step) body = banner('warn', 'info', '服务器还没有这种手机的步骤，请稍后再试。');
   else {
     let media = '', extra = '';
@@ -2558,13 +2623,16 @@ function renderPhone(d) {
         else if (view.feedback?.part === qrPart) extra += `<p role="status">${esc(view.feedback.text)}</p>`;
       }
     } else if (step.show === 'push') extra = pushBlock(account.a, account.index, os);
+    const nav = steps.length > 1
+      ? `<div class="phone-step-nav"><button class="btn ghost" data-phone-step="${at - 1}"${at ? '' : ' disabled'}>上一步</button>
+        <span class="muted">第 ${at + 1} / ${steps.length} 步</span>
+        <button class="btn primary${at < steps.length - 1 ? '' : ' invisible'}" data-phone-step="${at + 1}">下一步</button></div>`
+      : '';
     body = `<div class="card phone-step${media ? '' : ' single'}">
       <div class="phone-step-body">${media ? `<div class="phone-step-media">${media}</div>` : ''}
-        <div class="phone-step-text"><h3><span class="step-no">${at + 1}</span>${esc(step.title)}</h3><p>${esc(step.text)}</p>
-          ${phoneCheck(step, account, pipes)}${extra}${phonePics(step)}</div></div>
-      <div class="phone-step-nav"><button class="btn ghost" data-phone-step="${at - 1}"${at ? '' : ' disabled'}>上一步</button>
-        <span class="muted">第 ${at + 1} / ${steps.length} 步</span>
-        <button class="btn primary${at < steps.length - 1 ? '' : ' invisible'}" data-phone-step="${at + 1}">下一步</button></div></div>`;
+        <div class="phone-step-text"><h3>${steps.length > 1 ? `<span class="step-no">${at + 1}</span>` : ''}${esc(step.title)}</h3><p>${esc(step.text)}</p>
+          ${phoneCheck(step, account, pipes, os)}${extra}${phonePics(step)}</div></div>
+      ${nav}</div>`;
   }
   box.innerHTML = bar + body;
   document.querySelectorAll('#phone-box [data-bark-input]').forEach((input) => {
@@ -2591,11 +2659,23 @@ async function phoneClick(event) {
     catch { toast('复制失败', true); }
     return true;
   }
+  const ntfyToggle = event.target.closest('[data-phone-ntfy-toggle]');
+  if (ntfyToggle) {
+    event.preventDefault?.();
+    const details = ntfyToggle.closest?.('details');
+    const account = personalAccount();
+    const autoOpen = Boolean(account?.a?.bark?.bound && account.a.bark.kind === 'ntfy' && account.a.bark.error);
+    const current = details ? Boolean(details.open) : (S.phoneNtfyOpen === null ? autoOpen : Boolean(S.phoneNtfyOpen));
+    S.phoneNtfyOpen = !current;
+    renderPhone(S.data);
+    return true;
+  }
   const pic = event.target.closest('[data-phone-pic]');
   if (pic) { chatViewer(pic.dataset.phonePic); return true; }
   const stepButton = event.target.closest('[data-phone-step]');
   if (stepButton && !stepButton.disabled) {
-    S.phoneStep = { ...(S.phoneStep || {}), [S.phoneOs]: Math.max(0, Number(stepButton.dataset.phoneStep)) };
+    const os = resolvePhoneOs(personalAccount());
+    S.phoneStep = { ...(S.phoneStep || {}), [os]: Math.max(0, Number(stepButton.dataset.phoneStep)) };
     store.set('phoneStep', S.phoneStep);
     renderPhone(S.data);
     return true;
@@ -2613,12 +2693,14 @@ async function phoneClick(event) {
     store.set('personalRole', S.personalRole);
     for (const name of PERSONAL) S.personal[name] = { query: {} };
     const picked = personalAccounts().find(({ a }) => a.role.id === S.personalRole);
-    if (picked && (!picked.a.bark || !picked.a.bark.bound) && (S.phoneOs === 'iphone' || S.phoneOs === 'android')) {
-      S.phoneStep = { ...(S.phoneStep || {}), [S.phoneOs]: 0 };
+    const os = resolvePhoneOs(picked);
+    if (picked && (!picked.a.bark || !picked.a.bark.bound)) {
+      S.phoneStep = { ...(S.phoneStep || {}), [os]: 0 };
       store.set('phoneStep', S.phoneStep);
     }
     S.phone = {};
     S.phoneSeen = null;
+    S.phoneNtfyOpen = null;
     watchPhone(false);
     loadPhone();
     return true;
@@ -3466,17 +3548,26 @@ document.addEventListener('click', async (event) => {
       S.personalRole = Number(goto.dataset.gotoRole);
       store.set('personalRole', S.personalRole);
       for (const name of PERSONAL) S.personal[name] = { query: {} };
-      if (S.phoneOs !== 'iphone' && S.phoneOs !== 'android') {
-        const picked = personalAccounts().find(({ a }) => a.role.id === S.personalRole);
-        const kind = picked?.a.bark?.kind;
-        S.phoneOs = kind === 'ntfy' ? 'android' : kind === 'bark' ? 'iphone' : '';
+      const picked = personalAccounts().find(({ a }) => a.role.id === S.personalRole);
+      const kind = picked?.a.bark?.kind;
+      if (kind === 'bark') {
+        S.phoneOs = 'iphone';
+        store.set('phoneOs', S.phoneOs);
+      } else if (kind === 'ntfy') {
+        S.phoneOs = 'android';
+        store.set('phoneOs', S.phoneOs);
+        S.phoneNtfyOpen = true;
+      } else if (S.phoneOs !== 'iphone' && S.phoneOs !== 'android') {
+        S.phoneOs = 'android';
         store.set('phoneOs', S.phoneOs);
       }
-      if (goto.dataset.gotoStep !== undefined && (S.phoneOs === 'iphone' || S.phoneOs === 'android')) {
-        S.phoneStep = { ...(S.phoneStep || {}), [S.phoneOs]: Number(goto.dataset.gotoStep) };
+      if (goto.dataset.gotoStep !== undefined && S.phoneOs === 'iphone') {
+        S.phoneStep = { ...(S.phoneStep || {}), iphone: Number(goto.dataset.gotoStep) };
         store.set('phoneStep', S.phoneStep);
       }
       S.phone = {};
+      S.phoneSeen = null;
+      watchPhone(false);
     }
     show(goto.dataset.goto);
     if (goto.dataset.goto === 'settings') $('set-capture-backend').closest('.card').scrollIntoView({ block: 'start' });

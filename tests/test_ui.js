@@ -167,14 +167,23 @@ async function main() {
   assert.ok(roster.includes('战法甲') && roster.includes('战法乙') && roster.includes('待解锁阵容'));
   assert.equal((roster.match(/<tbody/g) || []).length, 2);
   // the phone page: pick the phone, then the server's steps one at a time; QR codes only as images, texts escaped
-  vm.runInContext(`S.page = 'phone'; S.phoneOs = null; S.phoneStep = {}; S.phoneSeen = null; S.data.tokens.forEach((t) => { t.bark = { bound: false }; });
+  // the phone page: defaults to Android standalone App with prominent OS switch; iPhone keeps its 5-step wizard
+  vm.runInContext(`S.page = 'phone'; S.phoneOs = null; S.phoneStep = {}; S.phoneSeen = null; S.phoneNtfyOpen = null;
+    S.data.tokens.forEach((t) => { t.bark = { bound: false }; });
     act = async () => ({ status: null });
     S.data.phone = { enabled: true, running: true, waiting: false, exits: [{ relay: 'relay.example', state: 'online', since: 1, pipes: 0 }] };
-    S.phone = { role: 7, problem: null, parts: {
-      node: { copy: 'ref1', name: '率土战局', host: 'relay.example', link: 'vless://k@relay.example:443?type=ws#x',
-        qr: '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>' },
-      rules: { copy: 'ref2', link: 'https://api.example/v1/phone/r.conf', qr: '<svg xmlns="http://www.w3.org/2000/svg"></svg>', steps: [] },
-      sub: { copy: 'ref3', sub: 'https://api.example/v1/phone/sub?k=<x>', qr: '<svg xmlns="http://www.w3.org/2000/svg"></svg>', steps: [] } },
+    S.phone = { role: 7, problem: null,
+      androidApp: {
+        name: '<示例端>', title: '扫码下载<安卓端>', subtitle: '免开电脑',
+        copy: 'ref_app', qr: '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+        steps: ['扫码安装', '填写 <app_id>'], note: '热心玩家制作',
+        guide_url: 'javascript:alert(1)',
+      },
+      parts: {
+        node: { copy: 'ref1', name: '率土战局', host: 'relay.example', link: 'vless://k@relay.example:443?type=ws#x',
+          qr: '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>' },
+        rules: { copy: 'ref2', link: 'https://api.example/v1/phone/r.conf', qr: '<svg xmlns="http://www.w3.org/2000/svg"></svg>', steps: [] },
+        sub: { copy: 'ref3', sub: 'https://api.example/v1/phone/sub?k=<x>', qr: '<svg xmlns="http://www.w3.org/2000/svg"></svg>', steps: [] } },
       guide: { notice: '服务端文案 <测试>', iphone: [{ title: '<通知>', text: 'Bark', show: 'push', check: 'push' }, { title: '装', text: '装好', show: null, check: null },
                         { title: '扫节点', text: '首页', show: 'node', check: null, pics: ['sr-scan', '../x" onerror="alert(1)'] }, { title: '扫规则', text: '配置页', show: 'rules', check: null },
                         { title: '打开连接', text: '测速', show: 'exit', check: 'connect' }],
@@ -182,8 +191,36 @@ async function main() {
                          { title: '启动', text: '进游戏', show: 'exit', check: 'connect' }] } };
     renderPhone(S.data);`, context);
   let phone = nodes.get('phone-box').innerHTML;
-  assert.ok(phone.includes('data-phone-os="iphone"') && phone.includes('data-phone-os="android"') && !phone.includes('<img'), phone);
+  assert.ok(phone.includes('phone-os-switch') && phone.includes('data-phone-os="android"') && phone.includes('data-phone-os="iphone"'), phone);
+  assert.ok(phone.includes('aria-selected="true" data-phone-os="android"'), 'defaults to Android when no preference saved');
+  assert.ok(phone.includes('扫码下载&lt;安卓端&gt;') && phone.includes('填写 &lt;app_id&gt;') && phone.includes('data-copy-phone="ref_app"'), phone);
+  assert.ok(phone.includes('src="data:image/svg+xml;base64,') && !phone.includes('<svg xmlns') && !phone.includes('<script>'), 'android app QR SVG is never inlined');
+  assert.ok(!phone.includes('javascript:alert(1)'), 'unsafe guide_url rejected');
+  assert.ok(phone.includes('phone-ntfy-fold') && !phone.includes('phone-ntfy-fold" open'), 'optional PC-only ntfy fold collapsed by default');
   assert.equal(nodes.get('phone-status').innerHTML, '', 'no idle banner on the phone page');
+  // Missing QR and data: URL degrade cleanly without broken <img> or unsafe href
+  vm.runInContext(`S.phone.androidApp = { ...S.phone.androidApp, qr: null, copy: null, guide_url: 'data:text/html,<script>alert(1)</script>' }; renderPhone(S.data);`, context);
+  phone = nodes.get('phone-box').innerHTML;
+  assert.ok(phone.includes('暂未配置下载二维码') && !phone.includes('<img class="qr"') && !phone.includes('data:text/html'), phone);
+  // Restore QR and verify relay exit warnings stay hidden in Android standalone App mode
+  vm.runInContext(`S.phone.androidApp = { ...S.phone.androidApp, copy: 'ref_app', qr: '<svg xmlns="http://www.w3.org/2000/svg"></svg>' };
+    S.data.phone.exits = [{ state: 'unreachable' }]; renderPhone(S.data);`, context);
+  assert.equal(nodes.get('phone-status').innerHTML, '', 'no relay warning in Android App mode');
+  // Expanding optional ntfy fold updates state and keeps it open across re-renders
+  await vm.runInContext("phoneClick({ preventDefault(){}, target: { closest: (s) => s === '[data-phone-ntfy-toggle]' ? { dataset: { phoneNtfyToggle: '1' } } : null } })", context);
+  assert.ok(nodes.get('phone-box').innerHTML.includes('phone-ntfy-fold" open'));
+  // Bound ntfy with push error auto-opens fold, and clicking summary MUST collapse it cleanly (tri-state)
+  vm.runInContext(`S.phoneNtfyOpen = null; S.data.tokens.forEach((t) => { t.bark = { bound: true, kind: 'ntfy', error: '推送超时', android: { topic: 'abcd' } }; }); renderPhone(S.data);`, context);
+  assert.ok(nodes.get('phone-box').innerHTML.includes('phone-ntfy-fold" open'), 'ntfy error auto-opens fold');
+  await vm.runInContext("phoneClick({ preventDefault(){}, target: { closest: (s) => s === '[data-phone-ntfy-toggle]' ? { dataset: { phoneNtfyToggle: '1' }, closest: () => ({ open: true }) } : null } })", context);
+  assert.ok(!nodes.get('phone-box').innerHTML.includes('phone-ntfy-fold" open'), 'user can collapse fold even when ntfy has error');
+  await vm.runInContext("phoneClick({ preventDefault(){}, target: { closest: (s) => s === '[data-phone-ntfy-toggle]' ? { dataset: { phoneNtfyToggle: '1' }, closest: () => ({ open: false }) } : null } })", context);
+  assert.ok(nodes.get('phone-box').innerHTML.includes('phone-ntfy-fold" open'), 'user can re-expand fold');
+  // Bound Bark (iPhone) user with no saved phoneOs stays on iPhone automatically
+  vm.runInContext(`S.phoneOs = null; S.phoneNtfyOpen = null; S.data.phone.exits = [{ relay: 'relay.example', state: 'online', since: 1, pipes: 0 }];
+    S.data.tokens.forEach((t) => { t.bark = { bound: true, kind: 'bark' }; }); renderPhone(S.data);`, context);
+  assert.ok(nodes.get('phone-box').innerHTML.includes('aria-selected="true" data-phone-os="iphone"'), 'bound Bark users default to iPhone');
+  vm.runInContext(`S.data.tokens.forEach((t) => { t.bark = { bound: false }; });`, context);
   const at = (step) => { vm.runInContext(`S.phoneStep = { [S.phoneOs]: ${step} }; renderPhone(S.data);`, context); return nodes.get('phone-box').innerHTML; };
   vm.runInContext(`S.phoneOs = 'iphone';`, context);
   phone = at(0);
@@ -215,16 +252,11 @@ async function main() {
   assert.ok(check({ checked: 30, check_ok: true, game: null, misrouted: 9 }).includes('规则没生效'), 'misrouted wins over a passed test');
   assert.ok(check({ checked: null, check_ok: false, game: 40, misrouted: 0 }).includes('最近有游戏连接经过中转'));
   assert.ok(check(null, 2).includes('正在经这台电脑转发 2 条'));
-  vm.runInContext(`S.phoneOs = 'android';`, context);
-  phone = at(1);
-  assert.ok(!phone.includes("api.example") && phone.includes('data-copy-phone="ref3"') && phone.includes('data-phone-refresh="sub"') && !phone.includes('data-phone-revoke'), phone);
-  phone = at(9);
-  assert.ok(phone.includes('第 3 / 3 步'), 'a step past the end is the last');
-  // a bound Android phone: the topic and server to add by hand, no QR code (an older server still sends one)
-  vm.runInContext(`S.data.tokens.forEach((t) => { t.bark = { bound: true, kind: 'ntfy', address: 'https://ntfy.example/abcd…',
-    android: { server: 'https://ntfy.example', topic: 'abcd1234', qr: '<svg xmlns="http://www.w3.org/2000/svg"></svg>' } }; });`, context);
-  phone = at(0);
-  assert.ok(!phone.includes('<img') && phone.includes('data-copy-text="abcd1234"') && phone.includes('右下角“+”'), phone);
+  // Bound Android ntfy push inside Android App mode: shows topic and copy handle without leaking ntfy URL
+  vm.runInContext(`S.phoneOs = 'android'; S.data.tokens.forEach((t) => { t.bark = { bound: true, kind: 'ntfy', address: 'https://ntfy.example/abcd…',
+    android: { server: 'https://ntfy.example', topic: 'abcd1234', qr: '<svg xmlns="http://www.w3.org/2000/svg"></svg>' } }; }); renderPhone(S.data);`, context);
+  phone = nodes.get('phone-box').innerHTML;
+  assert.ok(phone.includes('data-copy-text="abcd1234"') && phone.includes('右下角“+”'), phone);
   assert.ok(!phone.includes('ntfy.example') && phone.includes('data-copy-phone="push"'), phone);
   // Only an explicit click asks for the link, never place the returned text in the page.
   const copiedPhone = [];
@@ -236,17 +268,22 @@ async function main() {
     assert.equal(params.index, 0);
     return 'https://private.example/' + params.handle;
   };
-  await vm.runInContext("phoneClick({ target: { closest: () => ({ dataset: { copyPhone: 'push' } }) } })", context);
+  await vm.runInContext("phoneClick({ target: { closest: (s) => s === '[data-copy-phone]' ? { dataset: { copyPhone: 'push' } } : null } })", context);
   assert.deepEqual(copiedPhone, ['https://private.example/push']);
   assert.ok(!nodes.get('phone-box').innerHTML.includes('private.example'));
   context.act = savedAct;
-  // legacy saved phoneOs='ally' falls back to the phone chooser without showing any ally phone UI
+  // Older server without android_app gracefully falls back to guide.android steps
+  vm.runInContext(`S.phone.androidApp = null; S.phoneOs = 'android';`, context);
+  phone = at(1);
+  assert.ok(!phone.includes("api.example") && phone.includes('data-copy-phone="ref3"') && phone.includes('data-phone-refresh="sub"') && !phone.includes('data-phone-revoke'), phone);
+  phone = at(9);
+  assert.ok(phone.includes('第 3 / 3 步'), 'a step past the end is the last');
+  // legacy saved phoneOs='ally' falls back to Android default without showing any ally phone UI
   vm.runInContext(`S.phoneOs = 'ally'; S.data.tokens.forEach((t) => { t.bark = { bound: false }; }); renderPhone(S.data);`, context);
   phone = nodes.get('phone-box').innerHTML;
-  assert.ok(phone.includes('选择你的手机') && !phone.includes('盟友手机') && !phone.includes('帮盟友收推送'), phone);
-  vm.runInContext(`S.phoneOs = 'android'; renderPhone(S.data);`, context);
-  // A waiting route must not override a game actually going through this computer.
-  vm.runInContext(`S.data.phone.exits = ['busy', 'busy', 'unreachable', 'online'].map((state) => ({ state })); renderPhone(S.data);`, context);
+  assert.ok(phone.includes('aria-selected="true" data-phone-os="android"') && !phone.includes('盟友手机') && !phone.includes('帮盟友收推送'), phone);
+  // Relay warnings on iPhone mode: waiting route must not override active forwarding pipes
+  vm.runInContext(`S.phoneOs = 'iphone'; S.data.phone.exits = ['busy', 'busy', 'unreachable', 'online'].map((state) => ({ state })); renderPhone(S.data);`, context);
   const warnings = nodes.get('phone-status').innerHTML;
   assert.equal((warnings.match(/部分手机线路已由另一台电脑接入/g) || []).length, 1);
   assert.ok(warnings.includes('部分手机线路连接失败') && !warnings.includes('先关掉'));
@@ -589,7 +626,9 @@ async function main() {
   `, context);
   const multiPhone = nodes.get('phone-box').innerHTML;
   assert.ok(multiPhone.includes('data-bark-copy="1" data-source="0"') && multiPhone.includes('直接共用「甲」的安卓推送'), multiPhone);
-  assert.ok(multiPhone.includes('同一台电脑的多个账号共用一个手机节点即可'), multiPhone);
+  assert.ok(!multiPhone.includes('共用一个手机节点'), 'Android mode omits computer-relay multi-account node note');
+  vm.runInContext(`S.phoneOs = 'iphone'; S.phone.guide.iphone = [{ title: '绑定通知', text: '说明', show: 'push', check: 'push' }]; renderPhone(S.data);`, context);
+  assert.ok(nodes.get('phone-box').innerHTML.includes('同一台电脑的多个账号共用一个手机节点即可'));
   assert.equal(nodes.has('server-origin'), false, 'settings must not expose API server URL');
   assert.equal(nodes.has('state-dir'), false, 'settings must not expose data folder path');
   assert.equal(nodes.has('open-folder'), false, 'settings must not expose open data folder button');
